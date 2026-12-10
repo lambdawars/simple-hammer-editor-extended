@@ -1,4 +1,4 @@
-import { GATE_OPS, abilityLabel, asMessage, describeCondition, type Condition, type MissionGraph, type MissionMessage, type Transition } from './mission.ts';
+import { GATE_OPS, abilityLabel, allNeeded, asMessage, describeCondition, type Condition, type MissionGraph, type MissionMessage, type Transition } from './mission.ts';
 
 /**
  * Steps through a mission flowchart the way the built entities play it: entering a stage shows its
@@ -91,8 +91,8 @@ export function simTake(g: MissionGraph, st: SimState, transitionId: string, par
     const n = Math.min(simNeeds(sub), (st.progress[key] ?? 0) + 1);
     const progress = { ...st.progress, [key]: n };
     const done = c.conditions.filter((x, k) => (progress[`${t.id}/${k}`] ?? 0) >= simNeeds(x)).length;
-    const counted: SimState = { ...st, progress, log: [...st.log, { kind: 'progress', text: `${describeCondition(sub)}${simNeeds(sub) > 1 ? ` (${n} of ${simNeeds(sub)})` : ''}: ${done} of ${c.conditions.length} parts met` }] };
-    return done < c.conditions.length ? counted : finish(g, counted, t);
+    const counted: SimState = { ...st, progress, log: [...st.log, { kind: 'progress', text: `${describeCondition(sub)}${simNeeds(sub) > 1 ? ` (${n} of ${simNeeds(sub)})` : ''}: ${done} of ${allNeeded(c)} parts met` }] };
+    return done < allNeeded(c) ? counted : finish(g, counted, t);
   }
   if (simNeeds(c) > 1) {
     const n = (st.progress[t.id] ?? 0) + 1;

@@ -42,7 +42,7 @@ export const FENCE_HANDLE: HandleKind = { classname: 'she_fence_handle', idKey: 
 const kinds = [POI_HANDLE, BUILDING_HANDLE, ROOMS_HANDLE, STAIRS_HANDLE, FENCE_HANDLE];
 
 /** Keys holding a generator's settings (not its ids, which logic may still use to find members). */
-const EDITOR_KEYS = ['she_buildings', 'she_road', 'she_rooms', 'she_rooms_world', 'she_building_world', 'she_building_anchor', 'she_stairs', 'she_stairs_world', 'she_fence', 'she_fence_world'];
+const EDITOR_KEYS = ['she_buildings', 'she_road', 'she_rooms', 'she_rooms_world', 'she_building_world', 'she_building_anchor', 'she_stairs', 'she_stairs_world', 'she_fence', 'she_fence_world', 'she_dress', 'she_props', 'she_propface'];
 
 /** The kind of a handle entity, or null when it is not a handle. */
 export function kindOf(e: MapEntity | null | undefined): HandleKind | null {

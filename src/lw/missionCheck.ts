@@ -1,7 +1,7 @@
 import type { VmfDocument } from '../vmf/map.ts';
 import { getConnections } from '../vmf/io.ts';
 import { fgdClass } from '../assets/fgd.ts';
-import { CONDITIONS, asMessage, describeCondition, type Condition, type MissionGraph, type Stage } from './mission.ts';
+import { CONDITIONS, asMessage, describeCondition, sceneEntity, type Condition, type MissionGraph, type Stage } from './mission.ts';
 import { GAME_ABILITIES } from './gameAbilities.ts';
 
 export interface MissionIssue { severity: 'error' | 'warning'; text: string; stage?: string }
@@ -96,6 +96,7 @@ export function checkMission(g: MissionGraph, doc: VmfDocument): MissionIssue[] 
         case 'all':
           if (inAll) { err(`${what}: "all of" can't be nested`, s); break; }
           if (c.conditions.length < 2) warn(`${what}: "all of" needs two or more conditions to mean anything`, s);
+          if (c.count !== undefined && !(c.count >= 1 && c.count <= c.conditions.length)) warn(`${what}: "at least" ${c.count} of ${c.conditions.length} conditions can't be met: it is taken as ${Math.max(1, Math.min(c.conditions.length, Math.round(c.count)))}`, s);
           for (const sub of c.conditions) checkCondition(sub, true);
           break;
       }
@@ -117,10 +118,30 @@ export function checkMission(g: MissionGraph, doc: VmfDocument): MissionIssue[] 
     for (const a of s.actions ?? []) {
       if (!a.target.trim() || !a.input.trim()) { err('an action has no target or input', s); continue; }
       const cls = classes(a.target);
+      // a scene's entry relay is built with the flowchart, so it is not in the map yet
+      if (!cls.length && (g.scenes ?? []).some((sc) => sceneEntity(sc.id).toLowerCase() === a.target.trim().toLowerCase())) continue;
       if (!cls.length) { err(`the action ${a.target}.${a.input}: no entity in the map is named "${a.target}"`, s); continue; }
       const fgd = fgdClass(cls[0]);
       if (fgd?.inputs.length && !fgd.inputs.some((x) => x.name.toLowerCase() === a.input.trim().toLowerCase())) warn(`the action ${a.target}.${a.input}: a ${cls[0]} has no input "${a.input}"`, s);
     }
+  }
+
+  // Scenes: every beat needs what it plays or fires to exist.
+  for (const sc of g.scenes ?? []) {
+    const here = (text: string, n: number) => err(`Scene "${sc.name}", beat ${n + 1}: ${text}`);
+    if (!sc.beats.length) warn(`Scene "${sc.name}" has no beats`);
+    sc.beats.forEach((b, n) => {
+      const t = b.target?.trim() ?? '';
+      if (b.kind === 'shot') { if (!classes(t).includes('point_viewcontrol')) here(`no camera shot named "${t}" in the map`, n); }
+      else if (b.kind === 'sound') { if (!b.sound?.trim() && !classes(t).includes('ambient_generic')) here('no sound file or ambient_generic is chosen', n); }
+      else if (b.kind === 'fire') {
+        const scene = (g.scenes ?? []).some((x) => sceneEntity(x.id).toLowerCase() === t.toLowerCase());
+        if (!t) here('no target chosen', n);
+        else if (!classes(t).length && !scene) here(`no entity named "${t}" in the map`, n);
+        else if (!b.input?.trim() && !scene) warn(`Scene "${sc.name}", beat ${n + 1}: no input given, so Trigger is sent`);
+      } else if (b.kind === 'message' && !b.text?.trim()) warn(`Scene "${sc.name}", beat ${n + 1}: the message is empty and is skipped`);
+    });
+    if (sc.beats.some((b, n) => n > 0 && b.kind === 'shot' && b.together && sc.beats[n - 1].kind === 'shot')) warn(`Scene "${sc.name}": two camera shots at once: the second takes the view`);
   }
 
   // Messages and objectives placed by hand still show, on top of the flowchart's.

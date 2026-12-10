@@ -14,9 +14,12 @@ import { selectModeRows } from './partPanel.ts';
 import { entityToolOptions } from './entityToolOptions.ts';
 import { toolModelField } from './modelField.ts';
 import { decalToolOptions } from './decalField.ts';
+import { propPanelBusy, scatterToolOptions } from './propPanel.ts';
 import { recentMaterials } from './recent.ts';
+import { streetToolOptions } from './streetPanel.ts';
+import type { StreetTool } from '../edit/streetTool.ts';
 
-const NAMES = { select: 'Select', block: 'Block', paint: 'Paint', entity: 'Entity', kit: 'Lambda Wars kit', decal: 'Decal', road: 'Road', ground: 'Ground', powerline: 'Powerline', sound: 'Sound', poi: 'Point of interest', cinema: 'Cinema', stairs: 'Stairs', fence: 'Fence', generate: 'Generate' } as const;
+const NAMES = { select: 'Select', block: 'Block', paint: 'Paint', entity: 'Entity', kit: 'Lambda Wars kit', decal: 'Decal', scatter: 'Scatter props', road: 'Road', ground: 'Ground', powerline: 'Powerline', sound: 'Sound', poi: 'Point of interest', cinema: 'Cinema', stairs: 'Stairs', fence: 'Fence', street: 'Streets', generate: 'Generate' } as const;
 const HINTS = {
   select: 'Click to select · Shift adds · drag the gizmo · W move / E rotate / R resize',
   block: 'Drag on a surface to draw a block',
@@ -24,6 +27,7 @@ const HINTS = {
   entity: 'Click a surface to place · Alt+click an entity to copy its class',
   kit: 'Click a surface to place · settings in the Mission tab',
   decal: 'Click a wall or floor to place · Tab next recent decal',
+  scatter: 'Scatter: drag a circle over an area · Stamp: click a group, drag to turn it · Line: drag a stroke, or click start then end · Space gives a new layout · Shift+A selects, Delete removes (Scatter)',
   road: 'Click points · snaps onto roads to join them · Enter or double-click builds · Backspace removes a point',
   powerline: 'Click points along the route · Enter or double-click places poles and wires',
   sound: 'Click to place · turn on Audio in the top bar to hear the map',
@@ -31,6 +35,7 @@ const HINTS = {
   cinema: 'Click to place · a selected path end keeps extending its path · Esc starts a new path',
   stairs: 'Click A, then B, then set the height',
   fence: 'Click points along the fence · Enter builds',
+  street: 'Click points to lay a street · click on a street to join it · Enter or double-click builds · Alt+click selects a street',
   generate: 'Drag a rectangle on the ground',
 } as const;
 
@@ -53,6 +58,7 @@ export function mountToolOptions(editor: Editor, viewport: HTMLElement, browse: 
   const box = h('div.overlay.tl.tool-options');
   viewport.append(box);
   const render = () => {
+    if (propPanelBusy()) return;
     const name = editor.tools.current.name;
     // Generators have their own panel (generatePanel.ts).
     box.hidden = GENERATE_TOOLS.has(name);
@@ -96,6 +102,7 @@ export function mountToolOptions(editor: Editor, viewport: HTMLElement, browse: 
     }
     if (name === 'paint') rows.push(...recentMaterialRows(editor, browse));
     if (name === 'decal') rows.push(...decalToolOptions(editor, render));
+    if (name === 'scatter') rows.push(...scatterToolOptions(editor, render));
     if (name === 'ground') rows.push(...groundRows(editor, editor.tools.tools.ground as GroundTool, render));
     if (name === 'sound') {
       const tool = editor.tools.tools.sound as SoundTool;
@@ -134,16 +141,18 @@ export function mountToolOptions(editor: Editor, viewport: HTMLElement, browse: 
         }
       }
     }
+    if (name === 'street') rows.push(...streetToolOptions(editor, editor.tools.tools.street as StreetTool, render));
     if (name === 'cinema') rows.push(...cinemaToolOptions(editor, render));
     if (name === 'kit') {
       const kit = (editor.tools.tools.kit as KitTool).kit;
       rows.push(h('div', {}, kit.icon, ' ', kit.label));
     }
     if (name === 'entity') rows.push(...entityToolOptions(editor, render, () => toolModelField(editor)));
-    box.classList.toggle('wide', name === 'entity' || name === 'decal');
+    box.classList.toggle('wide', name === 'entity' || name === 'decal' || name === 'scatter');
+    box.classList.toggle('street', name === 'street');
     box.classList.toggle('ground', name === 'ground');
     box.replaceChildren(...rows);
   };
-  for (const ev of ['toolchange', 'material', 'entityclass', 'kit', 'decal', 'roadstyle', 'selection']) editor.on(ev, render);
+  for (const ev of ['toolchange', 'streets', 'material', 'entityclass', 'kit', 'decal', 'roadstyle', 'selection', 'scatterhover']) editor.on(ev, render);
   render();
 }

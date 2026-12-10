@@ -30,12 +30,14 @@ export const PAVEMENTS: StreetMaterial[] = [
   { id: 'tiles', label: 'Small tiles', material: 'TILE/TILEFLOOR016A' },
   { id: 'bricks', label: 'Bricks', material: 'BRICK/BRICKFLOOR001A' },
   { id: 'cobbles', label: 'Cobbles', material: 'STONE/STONEFLOOR006D' },
+  { id: 'metro_slabs', label: 'Metro slabs', material: 'CONCRETE/CONCRETEFLOOR039A' },
 ];
 
 export const KERBS: StreetMaterial[] = [
   { id: 'concrete', label: 'Concrete', material: 'CONCRETE/CONCRETEFLOOR027A' },
   { id: 'stone', label: 'Stone', material: 'STONE/STONEWALL017A' },
   { id: 'granite', label: 'Granite', material: 'CONCRETE/CONCRETEFLOOR019A' },
+  { id: 'metro_kerb', label: 'Metro kerb wall', material: 'CONCRETE/CONCRETEWALL072A' },
 ];
 
 export const GUTTERS: StreetMaterial[] = [
@@ -43,6 +45,8 @@ export const GUTTERS: StreetMaterial[] = [
   { id: 'setts', label: 'Setts', material: 'STONE/STONEFLOOR006B', width: 256, strip: 0.3 },
   { id: 'cobbles', label: 'Cobbles', material: 'STONE/STONEFLOOR006A' },
   { id: 'concrete', label: 'Concrete', material: 'CONCRETE/CONCRETEFLOOR027A' },
+  { id: 'metro_edge', label: 'Metro road edge', material: 'CONCRETE/CONCRETEFLOOR033B' },
+  { id: 'metro_edge_c', label: 'Metro road edge (C)', material: 'CONCRETE/CONCRETEFLOOR033C' },
 ];
 
 /** A road's own choices (ids from the lists above); missing parts keep the style's defaults. */
@@ -55,14 +59,28 @@ export interface RoadMaterials {
   gutterWidth?: number;
   /** Radius of the kerb at street corners (0: square corners). */
   corner?: number;
+  /** Width and height of the kerb (default 8 and 8; the metro set is 16 and 16, which is where its road lies below the pavement). */
+  kerbW?: number;
+  kerbH?: number;
+  /** Material of the grass bank beside the pavements (a full material path; the terrain's grass when none). */
+  verge?: string;
 }
 
-/** Ready-made sets: the look of a whole street in one choice. */
-export const STREET_PRESETS: { id: string; label: string; materials: RoadMaterials }[] = [
+/**
+ * Ready-made sets: the look of a whole street in one choice. `road` is the street's own proportions where the set has
+ * them (the metro set is measured from the Lambda Wars metro map: a 256 carriageway between two 128 road edges, 16
+ * kerbs and 176 pavements, the road 16 below the pavement).
+ */
+export const STREET_PRESETS: { id: string; label: string; materials: RoadMaterials; road?: { width: number; pavement: number } }[] = [
   { id: 'classic', label: 'City 17 (asphalt, concrete)', materials: {} },
   { id: 'old_town', label: 'Old town (setts, square slabs, stone gutters)', materials: { carriageway: 'setts', pavement: 'slabs', kerb: 'stone', gutter: 'cobbles', corner: 96 } },
   { id: 'boulevard', label: 'Boulevard (asphalt, large slabs, granite)', materials: { carriageway: 'asphalt_worn', pavement: 'large_slabs', kerb: 'granite', gutter: 'setts', corner: 128 } },
   { id: 'cobbled', label: 'Cobbled lane (cobbles, bricks)', materials: { carriageway: 'cobbles', pavement: 'bricks', kerb: 'stone', corner: 64 } },
+  {
+    id: 'metro', label: 'Metro (wide concrete road, 176 pavements, kerb wall)',
+    materials: { carriageway: 'asphalt', pavement: 'metro_slabs', kerb: 'metro_kerb', gutter: 'metro_edge', gutterWidth: 128, kerbW: 16, kerbH: 16 },
+    road: { width: 512, pavement: 176 },
+  },
 ];
 
 const find = (list: StreetMaterial[], id: string | undefined) => (id ? list.find((m) => m.id === id) : undefined);
@@ -85,7 +103,7 @@ export function decodeMaterials(s: string | undefined): RoadMaterials | undefine
   for (const kv of s.split(',')) {
     const [k, v] = kv.split('=');
     if (!k || v === undefined) continue;
-    out[k] = k === 'gutterWidth' || k === 'corner' ? Number(v) : v;
+    out[k] = k === 'gutterWidth' || k === 'corner' || k === 'kerbW' || k === 'kerbH' ? Number(v) : v;
   }
   return out as RoadMaterials;
 }

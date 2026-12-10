@@ -4,7 +4,7 @@ import { MapEntity, type VmfDocument } from '../vmf/map.ts';
 import { getConnections, setConnections, type Connection } from '../vmf/io.ts';
 import { boxSolid, solidBounds, solidNode, type FaceSpec } from '../edit/brushes.ts';
 import { entity } from '../gen/layout.ts';
-import { GATE_OPS, messageTexts, type Condition, type MissionGraph, type Stage, type Transition } from './mission.ts';
+import { GATE_OPS, beatGroup, messageTexts, sceneEntity, type Condition, type MissionGraph, type Stage, type Transition } from './mission.ts';
 
 /**
  * Builds a mission flowchart into entities and I/O. Everything it creates carries `she_mission` so a
@@ -268,7 +268,7 @@ function conditionEntities(ctx: Ctx, s: Stage, t: Transition, rel: string, c: Co
     case 'all': {
       const subs = c.conditions.filter((x) => x.kind !== 'all');
       if (!subs.length) { ctx.report.warnings.push(`${s.title}: an "all of" condition has no conditions`); return { on: [], off: [] }; }
-      const counter = add(ctx, 'math_counter', { targetname: `${rel}_all`, min: '0', max: String(subs.length), startvalue: '0', StartDisabled: '1' });
+      const counter = add(ctx, 'math_counter', { targetname: `${rel}_all`, min: '0', max: String(Math.max(1, Math.min(subs.length, Math.round(c.count ?? subs.length)))), startvalue: '0', StartDisabled: '1' });
       link(ctx, counter, 'OnHitMax', rel, 'Trigger');
       const on: [string, string, string][] = [[`${rel}_all`, 'SetValueNoFire', '0'], [`${rel}_all`, 'Enable', '']];
       const off: [string, string, string][] = [[`${rel}_all`, 'Disable', '']];
@@ -309,11 +309,105 @@ export function clearMission(doc: VmfDocument): MapEntity[] {
 }
 
 /** Builds the flowchart into `doc` (after clearing a previous build). `near` is where the logic entities go. */
+/**
+ * Scenes. `mf_scene_<id>` (logic_relay) starts beat 0 on Trigger. Beat i is a relay `mf_scene_<id>_b<i>` that does its
+ * work (enable a camera, show a message, play a sound, send an input) and starts the next beat when it is over: after
+ * the camera shot's own length (its `wait` key), after the set seconds, or, for a message, when Continue is pressed.
+ * A beat marked together is started by the previous beat's relay at the same time instead.
+ */
+function buildScenes(ctx: Ctx, g: MissionGraph, col0: number): void {
+  const doc = ctx.doc;
+  (g.scenes ?? []).forEach((sc, si) => {
+    ctx.col = col0 + si * 3;
+    ctx.row = 0;
+    const base = sceneEntity(sc.id);
+    const entry = relay(ctx, base);
+    if (!sc.beats.length) { ctx.report.warnings.push(`Scene "${sc.name}" has no beats`); return; }
+    const relays = sc.beats.map((_, i) => relay(ctx, `${base}_b${i}`));
+    link(ctx, entry, 'OnTrigger', `${base}_b0`, 'Trigger', '', sc.beats[0].delay ?? 0);
+    sc.beats.forEach((b, i) => {
+      const me = relays[i], nextBeat = sc.beats[i + 1];
+      const warn = (t: string) => ctx.report.warnings.push(`Scene "${sc.name}", beat ${i + 1}: ${t}`);
+      // A beat and the together beats after it form a group. The group is over when all of its beats are: its members
+      // each add one to a counter, and the counter reaching the group's size starts the first beat after it.
+      const grp = beatGroup(sc.beats, i);
+      const after = sc.beats[grp.last + 1] ? `${base}_b${grp.last + 1}` : '';
+      /** The beat after the group may have a start delay of its own: it is added to whatever starts it. */
+      const afterDelay = sc.beats[grp.last + 1]?.delay ?? 0;
+      const counter = `${base}_g${grp.first}`;
+      if (grp.size > 1 && after && i === grp.first) {
+        const c = add(ctx, 'math_counter', { targetname: counter, min: '0', max: String(grp.size), startvalue: '0' });
+        link(ctx, c, 'OnHitMax', after, 'Trigger', '', afterDelay);
+      }
+      /** This beat is over `delay` seconds after it starts: tell the group (or, alone in it, start the next beat). */
+      const signal = (from: MapEntity, output: string, delay: number) => {
+        if (!after) return;
+        if (grp.size > 1) link(ctx, from, output, counter, 'Add', '1', Math.round(delay * 100) / 100);
+        else link(ctx, from, output, after, 'Trigger', '', Math.round((delay + afterDelay) * 100) / 100);
+      };
+      const then = (delay: number) => signal(me, 'OnTrigger', delay);
+      if (nextBeat?.together) link(ctx, me, 'OnTrigger', `${base}_b${i + 1}`, 'Trigger', '', nextBeat.delay ?? 0);
+      const target = b.target?.trim() ?? '';
+      switch (b.kind) {
+        case 'shot': {
+          const cam = mapNamed(doc, target).find((e) => e.classname === 'point_viewcontrol');
+          if (!cam) { warn(`no camera shot named "${target}" in the map`); then(b.seconds ?? 0); break; }
+          link(ctx, me, 'OnTrigger', target, 'Enable');
+          then((parseFloat(cam.get('wait') ?? '') || 5) + (b.seconds ?? 0));
+          break;
+        }
+        case 'wait': then(b.seconds ?? 1); break;
+        case 'sound': {
+          const file = b.sound?.trim();
+          let name = target;
+          if (file) {
+            name = `${base}_snd${i}`;
+            // play everywhere, start silent, not looped
+            add(ctx, 'ambient_generic', { targetname: name, message: file, health: '10', pitch: '100', pitchstart: '100', spawnflags: '49', radius: '1250' });
+          } else if (!mapNamed(doc, target).length) warn(`no sound named "${target}" in the map`);
+          if (name) link(ctx, me, 'OnTrigger', name, 'PlaySound');
+          else warn('no sound file chosen');
+          then(b.seconds ?? 3);
+          break;
+        }
+        case 'fire': {
+          if (!target) { warn('no target chosen'); then(b.seconds ?? 0); break; }
+          if (!mapNamed(doc, target).length && !(g.scenes ?? []).some((s) => sceneEntity(s.id).toLowerCase() === target.toLowerCase())) warn(`no entity named "${target}" in the map`);
+          link(ctx, me, 'OnTrigger', target, b.input?.trim() || 'Trigger', b.param ?? '');
+          then(b.seconds ?? 0);
+          break;
+        }
+        case 'message': {
+          const texts = messageTexts({ text: b.text ?? '', speaker: b.speaker, hint: b.hint });
+          if (!texts.length) { warn('the message is empty'); then(0); break; }
+          const boxes = texts.map((t, k) => add(ctx, 'wars_messagebox', { targetname: `${base}_m${i}_${k}`, Text: t }));
+          const auto = (b.seconds ?? 0) > 0;
+          if (auto) {
+            boxes.forEach((box, k) => {
+              link(ctx, me, 'OnTrigger', box.get('targetname')!, 'Display', '', 0.2 + k * b.seconds!);
+              link(ctx, me, 'OnTrigger', box.get('targetname')!, 'Close', '', 0.2 + (k + 1) * b.seconds!);
+            });
+            then(0.4 + texts.length * b.seconds!);
+          } else {
+            link(ctx, me, 'OnTrigger', boxes[0].get('targetname')!, 'Display', '', 0.2);
+            boxes.forEach((box, k) => {
+              if (k + 1 < boxes.length) link(ctx, box, 'OnPressContinue', boxes[k + 1].get('targetname')!, 'Display', '', 0.3);
+              else signal(box, 'OnPressContinue', 0.3);
+            });
+          }
+          break;
+        }
+      }
+    });
+  });
+}
+
 export function buildMissionInto(doc: VmfDocument, g: MissionGraph, near: Vector3): BuildReport {
   clearMission(doc);
   const report: BuildReport = { entities: 0, connections: 0, warnings: [] };
   const ctx: Ctx = { doc, at: near.clone(), col: 0, row: 0, report, owners: new Map() };
-  if (!g.stages.length) return report;
+  const sceneNames = new Set((g.scenes ?? []).map((s) => sceneEntity(s.id).toLowerCase()));
+  if (!g.stages.length) { buildScenes(ctx, g, 0); return report; }
   const win = doc.entities.find((e) => e.classname === 'wars_win_condition')?.get('targetname')
     ?? add(ctx, 'wars_win_condition', { targetname: 'mf_result' }).get('targetname')!;
   const start = add(ctx, 'logic_auto', { targetname: 'mf_start', spawnflags: '1' });
@@ -339,7 +433,7 @@ export function buildMissionInto(doc: VmfDocument, g: MissionGraph, near: Vector
     });
     for (const a of s.actions ?? []) {
       if (!a.target.trim() || !a.input.trim()) continue;
-      if (!mapNamed(doc, a.target).length) ctx.report.warnings.push(`${s.title}: the action's target "${a.target}" is not in the map`);
+      if (!mapNamed(doc, a.target).length && !sceneNames.has(a.target.trim().toLowerCase())) ctx.report.warnings.push(`${s.title}: the action's target "${a.target}" is not in the map`);
       link(ctx, enter, 'OnTrigger', a.target.trim(), a.input.trim(), a.param, a.delay);
     }
     for (const gt of s.gates ?? []) {
@@ -371,5 +465,6 @@ export function buildMissionInto(doc: VmfDocument, g: MissionGraph, near: Vector
       }
     }
   });
+  buildScenes(ctx, g, g.stages.length * 3 + 3);
   return report;
 }

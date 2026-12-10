@@ -186,8 +186,10 @@ function resolveMaterials(textures: string[], cdmaterials: string[]): string[] {
 
 async function load(path: string): Promise<SourceModel | null> {
   const base = path.replace(/\.mdl$/i, '');
+  // Extracted content (VPKEdit and similar) often drops the ".dx90" part: fall back to the other VTX names.
   const [mdlBuf, vvdBuf, vtxBuf] = await Promise.all([
-    fetchGameFile(base + '.mdl'), fetchGameFile(base + '.vvd'), fetchGameFile(base + '.dx90.vtx'),
+    fetchGameFile(base + '.mdl'), fetchGameFile(base + '.vvd'),
+    fetchGameFile(base + '.dx90.vtx').then((b) => b ?? fetchGameFile(base + '.vtx')),
   ]);
   if (!mdlBuf || !vvdBuf || !vtxBuf) return null;
   const mdl = parseMdl(mdlBuf);

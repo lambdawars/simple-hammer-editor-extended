@@ -92,10 +92,10 @@ export function mountGeneratePanel(editor: Editor, viewport: HTMLElement): void 
       const made = tool.session?.made[0];
       const road = made && roadOf(made);
       if (tune && made && road) {
-        rebuildRoads(editor, 'Edit road', { replace: [made, { ...road, ...patch }] });
+        rebuildRoads(editor, 'Edit road', { replace: [made, { ...road, ...patch }], shape: roadTool.shape && ('verge' in patch || 'width' in patch || 'pavement' in patch || 'smooth' in patch) });
         tool.squashed();
       } else render();
-    });
+    }, { value: roadTool.shape, set: (v) => { roadTool.shape = v; } });
   };
 
   /** Powerline settings: the next line's, and in Tune also the one just built. */

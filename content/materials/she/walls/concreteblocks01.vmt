@@ -1,0 +1,6 @@
+"LightmappedGeneric"
+{
+	"$basetexture" "she/walls/concreteblocks01"
+	"$bumpmap" "she/walls/concreteblocks01_normal"
+	"$surfaceprop" "concrete"
+}

@@ -69,11 +69,42 @@ already used by other generators.
 | Low wall with railing | 32 high wall, coping, 44 pipe railing | `CONCRETE/CONCRETEWALL001A`, `METAL/METALPIPE001A` |
 | Picket fence | posts, two rails, pickets every 10 | `WOOD/WOODWALL009A`, `WOOD/WOODBEAM001A` |
 | Metal guardrail | posts every 96, a beam 18–30 up | `METAL/METALWALL001A`, `METAL/METALPIPE001A` |
+| Block wall, low | 64 high, 24 thick | `SHE/WALLS/CONCRETEBLOCKS01` (editor content) |
+| Block wall, concrete | 144 high, 24 thick | `SHE/WALLS/CONCRETEBLOCKS01` |
+| Block wall, ruined ends | the same, with broken-end models at its open ends | `SHE/WALLS/CONCRETEBLOCKS01`, `she/concrete_wall/wall_256_ruineda`–`c` |
 
 **Walls** are solid brushes segmented at the points (and where the ground bends), mitred where two stretches meet
 (no gap, no overlap), square at doorways; a branch stops at the face of the wall it leaves. The coping is a toggle.
 A doorway with a gate gets pillars that take the ends of the wall beside it, so the opening keeps its width. Wall
 faces are textured along the wall, top-aligned.
+
+**Block walls** use the editor's concrete blocks, a material baked from the sculpted wall pieces in
+`C:/lambda wars/models/modular walls/concrete wall 01`: `python scripts/build-concrete-blocks.py` bakes the front of
+`piece02` in Blender (`scripts/concrete-blocks-bake.py`) into a normal map and ambient occlusion, cuts a tile of ten
+courses by eight blocks that repeats without a seam (1024 × 512, 256 × 128 units at the usual 0.25 scale, starting
+with a mortar joint at the top of the wall), and writes a LightmappedGeneric material with `$bumpmap`: the colour is a
+plain concrete grain (`concrete/concretefloor011a`) with a slight tint per block, times the ambient occlusion. In game
+vrad lights the normal map per pixel, so the blocks show in any light; the editor's preview shows normal maps too
+(`$bumpmap`, not `$ssbump`, in `src/render/materials.ts`).
+
+**Ruined ends** (`wall.ruined`): at each open end of a run (beside a doorway without a gate, or where the fence stops
+at a point no other stretch meets) the last 256 units of the wall are one of three broken-end models instead, picked
+by place so a rebuild keeps it, crumbling towards the opening (turned round at a run's start). Corners, branches and
+gate pillars stay whole; a run too short for a broken end keeps its wall. Only at the models' height (144). The style
+snaps points and doorways to whole 128s like a model fence, and the wall's texture starts where a broken end joins it,
+so the courses carry on into the model. `python scripts/build-concrete-wall.py` makes the models from the sculpts
+`broken01`–`03` (230k–250k vertices) the way game models are made (`scripts/concrete-wall-blender.py`): each is scaled
+so its courses are as tall as the tile's (the sculpts were made at different scales), cut to 256 at its crumbled end
+and at a mortar joint at 144, decimated to about 3,000 triangles with its own UVs, and the sculpt baked onto it (normal
+map, ambient occlusion); collision is a `$concave` set of boxes following its top. Textures are DXT1
+(`scripts/vtfwrite.py`).
+
+**Dressing:** a brush fence or wall can be dressed from its Selection panel (decals and overlays by preset, see
+[dressing.md](dressing.md)); the fence keeps the preset and seed and lays the same dressing again after every rebuild.
+
+Compiling a map copies the editor's models, materials and their textures into the game folder for vbsp/vrad and packs
+them into the BSP (`editorContent` in `server/compile.ts`). The dev server reads models and files once: restart it
+after rebuilding them.
 
 ## Units and the navmesh
 

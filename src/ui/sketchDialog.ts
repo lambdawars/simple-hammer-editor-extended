@@ -5,6 +5,7 @@ import {
 } from '../gen/sketch.ts';
 import { ARCHITECTURES, FACADE_STYLES, type ArchitectureName, type BuildingQuality, type FacadeStyle } from '../gen/buildings.ts';
 import { h, toast } from './dom.ts';
+import { describeLength, generateBattlefield } from '../gen/battlefield.ts';
 import { VmfDocument } from '../vmf/map.ts';
 import { drawSketchPois, sketchPoiInput, sketchPoiPanel } from './sketchPoiLayer.ts';
 import { placePois } from '../gen/poi/sketchPois.ts';
@@ -467,6 +468,20 @@ export function mountSketchDialog(editor: Editor): { open(): void; dialog: HTMLE
       renderSide();
       draw();
     };
+    const bf = { pit: false };
+    const bfPit = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    bfPit.addEventListener('change', () => (bf.pit = bfPit.checked));
+    const layOutBattlefield = () => {
+      if (!confirm('Replace the whole sketch with a battlefield layout? Heights, surfaces, buildings, markers and POIs are all replaced.')) return;
+      snapshot();
+      try {
+        const { sketch, plan } = generateBattlefield({ preset: 'village', seed: s.seed, size: s.w, pit: bf.pit });
+        s = sketch;
+        toast(editor.container, `Battlefield: ${plan.flags.length} flags, ${plan.teams.reduce((n, t) => n + t.slots.length, 0)} starts, balance ${plan.balance.toFixed(2)} (0 = even)`);
+      } catch (e) { toast(editor.container, String((e as Error).message ?? e)); return; }
+      renderSide();
+      draw();
+    };
     const detailSel = h('select', { title: 'How detailed unpainted buildings are (paint the Detail layer to choose per block)' },
       h('option', { value: 'high' }, 'High everywhere'), h('option', { value: 'auto' }, 'Auto: by distance to the action')) as HTMLSelectElement;
     detailSel.value = s.buildingDetail ?? 'high';
@@ -476,7 +491,7 @@ export function mountSketchDialog(editor: Editor): { open(): void; dialog: HTMLE
       i.addEventListener('change', () => set(Math.max(min, Math.min(max, parseInt(i.value, 10) || min))));
       return i;
     };
-    const sizeSel = h('select', {}, ...[32, 48, 64].map((n) => h('option', { value: n, selected: n === s.w }, `${n}×${n} (${n * 128} units)`))) as HTMLSelectElement;
+    const sizeSel = h('select', {}, ...[32, 48, 64, 96, 128].map((n) => h('option', { value: n, selected: n === s.w }, `${n}×${n} (${n * 128} units, ${describeLength(n * 128)})`))) as HTMLSelectElement;
     sizeSel.addEventListener('change', () => {
       const n = parseInt(sizeSel.value, 10);
       if (n === s.w) return;
@@ -528,6 +543,10 @@ export function mountSketchDialog(editor: Editor): { open(): void; dialog: HTMLE
         h('div.row', {}, h('label', {}, 'Boulevard'), gridNum('boulevard', 0, 12), h('span.muted', {}, 'every'), gridNum('every', 1, 9)),
         h('div.row', {}, h('label', {}, 'Parks'), parks),
         h('button', { onclick: layOut }, 'Lay out street grid')),
+      h('div.section', {}, h('h3', {}, 'Battlefield'),
+        h('p.hint', {}, 'Organic capture-point layout, not a grid: two spawns, twelve balanced flags with irregular capture areas, curved roads and a building kit per area. Uses the Seed above; 96 or 128 cells suits the shipped map scale.'),
+        h('div.row', {}, h('label', {}, 'Central pit'), bfPit, h('span.muted', {}, 'with causeways')),
+        h('button', { onclick: layOutBattlefield }, 'Lay out battlefield')),
       h('div.row', {}, h('button', { onclick: () => { if (confirm('Clear the sketch?')) { snapshot(); s = emptySketch(s.w, s.h, s.theme); draw(); } } }, 'Clear')),
       h('button.primary.big', { onclick: generate }, '⚙ Generate 3D map'),
       info,
@@ -535,6 +554,7 @@ export function mountSketchDialog(editor: Editor): { open(): void; dialog: HTMLE
   };
 
   function generate(): void {
+    if (editor.sketch && editor.sketch !== s) s = editor.sketch;
     if (editor.dirty && editor.sketch !== s && !confirm('Replace the current map with the generated one? Unsaved changes are lost.')) return;
     const t0 = performance.now();
     const r = generateFromSketch(s);
@@ -543,8 +563,12 @@ export function mountSketchDialog(editor: Editor): { open(): void; dialog: HTMLE
     // Markers were added through wrappers; re-read so every wrapper is fresh.
     const doc = VmfDocument.parse(r.doc.serialize());
     const name = editor.mapName.endsWith('.vmf') && editor.sketch ? editor.mapName : 'sketch_map.vmf';
+    // A mission being edited on this very sketch stays; a draft from the layout tool starts the map's flowchart.
+    const keptMission = editor.sketch === s ? editor.mission : null;
     editor.loadDocument(doc, name, '');
     editor.sketch = s;
+    const mission = keptMission ?? s.missionDraft ?? null;
+    if (mission) { editor.mission = mission; editor.emit('mission'); }
     editor.dirty = true;
     editor.emit('change');
     close();

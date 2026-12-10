@@ -43,6 +43,12 @@ export function fenceSheet(s: FenceSettings, set: (patch: Partial<FenceSpec>) =>
     if (style.wall?.cap) rows.push(row('Coping', toggle(wallCap(s), (v) => set({ cap: v }), `A ${style.wall.cap.height}-unit coping on top (${style.wall.cap.material.toLowerCase()})`)));
     if (wall) {
       rows.push(h('div.hint', {}, 'A solid wall blocks units by itself: no NPC clip. Doorways with a gate get pillars.'));
+      const ruin = style.wall?.ruined;
+      if (ruin) {
+        rows.push(h('div.hint', {}, Math.abs(s.height - ruin.height) < 1
+          ? `The ${ruin.length} units at each open end (beside a doorway without a gate, or where the wall stops) are a broken model. Points and doorways snap to whole ${ruin.unit}s so the block courses meet.`
+          : `Broken ends only at a wall height of ${ruin.height}.`));
+      }
       return rows;
     }
   }

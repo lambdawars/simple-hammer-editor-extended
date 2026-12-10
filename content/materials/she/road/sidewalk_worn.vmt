@@ -1,0 +1,7 @@
+"LightMappedGeneric"
+{
+	"$basetexture"	"concrete/concretefloor028a"
+	"$decal" 1
+	"$vertexcolor" "1"
+	"$surfaceprop" "concrete"
+}

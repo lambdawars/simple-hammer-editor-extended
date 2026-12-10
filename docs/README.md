@@ -12,6 +12,7 @@ Start with the [project README](../README.md) for setup, the main workflow and t
   entities, checking and playing it through.
 - [audio.md](audio.md): soundscapes, zones, local sounds and presets, the audio preview.
 - [cinematics.md](cinematics.md): camera shots, unit routes, flybys, particles, screens and atmosphere presets.
+- [art-prompts.md](art-prompts.md): image prompts and scale rules for making RTS-sized cover, walls and props with an image generator and Tripo.
 
 ## Generators
 
@@ -24,6 +25,9 @@ Start with the [project README](../README.md) for setup, the main workflow and t
 - [generators/roads-powerlines.md](generators/roads-powerlines.md): roads, crossings, street materials, powerlines
   and house feeds.
 - [generators/fences.md](generators/fences.md): fences along points, models or brushes, doorways and gates.
+- [generators/dressing.md](generators/dressing.md): dressing walls and floors with decals and overlays by preset.
+- [generators/props.md](generators/props.md): scattering groups of props by what each surface is: ground clutter, crates and bins at the foot of walls, things leaned on fences, lights and signs on walls; brush fences keep their props.
+- [generators/breaking.md](generators/breaking.md): breaking brushes the way their material breaks (masonry along its joints, concrete jagged, wood along its planks), Source-safe; brush fences keep their break.
 - [generators/points-of-interest.md](generators/points-of-interest.md): the POI toolkit, water, the catalogue of 35
   types, map integration and the route check.
 

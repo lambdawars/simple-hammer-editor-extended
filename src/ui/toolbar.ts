@@ -10,18 +10,21 @@ import { deleteFence, duplicateFence, selectedFences } from '../gen/fenceAction.
 import { h, toast } from './dom.ts';
 import { tip } from './tooltip.ts';
 import { mountGenerateButton } from './generateMenu.ts';
+import { scatteredCount } from '../edit/props.ts';
 
-/** The rail's tools. Roads, powerlines and points of interest are in the Generate menu below them (keys 7, 9, P). */
-const TOOLS: { name: ToolName; icon: string; label: string; key: string }[] = [
-  { name: 'select', icon: '⬚', label: 'Select & move', key: '1' },
-  { name: 'block', icon: '▣', label: 'Block: drag on a surface to create a brush', key: '2' },
-  { name: 'paint', icon: '🖌', label: 'Paint: click a face (Shift: whole brush, Ctrl: pick material)', key: '3' },
-  { name: 'entity', icon: '⚑', label: 'Entity: click to place the class chosen in the Entities tab', key: '4' },
-  { name: 'kit', icon: '⚔', label: 'Lambda Wars kit: click to place the kit chosen in the Mission tab', key: '5' },
-  { name: 'decal', icon: '◩', label: 'Decal: click a surface to place a decal or overlay (choose it in the tool options)', key: '6' },
-  { name: 'ground', icon: '⛰', label: 'Ground: paint and sculpt terrain', key: '8' },
-  { name: 'sound', icon: '🔊', label: 'Sound: place soundscape zones and local sounds', key: '0' },
-  { name: 'cinema', icon: '🎬', label: 'Cinema: paths, particles and screens (camera shots and atmosphere are in the Cinema tab)', key: 'c' },
+/** The rail's tools. Roads, powerlines and points of interest are in the Generate menu below them (keys O, 9, P). */
+const TOOLS: { name: ToolName; icon: string; short: string; label: string; key: string }[] = [
+  { name: 'select', icon: '⬚', short: 'Select', label: 'Select & move', key: '1' },
+  { name: 'block', icon: '▣', short: 'Block', label: 'Block: drag on a surface to create a brush', key: '2' },
+  { name: 'paint', icon: '🖌', short: 'Paint', label: 'Paint: click a face (Shift: whole brush, Ctrl: pick material)', key: '3' },
+  { name: 'entity', icon: '⚑', short: 'Entity', label: 'Entity: click to place the class chosen in the Entities tab', key: '4' },
+  { name: 'kit', icon: '⚔', short: 'Kit', label: 'Lambda Wars kit: click to place the kit chosen in the Mission tab', key: '5' },
+  { name: 'decal', icon: '◩', short: 'Decal', label: 'Decal: click a surface to place a decal or overlay (choose it in the tool options)', key: '6' },
+  { name: 'scatter', icon: '✦', short: 'Props', label: 'Scatter props: drag a radius brush over surfaces to dress them', key: '7' },
+  { name: 'ground', icon: '⛰', short: 'Ground', label: 'Ground: paint and sculpt terrain', key: '8' },
+  { name: 'street', icon: '🛣', short: 'Streets', label: 'Streets: lay a street network as displacements, with its lots and the props along it', key: 'y' },
+  { name: 'sound', icon: '🔊', short: 'Sound', label: 'Sound: place soundscape zones and local sounds', key: '0' },
+  { name: 'cinema', icon: '🎬', short: 'Cinema', label: 'Cinema: paths, particles and screens (camera shots and atmosphere are in the Cinema tab)', key: 'c' },
 ];
 /** Grid sizes in Hammer units: [ and ] step through them, the status bar lists them. */
 export const GRIDS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
@@ -40,33 +43,59 @@ export function mountToolbar(editor: Editor, bar: HTMLElement, hooks: { hoverPoi
     editor.tools.set(name);
     editor.emit('toolchange');
   };
-  editor.on('toolchange', () => {
-    for (const [n, b] of buttons) b.classList.toggle('active', n === editor.tools.current.name);
-  });
+  const syncTool = () => {
+    for (const [n, b] of buttons) {
+      const on = n === editor.tools.current.name;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+    const badge = buttons.get('scatter')?.querySelector<HTMLElement>('.tool-badge');
+    if (badge) {
+      const n = scatteredCount(editor);
+      badge.textContent = n > 99 ? '99+' : String(n);
+      badge.hidden = n === 0;
+    }
+  };
+  editor.on('toolchange', syncTool);
+  editor.on('document', syncTool);
+  editor.on('history', syncTool);
+
+  bar.append(h('div.rail-cap', {}, 'Tools'));
   for (const t of TOOLS) {
     // Q picks the Select tool too, as in Unity.
-    const b = h('button', { ...tip(t.label, `${t.name === 'select' ? 'Q ' : ''}${t.key.toUpperCase()}`), onclick: () => setTool(t.name) }, t.icon);
+    const b = h('button', {
+      ...tip(t.label, `${t.name === 'select' ? 'Q ' : ''}${t.key.toUpperCase()}`),
+      'aria-pressed': 'false',
+      onclick: () => setTool(t.name),
+    }, h('span.tool-icon', {}, t.icon), h('span.tool-label', {}, t.short));
+    if (t.name === 'scatter') b.append(h('span.tool-badge', { hidden: true }));
     buttons.set(t.name, b);
     bar.append(b);
   }
-  buttons.get('select')!.classList.add('active');
+  syncTool();
   // Everything the editor builds, in one menu (G).
-  bar.append(h('div.rail-sep'), mountGenerateButton(editor));
+  const genBtn = mountGenerateButton(editor);
+  bar.append(h('div.rail-div'), h('div.rail-cap', {}, 'Generate'), genBtn);
 
   const sel = editor.tools.select;
-  const move = h('button', { ...tip('Gizmo: move', 'W'), onclick: () => sel.setMode('translate') }, '✥');
-  const resize = h('button', { ...tip('Gizmo: resize brushes', 'R'), onclick: () => sel.setMode('scale') }, '⤡');
-  const rotate = h('button', { ...tip('Gizmo: rotate in steps', 'E'), onclick: () => sel.setMode('rotate') }, '⟳');
+  const gizmo = (icon: string, short: string, label: string, key: string, mode: 'translate' | 'scale' | 'rotate') =>
+    h('button', { ...tip(label, key), 'aria-pressed': 'false', onclick: () => sel.setMode(mode) },
+      h('span.tool-icon', {}, icon), h('span.tool-label', {}, short));
+  const move = gizmo('✥', 'Move', 'Gizmo: move', 'W', 'translate');
+  const resize = gizmo('⤡', 'Resize', 'Gizmo: resize brushes', 'R', 'scale');
+  const rotate = gizmo('⟳', 'Rotate', 'Gizmo: rotate in steps', 'E', 'rotate');
   const syncMode = () => {
-    move.classList.toggle('active', sel.mode === 'translate');
-    resize.classList.toggle('active', sel.mode === 'scale');
-    rotate.classList.toggle('active', sel.mode === 'rotate');
+    for (const [b, on] of [[move, sel.mode === 'translate'], [resize, sel.mode === 'scale'], [rotate, sel.mode === 'rotate']] as const) {
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
   };
   editor.on('toolchange', syncMode);
   syncMode();
 
-  const grid = h('button', { ...tip('Grid size: click to cycle', '[ ]'), style: { fontSize: '11px' } });
-  const syncGrid = () => (grid.textContent = String(editor.grid));
+  const gridIcon = h('span.tool-icon', { style: { fontSize: '11px' } }, String(editor.grid));
+  const grid = h('button', { ...tip('Grid size: click to cycle', '[ ]'), 'aria-pressed': 'false' }, gridIcon, h('span.tool-label', {}, 'Grid'));
+  const syncGrid = () => (gridIcon.textContent = String(editor.grid));
   const stepGrid = (d: number) => {
     const i = Math.max(0, Math.min(GRIDS.length - 1, GRIDS.indexOf(editor.grid) + d));
     editor.setGrid(GRIDS[i]);
@@ -76,8 +105,25 @@ export function mountToolbar(editor: Editor, bar: HTMLElement, hooks: { hoverPoi
   editor.on('grid', syncGrid);
   syncGrid();
 
-  const undo = h('button', { ...tip('Undo', 'Ctrl+Z'), onclick: () => editor.undo() }, '↶');
-  const redo = h('button', { ...tip('Redo', 'Ctrl+Y'), onclick: () => editor.redo() }, '↷');
+  const util = (icon: string, short: string, label: string, key: string | undefined, onclick: () => void) =>
+    h('button', { ...tip(label, key), 'aria-pressed': 'false', onclick }, h('span.tool-icon', {}, icon), h('span.tool-label', {}, short));
+  const undo = util('↶', 'Undo', 'Undo', 'Ctrl+Z', () => editor.undo());
+  const redo = util('↷', 'Redo', 'Redo', 'Ctrl+Y', () => editor.redo());
+  // Names beside the icons: on in a wide window until the button is used, then as it was left.
+  const saved = localStorage.getItem('she.railLabels');
+  const setLabels = (on: boolean) => {
+    document.body.classList.toggle('rail-labels', on);
+    labels.setAttribute('aria-pressed', String(on));
+    labels.classList.toggle('active', on);
+    bar.scrollTop = 0;
+  };
+  const labels = util('Aa', 'Labels', 'Show or hide the names beside the tools and panels', undefined, () => {
+    const on = !document.body.classList.contains('rail-labels');
+    localStorage.setItem('she.railLabels', on ? '1' : '0');
+    setLabels(on);
+  });
+  setLabels(saved === null ? window.innerWidth >= 1280 : saved === '1');
+  const helpBtn = util('?', 'Help', 'Keyboard shortcuts', '?', () => hooks.help());
   const syncHistory = () => {
     undo.disabled = !editor.history.canUndo;
     redo.disabled = !editor.history.canRedo;
@@ -90,8 +136,11 @@ export function mountToolbar(editor: Editor, bar: HTMLElement, hooks: { hoverPoi
   editor.on('document', syncHistory);
   syncHistory();
 
-  const helpBtn = h('button', { ...tip('Keyboard shortcuts', '?'), onclick: () => hooks.help() }, '?');
-  bar.append(h('div', { style: { height: '10px' } }), move, resize, rotate, h('div', { style: { flex: '1' } }), grid, undo, redo, helpBtn);
+  bar.append(
+    h('div.rail-div'), h('div.rail-cap', {}, 'Gizmos'), move, resize, rotate,
+    h('div', { style: { flex: '1' } }),
+    h('div.rail-cap', {}, 'View'), grid, undo, redo, labels, helpBtn,
+  );
 
   const focus = () => {
     const b = editor.selection.isEmpty ? editor.world.bounds() : editor.selection.bounds();

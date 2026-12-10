@@ -25,7 +25,8 @@ export function planeFromPoints(a: Vector3, b: Vector3, c: Vector3): Plane | nul
   return { normal: n, dist: n.dot(a) };
 }
 
-function basePolygon(p: Plane): Vector3[] {
+/** A huge square on the plane, to clip down to a face. */
+export function basePolygon(p: Plane): Vector3[] {
   const n = p.normal;
   const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
   const ref = az >= ax && az >= ay ? new Vector3(1, 0, 0) : new Vector3(0, 0, 1);

@@ -211,6 +211,7 @@ export const KITS: Kit[] = [
       { key: 'freq', label: 'Seconds between', type: 'number', default: 2 },
       { key: 'owner', label: 'Owner', type: 'select', default: '1', options: OWNERS },
       { key: 'goal', label: 'Goal offset X', type: 'number', default: 768, hint: 'Where the order entity goes; move it afterwards to change the goal' },
+      { key: 'goaly', label: 'Goal offset Y', type: 'number', default: 0, hint: 'Sideways offset of the order entity (with Goal offset X)' },
       { key: 'disabled', label: 'Start disabled', type: 'check', default: true },
     ],
     place(editor, at, p) {
@@ -218,7 +219,7 @@ export const KITS: Kit[] = [
       const u = findUnit(String(p.unit)) ?? UNITS[0];
       // The order entity is the goal. With an Order Target the game makes a move order that needs a live target
       // (GF_REQTARGETALIVE), so one aimed at an info_target ends at once and the units stay where they spawn.
-      const order = add(editor, 'wars_give_order', v(at.x + (Number(p.goal) || 0), at.y, at.z + 16), {
+      const order = add(editor, 'wars_give_order', v(at.x + (Number(p.goal) || 0), at.y + (Number(p.goaly) || 0), at.z + 16), {
         targetname: `${name}_order`, unitname: `${name}_unit`, overwriteexistingorders: '1',
       });
       const maker = add(editor, 'unit_maker', v(at.x, at.y, at.z + 16), {

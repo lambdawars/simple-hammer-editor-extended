@@ -111,6 +111,7 @@ The tool rail on the left; see the README for the keys.
 | Entity | Click to place the class chosen in the Entities panel. Classes, keys, choices and editor models come from the game's FGD. A control point gets its `trigger_capture_area`. |
 | Lambda Wars kit | Click to place the kit chosen in the Mission panel (see [mission.md](mission.md)). |
 | Decal | *Decal* places an `infodecal` sized from its material. *Overlay* places an `info_overlay` with a size and rotation, clipped to the clicked face and the coplanar faces it covers. |
+| Scatter props | Drag the radius brush over surfaces to lay preset groups of props on every face it touches; one drag is one undo step. Presets judge each surface as floor, wall base or wall mount. Space rerolls only the props under the brush, Shift+A selects them as a group, Delete removes them. The same preset, amount and radius are used by the Selection panel and fences. |
 | Ground | Paint and sculpt displacement terrain (below). |
 | Sound | Soundscape zones and local sounds (see [audio.md](audio.md)). |
 | Cinema | Paths, particles and screens (see [cinematics.md](cinematics.md)). |
@@ -226,7 +227,7 @@ fill that brush instead. The whole generate is one undo step.
 | 2 | Building block | drag | [generators/buildings.md](generators/buildings.md) |
 | 3 | Simple interior building | drag | [generators/interior-buildings.md](generators/interior-buildings.md) |
 | 4 | Custom interior building | the room designer | [generators/rooms.md](generators/rooms.md) |
-| 5 (or 7 anywhere) | Road | click points | [generators/roads-powerlines.md](generators/roads-powerlines.md) |
+| 5 (or O anywhere) | Road | click points | [generators/roads-powerlines.md](generators/roads-powerlines.md) |
 | 6 (or 9 anywhere) | Powerline | click points | [generators/roads-powerlines.md](generators/roads-powerlines.md) |
 | 7 (or P anywhere) | Point of interest | drag | [generators/points-of-interest.md](generators/points-of-interest.md) |
 | 8 | Stairs | click A, B and the height | below |

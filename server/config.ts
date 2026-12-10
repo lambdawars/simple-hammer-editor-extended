@@ -25,6 +25,10 @@ export interface EditorConfig {
   sdkBinDir: string | null;
   /** Same as `install`; kept under its old name for the compile code. */
   runGameDir: string | null;
+  /** editor.config.json: skip vrad (no lighting; the map runs fullbright). */
+  skipVrad: boolean;
+  /** editor.config.json: replaces vrad's default -hdr/-fast/-final flags, e.g. ["-ldr", "-fast", "-threads", "1"]. */
+  vradArgs: string[] | null;
   /** Folder of this project. */
   rootDir: string;
 }
@@ -38,6 +42,8 @@ interface UserConfig {
   mod?: string;
   searchDirs?: string[];
   sdkBinDir?: string;
+  skipVrad?: boolean;
+  vradArgs?: string[];
   /** Older name for `install`. */
   runGameDir?: string;
 }
@@ -146,6 +152,8 @@ export function loadConfig(rootDir: string): EditorConfig {
     searchDirs: user.searchDirs ?? ['lambdawars', 'swarm', 'swarm_base', 'platform'],
     sdkBinDir,
     runGameDir: install,
+    skipVrad: user.skipVrad === true,
+    vradArgs: Array.isArray(user.vradArgs) ? user.vradArgs.map(String) : null,
     rootDir,
   };
 }

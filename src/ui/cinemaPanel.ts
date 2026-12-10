@@ -12,6 +12,7 @@ import {
 import { FAVOURITE_EFFECTS, loadParticleCatalog, particleLook } from '../lw/particles.ts';
 import { AtmospherePreview, frameShot, playShot } from '../render/cinemaPreview.ts';
 import { logicAnchor } from '../lw/missionAction.ts';
+import { sceneSection } from './scenePanel.ts';
 
 let preview: AtmospherePreview | null = null;
 const atmospherePreview = (editor: Editor) => (preview ??= new AtmospherePreview(editor));
@@ -233,6 +234,7 @@ export function mountCinemaPanel(editor: Editor): HTMLElement {
     const paths = [...new Map(pathHeads.map((e) => [e.get('she_cine')!, e])).values()];
     const particles = editor.doc.entities.filter((e) => e.classname === 'info_particle_system');
     panel.replaceChildren(
+      sceneSection(editor),
       h('div.section', {}, h('h3', {}, '🎬 Camera shots'),
         h('p.hint', {}, 'Frame the shot in the viewport, then add it: the camera goes where the editor camera is and looks at the middle of the screen. Give it an end position for a camera move.'),
         h('button.primary', { onclick: () => addShotFromView(editor) }, '+ Shot from current view'),
@@ -264,7 +266,7 @@ export function mountCinemaPanel(editor: Editor): HTMLElement {
         h('p.hint', {}, 'Not possible at runtime: the sun, ambient light and lightmaps are baked by vrad, and the deferred global light has no inputs. For fire glow use fire particles (named lights with switchable styles are untested here).')),
     );
   };
-  for (const ev of ['document', 'change', 'atmosphere']) editor.on(ev, render);
+  for (const ev of ['document', 'change', 'atmosphere', 'mission']) editor.on(ev, render);
   render();
   return panel;
 }

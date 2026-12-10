@@ -19,6 +19,7 @@ import { CinemaTool } from './cinemaTool.ts';
 import { GenerateTool } from './generateTool.ts';
 import { StairsTool } from './stairsTool.ts';
 import { FenceTool } from './fenceTool.ts';
+import { StreetTool } from './streetTool.ts';
 import { fenceHandleDragged } from '../gen/fenceAction.ts';
 import { fenceOwner } from '../gen/fenceStore.ts';
 import { isTyping } from '../render/cameraControls.ts';
@@ -42,9 +43,10 @@ import { PartOverlay } from './partOverlay.ts';
 import { Extruder } from './extrude.ts';
 import { DecalTool, EntityTool } from './entityTool.ts';
 import { SnapMoveTool } from './snapMoveTool.ts';
+import { ScatterTool } from './scatterTool.ts';
 import type { PaneGrab } from '../render/quadView.ts';
 
-export type ToolName = 'select' | 'block' | 'paint' | 'entity' | 'kit' | 'decal' | 'road' | 'ground' | 'powerline' | 'sound' | 'poi' | 'cinema' | 'stairs' | 'fence' | 'generate';
+export type ToolName = 'select' | 'block' | 'paint' | 'entity' | 'kit' | 'decal' | 'scatter' | 'road' | 'ground' | 'powerline' | 'sound' | 'poi' | 'cinema' | 'stairs' | 'fence' | 'street' | 'generate';
 
 export interface Tool {
   name: ToolName;
@@ -1031,8 +1033,8 @@ export class ToolManager {
     this.select = new SelectTool(editor);
     this.tools = {
       select: this.select, block: new BlockTool(editor), paint: new PaintTool(editor), entity: new EntityTool(editor),
-      kit: new KitTool(editor), decal: new DecalTool(editor), road: new RoadTool(editor), ground: new GroundTool(editor), powerline: new PowerlineTool(editor), sound: new SoundTool(editor), poi: new PoiTool(editor), cinema: new CinemaTool(editor),
-      stairs: new StairsTool(editor), fence: new FenceTool(editor), generate: new GenerateTool(editor),
+      kit: new KitTool(editor), decal: new DecalTool(editor), scatter: new ScatterTool(editor), road: new RoadTool(editor), ground: new GroundTool(editor), powerline: new PowerlineTool(editor), sound: new SoundTool(editor), poi: new PoiTool(editor), cinema: new CinemaTool(editor),
+      stairs: new StairsTool(editor), fence: new FenceTool(editor), street: new StreetTool(editor), generate: new GenerateTool(editor),
     };
     this.current = this.select;
     const dom = editor.renderer.domElement;

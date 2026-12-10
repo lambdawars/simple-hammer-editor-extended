@@ -1,0 +1,6 @@
+"VertexLitGeneric"
+{
+	"$basetexture" "models/she/concrete_wall/wall_256_ruinedb"
+	"$bumpmap" "models/she/concrete_wall/wall_256_ruinedb_normal"
+	"$surfaceprop" "concrete"
+}

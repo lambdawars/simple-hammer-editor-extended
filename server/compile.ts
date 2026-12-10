@@ -56,13 +56,59 @@ export function runModDir(cfg: EditorConfig): string | null {
   return cfg.runGameDir ? join(cfg.runGameDir, cfg.mod) : null;
 }
 
-/** Game-relative paths of the editor content (content/materials/...) that the VMF's brushes use. */
+/** The material folders and names a compiled model asks for (studiohdr: textures at 204/208, cdtextures at 212/216). */
+export function modelMaterials(buf: Buffer): { dirs: string[]; names: string[] } {
+  if (buf.length < 220 || buf.readUInt32LE(0) !== 0x54534449) return { dirs: [], names: [] };
+  const cstr = (o: number) => {
+    const e = buf.indexOf(0, o);
+    return buf.toString('latin1', o, e < 0 ? buf.length : e);
+  };
+  const names: string[] = [], dirs: string[] = [];
+  const nt = buf.readInt32LE(204), ti = buf.readInt32LE(208), nd = buf.readInt32LE(212), di = buf.readInt32LE(216);
+  for (let i = 0; i < nt && i < 64; i++) {
+    const t = ti + i * 64;
+    if (t + 4 <= buf.length) names.push(cstr(t + buf.readInt32LE(t)));
+  }
+  for (let i = 0; i < nd && i < 64; i++) {
+    const o = di + i * 4;
+    if (o + 4 <= buf.length) dirs.push(cstr(buf.readInt32LE(o)));
+  }
+  return { dirs, names };
+}
+
+const MODEL_FILES = ['.mdl', '.vvd', '.dx90.vtx', '.dx80.vtx', '.sw.vtx', '.phy'];
+
+/**
+ * Game-relative paths of the editor content the VMF uses: materials of its brushes (content/materials/...), and models
+ * of its props (content/models/..., every file of the model) with the materials they ask for.
+ */
 export function editorContent(cfg: EditorConfig, vmf: string): string[] {
   const out = new Set<string>();
+  // The VMF comes from the browser: a path must not climb out of content/ (or later, the mod folder).
+  const has = (rel: string) => insideGame(rel) && existsSync(join(contentDir(cfg), rel));
   for (const m of vmf.matchAll(/"material"\s+"([^"]+)"/gi)) {
     const rel = `materials/${m[1].toLowerCase().replace(/\\/g, '/')}.vmt`;
-    // The VMF comes from the browser: a material path must not climb out of content/ (or later, the mod folder).
-    if (insideGame(rel) && existsSync(join(contentDir(cfg), rel))) out.add(rel);
+    if (has(rel)) out.add(rel);
+  }
+  for (const m of vmf.matchAll(/"model"\s+"(models[\\/][^"]+\.mdl)"/gi)) {
+    const rel = m[1].toLowerCase().replace(/\\/g, '/');
+    if (out.has(rel) || !has(rel)) continue;
+    for (const ext of MODEL_FILES) {
+      const f = rel.replace(/\.mdl$/, ext);
+      if (has(f)) out.add(f);
+    }
+    const { dirs, names } = modelMaterials(readFileSync(join(contentDir(cfg), rel)));
+    for (const d of dirs) for (const n of names) {
+      const vmt = `materials/${(d.endsWith('/') || d.endsWith('\\') || !d ? d : d + '/') + n}.vmt`.toLowerCase().replace(/\\/g, '/');
+      if (has(vmt)) out.add(vmt);
+    }
+  }
+  // The editor's own textures those materials use ($basetexture, $bumpmap, ...): the game's own stay where they are.
+  for (const vmt of [...out].filter((f) => f.endsWith('.vmt'))) {
+    for (const m of readFileSync(join(contentDir(cfg), vmt), 'latin1').matchAll(/"\$\w+"\s+"([^"]+)"/g)) {
+      const vtf = `materials/${m[1].toLowerCase().replace(/\\/g, '/').replace(/\.vtf$/, '')}.vtf`;
+      if (has(vtf)) out.add(vtf);
+    }
   }
   return [...out];
 }
@@ -89,7 +135,7 @@ export function stageContent(cfg: EditorConfig, files: string[], mod: string, lo
 
 /** Packs editor content into the BSP's pakfile with bspzip, so the map works without the loose files. */
 async function packContent(cfg: EditorConfig, mod: string, work: string, bspPath: string, files: string[], log: Log): Promise<boolean> {
-  log('step', `bspzip: packing ${files.length} editor material${files.length > 1 ? 's' : ''} into the map`);
+  log('step', `bspzip: packing ${files.length} editor file${files.length > 1 ? 's' : ''} into the map`);
   const list = join(work, 'pack.txt');
   writeFileSync(list, files.map((rel) => `${rel}\n${join(contentDir(cfg), rel)}\n`).join(''));
   const packed = bspPath.replace(/\.bsp$/i, '.packed.bsp');
@@ -152,11 +198,16 @@ export async function compileMap(cfg: EditorConfig, name: string, vmf: string, o
       if (code !== 0) log('warn', `vvis exited with ${code}`);
     }
 
-    log('step', `vrad: lighting (HDR${opts.quality === 'fast' ? ', fast' : ', final'})`);
-    code = await run(bin('vrad.exe'), ['-hdr', opts.quality === 'fast' ? '-fast' : '-final', '-game', mod, join(work, name)], work, log);
-    if (code !== 0) {
-      log('error', `vrad failed (exit ${code})`);
-      return { ok: false, leaked, seconds: seconds() };
+    if (cfg.skipVrad) {
+      log('warn', 'vrad skipped (skipVrad in editor.config.json): the map has no baked lighting and runs fullbright.');
+    } else {
+      const vradFlags = cfg.vradArgs ?? ['-hdr', opts.quality === 'fast' ? '-fast' : '-final'];
+      log('step', `vrad: lighting (${vradFlags.join(' ')})`);
+      code = await run(bin('vrad.exe'), [...vradFlags, '-game', mod, join(work, name)], work, log);
+      if (code !== 0) {
+        log('error', `vrad failed (exit ${code}). Set "skipVrad": true or "vradArgs" in editor.config.json to work around it.`);
+        return { ok: false, leaked, seconds: seconds() };
+      }
     }
 
     if (content.length && !(await packContent(cfg, mod, work, bspPath, content, log))) {
@@ -225,6 +276,8 @@ async function buildNavmesh(cfg: EditorConfig, name: string, log: Log): Promise<
     }
     if (saved >= 5) { ok = true; break; }
   }
+  // the "Saving mesh" lines come as the meshes start: a big map needs a while before the file is written
+  if (ok) { const file = join(mod, 'maps', `${name}.recast`); for (let w = 0; w < 240 && !existsSync(file); w++) await new Promise((r) => setTimeout(r, 1000)); await new Promise((r) => setTimeout(r, 1500)); }
   try { process.kill(pid); } catch { /* already gone */ }
   await new Promise((r) => setTimeout(r, 500));
   rmSync(cfgFile, { force: true });

@@ -203,7 +203,7 @@ describe('building fences', () => {
   it('every style and model builds valid brushes', () => {
     for (const style of Object.keys(FENCE_STYLES) as (keyof typeof FENCE_STYLES)[]) {
       const b = buildFence(doc(), corner({ mode: 'brush', style, height: FENCE_STYLES[style].height, spacing: FENCE_STYLES[style].spacing }, [{ at: 200, width: 96, gate: true }]));
-      expect(b.detail.length).toBeGreaterThan(5);
+      expect(b.detail.length + b.props.length).toBeGreaterThan(3);
       expect([...b.detail, ...b.clip].every(valid)).toBe(true);
     }
     for (const model of Object.keys(FENCE_MODELS) as (keyof typeof FENCE_MODELS)[]) {
@@ -563,5 +563,81 @@ describe('the other new brush styles', () => {
     expect(pickets.length).toBeGreaterThan(15);
     const posts = b.detail.filter((n) => solidBounds(solid(n)).max.x - solidBounds(solid(n)).min.x >= 5.9 && solidBounds(solid(n)).max.y - solidBounds(solid(n)).min.y >= 5.9);
     for (const p of pickets) for (const q of posts) expect(overlapping([p, q])).toEqual([]);
+  });
+});
+
+describe('the concrete block content', () => {
+  it('the broken ends, their collision models and the block material are in the editor content', async () => {
+    const { existsSync } = await import('node:fs');
+    const ruin = (FENCE_STYLES.wallBlocksRuined as { wall: { ruined: { models: string[] } } }).wall.ruined;
+    for (const m of ruin.models) {
+      expect(existsSync('content/' + m), m).toBe(true);
+      expect(existsSync('content/' + m.replace('.mdl', '.phy')), m).toBe(true);
+    }
+    for (const f of ['concreteblocks01.vmt', 'concreteblocks01.vtf', 'concreteblocks01_normal.vtf']) expect(existsSync('content/materials/she/walls/' + f), f).toBe(true);
+  });
+});
+
+describe('block walls (brushes) with broken ends', () => {
+  const doc = () => VmfDocument.empty();
+  const wall = (o: Partial<FenceSpec> = {}, doors?: FenceSpec['links'][number]['doors']) =>
+    fence([[0, 0, 0], [1024, 0, 0]], [{ from: 0, to: 1, ...(doors ? { doors } : {}) }], { mode: 'brush', style: 'wallBlocksRuined', height: 144, ...o });
+  const extentX = (nodes: KVNode[]) => nodes.map((n) => solidBounds(solid(n))).reduce((a, b) => ({ min: Math.min(a.min, b.min.x), max: Math.max(a.max, b.max.x) }), { min: Infinity, max: -Infinity });
+
+  it('puts a broken end at both open ends and the brush wall between them', () => {
+    const b = buildFence(doc(), wall());
+    expect(b.props.map((p) => p.keys.model)).toEqual([expect.stringMatching(/ruined/), expect.stringMatching(/ruined/)]);
+    // the end crumbles towards the end (+x here: yaw 270), the start is turned round
+    expect(b.props.map((p) => p.keys.angles).sort()).toEqual(['0 270 0', '0 90 0']);
+    expect(b.detail.every(valid)).toBe(true);
+    const x = extentX(b.detail);
+    expect([Math.round(x.min), Math.round(x.max)]).toEqual([256, 768]);
+    expect(b.props.map((p) => p.origin.x).sort((a, c) => a - c)).toEqual([128, 896]);
+  });
+
+  it('breaks beside a plain doorway but not beside a gate, and only at its own height', () => {
+    const door = buildFence(doc(), wall({}, [{ at: 384, width: 256 }]));
+    // the opening is 256..512: the first run (256) has room for one broken end, beside the doorway; the second (512) for two
+    expect(door.props.length).toBe(3);
+    const gate = buildFence(doc(), wall({}, [{ at: 384, width: 256, gate: true }]));
+    // beside a gate the pillar takes the end: the first run is too short for a broken start, the second breaks at its end
+    expect(gate.props.length).toBe(1);
+    expect(buildFence(doc(), wall({ height: 96 })).props.length).toBe(0);
+    // the plain block wall never breaks
+    expect(buildFence(doc(), wall({ style: 'wallBlocks' })).props.length).toBe(0);
+  });
+
+  it('snaps points to whole 128s, like model fences, so the courses meet', () => {
+    expect(pieceUnit({ mode: 'brush', style: 'wallBlocksRuined' })).toBe(128);
+    expect(pieceUnit({ mode: 'brush', style: 'wallBlocks' })).toBe(0);
+    expect(pieceUnit({ mode: 'brush', style: 'wallTall' })).toBe(0);
+  });
+});
+
+describe('a fence keeps its dressing', () => {
+  it('stores the preset, seed and amount in the spec, with or without a coping choice', () => {
+    const base = fence([[0, 0, 0], [512, 0, 0]], undefined, { mode: 'brush', style: 'wallBlocks', height: 144 });
+    for (const cap of [undefined, true, false]) {
+      const s: FenceSpec = { ...base, ...(cap === undefined ? {} : { cap }), dress: { preset: 'weathered', seed: 4242, intensity: 1.25 } };
+      const back = decodeFence(encodeFence(s))!;
+      expect(back.dress).toEqual({ preset: 'weathered', seed: 4242, intensity: 1.25 });
+      expect(back.cap).toBe(cap);
+    }
+    // an old spec without the field still reads, and a broken field is dropped
+    expect(decodeFence(encodeFence(base))!.dress).toBeUndefined();
+    expect(decodeFence(encodeFence(base) + '||nonsense')!.dress).toBeUndefined();
+  });
+});
+
+describe('a fence keeps its break', () => {
+  it('stores the break after the dressing, each on its own or together', () => {
+    const base = fence([[0, 0, 0], [512, 0, 0]], undefined, { mode: 'brush', style: 'wallBlocks', height: 144 });
+    const both: FenceSpec = { ...base, dress: { preset: 'weathered', seed: 3, intensity: 1 }, break: { preset: 'stepped', seed: 77, amount: 1.5 } };
+    expect(decodeFence(encodeFence(both))).toMatchObject({ dress: both.dress, break: both.break });
+    const onlyBreak: FenceSpec = { ...base, break: { preset: 'masonryBreach', seed: 5, amount: 0.75 } };
+    const back = decodeFence(encodeFence(onlyBreak))!;
+    expect(back.break).toEqual(onlyBreak.break);
+    expect(back.dress).toBeUndefined();
+    expect(back.cap).toBeUndefined();
   });
 });

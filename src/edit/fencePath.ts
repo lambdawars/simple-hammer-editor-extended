@@ -35,8 +35,8 @@ export function withPath(spec: FenceSpec, path: PointPath): FenceSpec {
   };
 }
 
-/** What a fence's points and doorways snap to: its mode and model. */
-export type FenceKind = Partial<Pick<FenceSpec, 'mode' | 'model'>>;
+/** What a fence's points and doorways snap to: its mode and model (or brush style: walls with broken ends snap too). */
+export type FenceKind = Partial<Pick<FenceSpec, 'mode' | 'model' | 'style'>>;
 
 /**
  * A point dropped at `hit`: on the grid, on the ground there. Model fences (`unit`: their shortest piece) instead put

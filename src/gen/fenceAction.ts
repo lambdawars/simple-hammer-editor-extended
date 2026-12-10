@@ -1,10 +1,16 @@
 import type { Editor } from '../editor.ts';
 import type { MapEntity, MapSolid } from '../vmf/map.ts';
 import { groundAt } from '../edit/pathPins.ts';
+import { coveredAmong, dressNow, pruneDressing, solidTargets, type DressResult } from '../edit/dress.ts';
+import { pruneProps, scatterNow } from '../edit/props.ts';
+import { breakOne } from '../edit/breakBrush.ts';
+import { brushPiece, wallFrame } from './brushCut.ts';
+import type { BreakPresetId } from './brushBreak.ts';
+import { hash01 } from './dressing.ts';
 import { idTest } from './buildingStore.ts';
 import { FENCE_HANDLE, findHandle, fitHandleTo, handleBox, kindOf } from './handle.ts';
 import { FENCE_ID_KEY, FENCE_KEY, FENCE_WORLD_KEY, fenceHandleRect, fenceMembers, fenceOf, fenceOwner, storedFence } from './fenceStore.ts';
-import { newFenceUid, type FenceBuild, type FenceSpec, type Ground } from './fences.ts';
+import { brushStyle, newFenceUid, type FenceBuild, type FenceSpec, type Ground } from './fences.ts';
 
 /**
  * Editor actions for generated fences: build one from a spec, rebuild it in place after a change or a drag of its
@@ -61,9 +67,63 @@ export function applyFence(editor: Editor, spec: FenceSpec, label: string, exist
       ents.push(doc.addEntity(r.handle));
     }
     editor.history.added('Add fence', world, ents);
+    // Dressing on the old brushes' faces has nothing left to sit on; the fence's own is laid again on the new ones.
+    if (old) { pruneDressing(editor); pruneProps(editor); }
+    // a stored break first (the walls become pieces), then the dressing on what stands
+    if (spec.break && spec.mode === 'brush' && brushStyle(spec.style).kind === 'wall') breakFence(editor, detail, spec.break, ground);
+    if (spec.dress && spec.mode === 'brush') dressFence(editor, detail, spec.dress, ground);
+    if (spec.props && spec.mode === 'brush') scatterFence(editor, detail, spec.props, ground);
   });
   editor.changed();
   return { detail, build };
+}
+
+/**
+ * Lays a fence's dressing on its brushes (inside the caller's history step). The new brushes are not drawn yet, so
+ * faces are judged against each other (a segment's end against the next) and the ground is the fence's own.
+ */
+function dressFence(editor: Editor, detail: MapEntity, dress: NonNullable<FenceSpec['dress']>, ground: Ground): DressResult {
+  const targets = solidTargets(detail.solids);
+  const covered = coveredAmong(targets);
+  return dressNow(editor, targets, dress, {
+    visible: (t) => !covered(t),
+    ground: (t) => {
+      const c = t.verts.reduce((s, v) => s.add(v), t.verts[0].clone().multiplyScalar(0)).divideScalar(t.verts.length).addScaledVector(t.normal, 12);
+      return ground(c.x, c.y) ?? undefined;
+    },
+  });
+}
+
+/** Scatters a fence's props on its brushes (inside the caller's history step), judged the way its dressing is. */
+function scatterFence(editor: Editor, detail: MapEntity, props: NonNullable<FenceSpec['props']>, ground: Ground): number {
+  const targets = solidTargets(detail.solids);
+  const covered = coveredAmong(targets);
+  return scatterNow(editor, targets, props, {
+    visible: (t) => !covered(t),
+    ground: (t) => {
+      const c = t.verts.reduce((a, v) => a.add(v), t.verts[0].clone().multiplyScalar(0)).divideScalar(t.verts.length).addScaledVector(t.normal, 12);
+      return ground(c.x, c.y) ?? undefined;
+    },
+  }).placed;
+}
+
+/**
+ * Breaks a fence's walls (inside the caller's history step): every wall brush long and tall enough (not gate pillars or
+ * trims), each with a seed from where it is, so a wall that didn't move breaks the same way again. The ground is the
+ * fence's own (the new brushes aren't drawn yet).
+ */
+function breakFence(editor: Editor, detail: MapEntity, b: NonNullable<FenceSpec['break']>, ground: Ground): number {
+  let pieces = 0;
+  for (const solid of [...detail.solids]) {
+    const f = wallFrame(brushPiece(solid.sides));
+    if (!f || f.u1 - f.u0 < 96 || f.z1 - f.z0 < 24) continue;
+    const mid = f.along.clone().multiplyScalar((f.u0 + f.u1) / 2).addScaledVector(f.across, (f.t0 + f.t1) / 2);
+    const seed = Math.floor(hash01(b.seed, Math.round(mid.x / 8), Math.round(mid.y / 8), Math.round(f.z0)) * 1e6) + 1;
+    const g = ground(mid.x + f.across.x * ((f.t1 - f.t0) / 2 + 12), mid.y + f.across.y * ((f.t1 - f.t0) / 2 + 12));
+    const r = breakOne(editor, solid, detail, [solid], b.preset as BreakPresetId, seed, b.amount, g ?? undefined);
+    pieces += r.pieces;
+  }
+  return pieces;
 }
 
 /** Rebuilds a stored fence with changes to its spec. */

@@ -1,4 +1,4 @@
-import { Color, DataTexture, DoubleSide, MeshLambertMaterial, Vector2, Vector4, type Texture } from 'three';
+import { Color, DataTexture, DoubleSide, MeshLambertMaterial, NoColorSpace, Vector2, Vector4, type Texture } from 'three';
 import { forgetVmt, loadVmt, normalizeMaterialPath, type Vmt } from '../assets/vmt.ts';
 import { loadTexture } from '../assets/textures.ts';
 import { blendFromParams, blendSlots, type BlendDef } from '../edit/multiblend.ts';
@@ -272,6 +272,20 @@ export class MaterialLibrary {
       }
       mat.map = map;
       mat.color.set(0xffffff);
+      // A normal map ($bumpmap; not $ssbump, which is a different encoding): same UVs as the base texture. Source's
+      // normal maps have green pointing down, three's up.
+      const bumpName = p.get('$bumpmap');
+      if (bumpName && !info.multiblend && kind !== 'blend' && p.get('$ssbump') !== '1') {
+        const bump = await loadTexture(bumpName);
+        if (bump) {
+          const n = bump.texture.clone();
+          n.colorSpace = NoColorSpace;
+          if (!isModel) n.repeat.set(1 / base.width, 1 / base.height);
+          n.needsUpdate = true;
+          mat.normalMap = n;
+          mat.normalScale.set(1, -1);
+        }
+      }
       if (p.get('$alphatest') === '1') mat.alphaTest = 0.5;
       else if (kind === 'translucent' || (p.get('$translucent') === '1' && base.hasAlpha)) {
         mat.transparent = true;

@@ -240,3 +240,14 @@ describe('config: Steam libraries and editor.config.json', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe('editor models in a compiled map', () => {
+  it('packs every file of a content model, the material it asks for and the textures of that material', () => {
+    const cfg = { rootDir: process.cwd() } as Parameters<typeof editorContent>[0];
+    const vmf = '"model" "models/she/concrete_wall/wall_256_ruineda.mdl"\n"model" "models/props_c17/fence03a.mdl"\n"model" "models/../../maps/x.mdl"\n';
+    expect(editorContent(cfg, vmf).sort()).toEqual([
+      'materials/models/she/concrete_wall/wall_256_ruineda.vmt', 'materials/models/she/concrete_wall/wall_256_ruineda.vtf', 'materials/models/she/concrete_wall/wall_256_ruineda_normal.vtf',
+      ...['.dx80.vtx', '.dx90.vtx', '.mdl', '.phy', '.sw.vtx', '.vvd'].map((e) => 'models/she/concrete_wall/wall_256_ruineda' + e),
+    ].sort());
+  });
+});

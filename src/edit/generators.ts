@@ -29,7 +29,7 @@ export const GENERATORS: GeneratorDef[] = [
   { id: 'block', key: '2', group: 'Buildings', name: 'Building block', icon: '🏢', how: 'drag', fills: true, desc: 'A city block: ring round a courtyard, or a row' },
   { id: 'house', key: '3', group: 'Buildings', name: 'Simple interior building', icon: '🏚', how: 'drag', fills: true, desc: 'An enterable roofless house, furnished from its style' },
   { id: 'interior', key: '4', group: 'Buildings', name: 'Custom interior building', icon: '🏛', how: 'designer', fills: false, desc: 'Rooms on a floor plan in the room designer' },
-  { id: 'road', key: '5', group: 'Infrastructure', name: 'Road', icon: '🛣', how: 'points', fills: false, desc: 'Streets with pavements and kerbs, joins other roads', direct: '7' },
+  { id: 'road', key: '5', group: 'Infrastructure', name: 'Road', icon: '🛣', how: 'points', fills: false, desc: 'Streets with pavements and kerbs, joins other roads', direct: 'o' },
   { id: 'powerline', key: '6', group: 'Infrastructure', name: 'Powerline', icon: '⚡', how: 'points', fills: false, desc: 'Poles and sagging wires, with feeds to houses', direct: '9' },
   { id: 'poi', key: '7', group: 'Places', name: 'Point of interest', icon: '⛲', how: 'drag', fills: true, desc: 'Squares, parks, camps, docks, quarries…', direct: 'p' },
   { id: 'stairs', key: '8', group: 'Places', name: 'Stairs', icon: '🪜', how: 'heights', fills: false, desc: 'Flights and landings from A to B, chains and T junctions' },

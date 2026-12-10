@@ -4,7 +4,7 @@ import { VmfDocument, type MapEntity } from '../src/vmf/map.ts';
 import { getConnections, validateConnections } from '../src/vmf/io.ts';
 import { entity } from '../src/gen/layout.ts';
 import { buildMissionInto, clearMission } from '../src/lw/missionBuild.ts';
-import type { MissionGraph } from '../src/lw/mission.ts';
+import type { Condition, MissionGraph } from '../src/lw/mission.ts';
 
 function map(): VmfDocument {
   const doc = VmfDocument.empty();
@@ -199,5 +199,38 @@ describe('mission build: game events, counts, all-of and gates', () => {
     expect(named(doc, 'mf_a_msg0').get('Text')).toBe('<b>Dispatch:</b> Build a garrison.<br><i>Select a stunstick unit and press B.</i>');
     // A localisation token is looked up whole, so nothing is added to it.
     expect(named(doc, 'mf_a_msg1').get('Text')).toBe('#Mission_Intro');
+  });
+});
+
+describe('mission build: at least N of an all-of', () => {
+  it('the counter stops at N, the description and the checker say so, and the simulator finishes at N', async () => {
+    const { describeCondition, allNeeded } = await import('../src/lw/mission.ts');
+    const { simStart, simTake, simWaiting } = await import('../src/lw/missionSim.ts');
+    const { checkMission } = await import('../src/lw/missionCheck.ts');
+    const three: Condition[] = [{ kind: 'destroy', target: 'courtyard_zombies' }, { kind: 'lost', target: 'medic' }, { kind: 'capture', target: 'largo_flag', owner: '2' }];
+    const g: MissionGraph = { version: 1, start: 'a', stages: [{
+      id: 'a', title: 'Pick two', x: 0, y: 0, messages: [], objectives: [], actions: [],
+      transitions: [{ id: 't', condition: { kind: 'all', conditions: [...three], count: 2 }, to: 'victory', completes: true }],
+    }] };
+    const doc = map();
+    buildMissionInto(doc, g, new Vector3());
+    expect(named(doc, 'mf_a_t0_all').get('max')).toBe('2');
+    // without a count it is all of them, and a count past the number of parts is taken as all of them
+    const all: Extract<Condition, { kind: 'all' }> = { kind: 'all', conditions: [...three] };
+    expect(allNeeded(all)).toBe(3);
+    expect(allNeeded({ ...all, conditions: [...three], count: 9 })).toBe(3);
+    expect(allNeeded({ ...all, conditions: [...three], count: 0 })).toBe(1);
+    expect(describeCondition({ kind: 'all', conditions: [...three], count: 2 })).toMatch(/^at least 2 of: /);
+    expect(describeCondition(all)).toMatch(/^all of: /);
+    // the simulator: two of the three parts finish the stage
+    let st = simStart(g);
+    const t = simWaiting(g, st)[0];
+    st = simTake(g, st, t.id, 0);
+    expect(st.stage).toBe('a');
+    st = simTake(g, st, t.id, 2);
+    expect(st.stage).not.toBe('a');
+    // a count that can't be met is warned about
+    const bad: MissionGraph = { ...g, stages: [{ ...g.stages[0], transitions: [{ id: 't', condition: { kind: 'all', conditions: [...three], count: 7 }, to: 'victory', completes: true }] }] };
+    expect(checkMission(bad, doc).some((p) => /at least|can't be met/.test(p.text))).toBe(true);
   });
 });

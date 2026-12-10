@@ -120,6 +120,12 @@ export interface WallSpec {
   cap?: { material: string; height: number; overhang: number };
   /** Pillars beside a doorway with a gate: this much wider than the wall. */
   pillar: number;
+  /**
+   * Broken ends: at each open end of a run (beside a doorway without a gate, or where the fence stops) the last
+   * `length` of the wall is one of these models instead, crumbling towards the opening. Only at the models' `height`;
+   * points and doorways then snap to `unit`, so the block courses of wall and model meet.
+   */
+  ruined?: { models: string[]; length: number; height: number; thickness: number; unit: number };
 }
 
 export interface FenceBrushStyle {
@@ -182,6 +188,25 @@ export const FENCE_STYLES = {
   wallTall: {
     label: 'Wall, full height', kind: 'wall', height: 192, spacing: 256, material: 'CONCRETE/CONCRETEWALL001A',
     post: { size: 24, material: 'CONCRETE/CONCRETEWALL001A' }, wall: { thickness: 16, cap: COPING, pillar: 8 },
+  },
+  // The editor's concrete blocks (content/materials/she/walls, baked from the sculpted wall by
+  // scripts/build-concrete-blocks.py): a colour with the ambient occlusion in it and a normal map. Its texture starts
+  // with a mortar joint at the top of the wall; the broken ends (scripts/build-concrete-wall.py) are cut to match.
+  wallBlocksLow: {
+    label: 'Block wall, low', kind: 'wall', height: 64, spacing: 256, material: 'SHE/WALLS/CONCRETEBLOCKS01',
+    post: { size: 24, material: 'SHE/WALLS/CONCRETEBLOCKS01' }, wall: { thickness: 24, pillar: 8 },
+  },
+  wallBlocks: {
+    label: 'Block wall, concrete', kind: 'wall', height: 144, spacing: 256, material: 'SHE/WALLS/CONCRETEBLOCKS01',
+    post: { size: 24, material: 'SHE/WALLS/CONCRETEBLOCKS01' }, wall: { thickness: 24, pillar: 8 },
+  },
+  wallBlocksRuined: {
+    label: 'Block wall, ruined ends', kind: 'wall', height: 144, spacing: 256, material: 'SHE/WALLS/CONCRETEBLOCKS01',
+    post: { size: 24, material: 'SHE/WALLS/CONCRETEBLOCKS01' },
+    wall: {
+      thickness: 24, pillar: 8,
+      ruined: { models: ['a', 'b', 'c'].map((k) => `models/she/concrete_wall/wall_256_ruined${k}.mdl`), length: 256, height: 144, thickness: 24, unit: 128 },
+    },
   },
   wallRailing: {
     label: 'Low wall with railing', kind: 'wall', height: 32, spacing: 128, material: 'CONCRETE/CONCRETEWALL001A',
@@ -250,7 +275,20 @@ export interface FenceSpec {
   clip: boolean;
   /** Walls: the coping on top (none: the style's own choice). */
   cap?: boolean;
+  /**
+   * Brush fences and walls: decals and overlays laid on the brushes by a dressing preset (src/gen/dressing.ts), laid
+   * again with the same seed after every rebuild.
+   */
+  dress?: FenceDress;
+  /** Walls: broken by a break preset (src/gen/brushBreak.ts), broken again the same way after every rebuild. */
+  break?: FenceBreak;
+  /** Brush fences and walls: props scattered along them by a preset (src/gen/propScatter.ts), laid again after every rebuild. */
+  props?: FenceProps;
 }
+
+export interface FenceDress { preset: string; seed: number; intensity: number }
+export interface FenceBreak { preset: string; seed: number; amount: number }
+export interface FenceProps { preset: string; seed: number; amount: number }
 
 export const DEFAULT_FENCE: Omit<FenceSpec, 'uid' | 'points' | 'links'> = {
   mode: 'model', model: 'chainlink', style: 'chainlink', height: FENCE_STYLES.chainlink.height, spacing: FENCE_STYLES.chainlink.spacing, clip: true,
@@ -288,19 +326,28 @@ const num = (v: number) => String(Math.round(v * 100) / 100);
 
 /**
  * `uid|mode|model|style|height|spacing|clip|material|points|links|cap`: points `x,y,z;…`; links in order (link k
- * ends at point k + 1), each its parent point and its doors `@at,width[,g]`; cap `1` or `0`, left out for the style's own.
+ * ends at point k + 1), each its parent point and its doors `@at,width[,g]`; cap `1` or `0`, left out (or empty) for the style's own;
+ * then the dressing `preset,seed,intensity` (or empty), the break `preset,seed,amount` (or empty) and the props
+ * `preset,seed,amount`, as far as there are any.
  */
 export function encodeFence(s: FenceSpec): string {
   const points = s.points.map((p) => `${num(p.x)},${num(p.y)},${num(p.z)}`).join(';');
   const links = s.links.map((l) => `${l.from}${(l.doors ?? []).map((d) => `@${num(d.at)},${num(d.width)}${d.gate ? ',g' : ''}`).join('')}`).join(';');
   const parts = [s.uid, s.mode, s.model, s.style, num(s.height), num(s.spacing), s.clip ? 1 : 0, s.material ?? '', points, links];
-  return (s.cap === undefined ? parts : [...parts, s.cap ? 1 : 0]).join('|');
+  const cap = s.cap === undefined ? '' : s.cap ? 1 : 0;
+  const dress = s.dress ? `${s.dress.preset},${Math.round(s.dress.seed)},${num(s.dress.intensity)}` : '';
+  const broken = s.break ? `${s.break.preset},${Math.round(s.break.seed)},${num(s.break.amount)}` : '';
+  const props = s.props ? `${s.props.preset},${Math.round(s.props.seed)},${num(s.props.amount)}` : '';
+  // trailing empty fields are left out
+  const tail = [cap, dress, broken, props];
+  while (tail.length && tail[tail.length - 1] === '') tail.pop();
+  return [...parts, ...tail].join('|');
 }
 
 export function decodeFence(v: string): FenceSpec | null {
   const parts = v.split('|');
   if (parts.length < 10) return null;
-  const [uid, mode, model, style, height, spacing, clip, material, pts, lnk, cap] = parts;
+  const [uid, mode, model, style, height, spacing, clip, material, pts, lnk, cap, dressing, breaking, scattering] = parts;
   if (!uid || (mode !== 'model' && mode !== 'brush') || !(model in FENCE_MODELS) || !(style in FENCE_STYLES)) return null;
   const points = pts.split(';').filter(Boolean).map((p) => { const [x, y, z] = p.split(',').map(Number); return { x, y, z }; });
   if (!points.length || points.some((p) => ![p.x, p.y, p.z].every(Number.isFinite))) return null;
@@ -311,11 +358,33 @@ export function decodeFence(v: string): FenceSpec | null {
     return link;
   }) : [];
   if (links.length !== points.length - 1 || links.some((l) => !(l.from >= 0 && l.from < l.to))) return null;
+  const dress = decodeDress(dressing);
+  const broken = decodeBreak(breaking);
+  const props = decodeBreak(scattering);
   return {
     uid, mode, model: model as FenceModelId, style: style as FenceStyleId, height: Number(height) || FENCE_STYLES[style as FenceStyleId].height,
     spacing: Number(spacing) || FENCE_STYLES[style as FenceStyleId].spacing, clip: clip === '1', ...(material ? { material } : {}), points, links,
     ...(cap === '1' || cap === '0' ? { cap: cap === '1' } : {}),
+    ...(dress ? { dress } : {}),
+    ...(broken ? { break: broken } : {}),
+    ...(props ? { props } : {}),
   };
+}
+
+/** A stored break, `preset,seed,amount` (null when it doesn't read). */
+function decodeBreak(v: string | undefined): FenceBreak | null {
+  if (!v) return null;
+  const [preset, seed, amount] = v.split(',');
+  const s = Number(seed), a = Number(amount);
+  return /^[A-Za-z]+$/.test(preset ?? '') && Number.isFinite(s) && a > 0 ? { preset, seed: s, amount: a } : null;
+}
+
+/** A stored dressing, `preset,seed,intensity` (null when it doesn't read). */
+function decodeDress(v: string | undefined): FenceDress | null {
+  if (!v) return null;
+  const [preset, seed, intensity] = v.split(',');
+  const s = Number(seed), i = Number(intensity);
+  return /^[a-z]+$/.test(preset ?? '') && Number.isFinite(s) && i > 0 ? { preset, seed: s, intensity: i } : null;
 }
 
 // --- Model pieces --------------------------------------------------------------------------------------------
@@ -333,8 +402,12 @@ export function modelReach(style: FenceModelStyle): { half: number; over: number
   return { half: Math.max(...style.pieces.map((p) => pieceWidth(style, p) / 2)), over: Math.max(...style.pieces.map((p) => pieceOverhang(style, p))) };
 }
 
-/** What points and doorways snap to: the shortest model piece (0 for brush fences, which fit any length). */
-export function pieceUnit(spec: Partial<Pick<FenceSpec, 'mode' | 'model'>>): number {
+/**
+ * What points and doorways snap to: the shortest model piece, a wall with broken ends its unit (0 for other brush
+ * fences, which fit any length).
+ */
+export function pieceUnit(spec: Partial<Pick<FenceSpec, 'mode' | 'model' | 'style'>>): number {
+  if (spec.mode === 'brush' && spec.style && spec.style in FENCE_STYLES) return brushStyle(spec.style).wall?.ruined?.unit ?? 0;
   if (spec.mode !== 'model' || !spec.model) return 0;
   return Math.min(...modelStyle(spec.model).pieces.map((p) => p.step));
 }
@@ -422,9 +495,9 @@ function cornerClearance(spec: Pick<FenceSpec, 'points' | 'links'>, k: number, r
 }
 
 /** The stretches of a fence, each cut into runs by its doorways (each opening clamped to fit, overlaps merged). */
-export function fenceLayout(spec: Pick<FenceSpec, 'points' | 'links'> & Partial<Pick<FenceSpec, 'mode' | 'model'>>): FenceStretch[] {
+export function fenceLayout(spec: Pick<FenceSpec, 'points' | 'links'> & Partial<Pick<FenceSpec, 'mode' | 'model' | 'style'>>): FenceStretch[] {
   const unit = pieceUnit(spec);
-  const style = unit ? modelStyle(spec.model!) : null;
+  const style = unit && spec.mode === 'model' ? modelStyle(spec.model!) : null;
   const reach = style ? modelReach(style) : null;
   return spec.links.map((link, k) => {
     const a = spec.points[link.from], b = spec.points[link.to];
@@ -509,6 +582,20 @@ export function modelPlacements(spec: FenceSpec, layout = fenceLayout(spec)): Mo
     link: st.link, s, piece, dir: st.dir.clone(), centre: new Vector2(st.a.x + st.dir.x * s, st.a.y + st.dir.y * s),
     length: pieceLength(style, piece), half: pieceWidth(style, piece) / 2, over: pieceOverhang(style, piece),
   }))));
+}
+
+/**
+ * Which ends of a run are open: beside a doorway, or at a point no other stretch meets (where the fence stops). Corners
+ * and branches are not open: the pieces there meet another stretch's.
+ */
+export function openEnds(spec: Pick<FenceSpec, 'points' | 'links'>, st: Pick<FenceStretch, 'link' | 'length' | 'start' | 'gaps'>, run: Pick<FenceRun, 's0' | 's1'>): { start: boolean; end: boolean } {
+  const link = spec.links[st.link];
+  const degree = (p: number) => spec.links.filter((l) => l.from === p || l.to === p).length;
+  const near = (a: number, b: number) => Math.abs(a - b) < 1;
+  return {
+    start: st.gaps.some((g) => near(g.s1, run.s0)) || (near(run.s0, st.start) && st.start < 1 && degree(link.from) === 1),
+    end: st.gaps.some((g) => near(g.s0, run.s1)) || (near(run.s1, st.length) && degree(link.to) === 1),
+  };
 }
 
 /** The yaw that turns a model's long axis along `dir`. */
@@ -784,13 +871,27 @@ export function buildFence(doc: VmfDocument, spec: FenceSpec, ground?: Ground): 
     const cap = wallCap(spec) ? wall.cap! : null;
     const material = spec.material ?? style.material;
     const pillar = wall.thickness + wall.pillar;
-    const texture = (top: number): PanelTexture => ({ dir: st.dir, origin: new Vector2(st.a.x, st.a.y), height: 0, top, scale: 0.25 });
+    // The texture runs along the wall from `from` (along the stretch); a run with a broken end starts it where the
+    // model joins, so the courses and joints carry on into the model.
+    let from = 0;
+    const texture = (top: number): PanelTexture => ({ dir: st.dir, origin: new Vector2(st.a.x + st.dir.x * from, st.a.y + st.dir.y * from), height: 0, top, scale: 0.25 });
     const gateAt = (s: number) => st.gaps.some((g) => g.gate && (Math.abs(g.s0 - s) < 0.5 || Math.abs(g.s1 - s) < 0.5));
     const cuts = (w: number) => ({ a: wallEndCut(spec, st.link, true, w), b: wallEndCut(spec, st.link, false, w) });
     const wallCuts = cuts(half), capCuts = cap ? cuts(half + cap.overhang) : null;
+    const ruin = wall.ruined && Math.abs(spec.height - wall.ruined.height) < 1 ? wall.ruined : null;
     for (const run of st.runs) {
       // Pillars take the ends of a run beside a gate, so the opening keeps its width.
-      const s0 = run.s0 + (gateAt(run.s0) ? pillar : 0), s1 = run.s1 - (gateAt(run.s1) ? pillar : 0);
+      const p0 = run.s0 + (gateAt(run.s0) ? pillar : 0), p1 = run.s1 - (gateAt(run.s1) ? pillar : 0);
+      let s0 = p0, s1 = p1;
+      from = 0;
+      if (ruin) {
+        // Broken ends at the open ends (not beside a gate): the end first, then the start if there is room for both.
+        const open = openEnds(spec, st, run);
+        const atEnd = open.end && !gateAt(run.s1) && s1 - s0 >= ruin.length - 0.5;
+        const atStart = open.start && !gateAt(run.s0) && s1 - s0 - (atEnd ? ruin.length : 0) >= ruin.length - 0.5;
+        if (atEnd) { s1 -= ruin.length; brokenEnd(st, s1, s1 + ruin.length, false, ruin); from = s1; }
+        if (atStart) { s0 += ruin.length; brokenEnd(st, s0 - ruin.length, s0, true, ruin); from = s0; }
+      }
       if (s1 - s0 >= 1) {
         // Segments where the ground bends (one per run on flat ground).
         const pts = postStations({ s0, s1 }, spec.spacing).map((s) => ({ s, p: pointAlong(st, s, ground) }));
@@ -810,7 +911,7 @@ export function buildFence(doc: VmfDocument, spec: FenceSpec, ground?: Ground): 
           if (style.railing) railing(st, A.p, B.p, spec.height + (cap?.height ?? 0));
         }
       }
-      for (const [g0, g1] of [[run.s0, s0], [s1, run.s1]]) {
+      for (const [g0, g1] of [[run.s0, p0], [p1, run.s1]]) {
         if (g1 - g0 < 1) continue;
         const p = pointAlong(st, (g0 + g1) / 2, ground);
         const ph = pillar / 2;
@@ -820,6 +921,21 @@ export function buildFence(doc: VmfDocument, spec: FenceSpec, ground?: Ground): 
           () => p.z + spec.height + 8, () => p.z + spec.height + 8 + cap.height, cap.material));
       }
     }
+  }
+
+  /**
+   * A broken end of a wall from `s0` to `s1` along the stretch: a model crumbling towards the opening (its own end
+   * crumbles towards +y, so at a run's start it is turned round). Picked by place, so a rebuild keeps it.
+   */
+  function brokenEnd(st: FenceStretch, s0: number, s1: number, atStart: boolean, ruin: NonNullable<WallSpec['ruined']>): void {
+    const piece = { min: [-ruin.thickness / 2, -ruin.length / 2, 0] as [number, number, number], max: [ruin.thickness / 2, ruin.length / 2, ruin.height] as [number, number, number] };
+    const s = (s0 + s1) / 2;
+    const mid = pointAlong(st, s, ground);
+    const z = Math.min(mid.z, pointAlong(st, s0, ground).z, pointAlong(st, s1, ground).z);
+    const yaw = (modelYaw('y', st.dir) + (atStart ? 180 : 0)) % 360;
+    const model = ruin.models[Math.abs(Math.round(mid.x / 8) * 7 + Math.round(mid.y / 8) * 13) % ruin.models.length];
+    out.props.push({ classname: 'prop_static', origin: modelOrigin(piece, mid, z, yaw, 4), keys: { model, angles: `0 ${yaw} 0`, solid: '6', skin: '0', disableshadows: '0' } });
+    out.pieces++;
   }
 
   /** A pipe railing standing on a wall from p to q (its posts at the spacing). */

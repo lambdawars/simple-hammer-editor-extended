@@ -3,7 +3,7 @@ import { OWNERS } from '../lw/kits.ts';
 import { fgdClass } from '../assets/fgd.ts';
 import { simContinue, simCount, simNeeds, simStart, simTake, simWaiting, type SimState } from '../lw/missionSim.ts';
 import {
-  CONDITIONS, END_NODES, GATE_OPS, SPEAKERS, abilityLabel, asMessage, defaultCondition, describeCondition, emptyMission, newId, stageById,
+  CONDITIONS, END_NODES, allNeeded, GATE_OPS, SPEAKERS, abilityLabel, asMessage, defaultCondition, describeCondition, emptyMission, newId, sceneEntity, stageById,
   type Condition, type ConditionKind, type GateOp, type MissionGraph, type Stage, type Transition,
 } from '../lw/mission.ts';
 import { GAME_ABILITIES, type GameAbilityKind } from '../lw/gameAbilities.ts';
@@ -27,7 +27,7 @@ export interface MissionFlowHooks {
  * to Victory / Defeat. Drag cards to arrange them, drag a transition's handle onto a card to send it there.
  * The side panel edits the selected stage: its messages, objectives and transitions with their conditions.
  */
-export function mountMissionFlow(editor: Editor, hooks: MissionFlowHooks = {}): { open(): void; close(): void; dialog: HTMLElement } {
+export function mountMissionFlow(editor: Editor, hooks: MissionFlowHooks = {}): { open(stageId?: string): void; close(): void; dialog: HTMLElement } {
   const backdrop = h('div.modal-backdrop', { hidden: true });
   const dialog = h('div.modal.graph.mission-flow');
   backdrop.append(dialog);
@@ -324,7 +324,8 @@ export function mountMissionFlow(editor: Editor, hooks: MissionFlowHooks = {}): 
             h('div.row', {}, kind, h('button', { title: 'Remove', onclick: () => { c.conditions.splice(k, 1); changed(); } }, '×')),
             ...conditionForm(sub, true));
         });
-        return [...parts, h('button', { onclick: () => { c.conditions.push(defaultCondition('building')); changed(); } }, '+ Condition')];
+        return [...parts, h('button', { onclick: () => { c.conditions.push(defaultCondition('building')); changed(); } }, '+ Condition'),
+          ...(c.conditions.length >= 2 ? [row('At least', num(allNeeded(c), 1, (v) => { if (v >= c.conditions.length) delete c.count; else c.count = v; changed(); }), h('span.hint', {}, `of ${c.conditions.length} (the number of conditions means all)`))] : [])];
       }
     }
   };
@@ -481,7 +482,13 @@ export function mountMissionFlow(editor: Editor, hooks: MissionFlowHooks = {}): 
       h('button', { onclick: () => { s.objectives.push({ id: newId('o'), text: 'New objective' }); changed(); } }, '+ Objective'),
       h('h3', {}, 'Actions', h('span.hint', {}, ' fired when the stage starts: enable a wave, open a gate')),
       ...actions,
-      h('button', { onclick: () => { s.actions.push({ id: newId('a'), target: '', input: 'Enable', param: '', delay: 0 }); changed(); } }, '+ Action'),
+      h('div.row', {},
+        h('button', { onclick: () => { s.actions.push({ id: newId('a'), target: '', input: 'Enable', param: '', delay: 0 }); changed(); } }, '+ Action'),
+        (g.scenes?.length ? (() => {
+          const pick = h('select', { title: 'Play one of the scenes from the Cinema panel as this stage starts' }, h('option', { value: '' }, '▶ Play scene…'), ...g.scenes!.map((sc) => h('option', { value: sc.id }, sc.name))) as HTMLSelectElement;
+          pick.addEventListener('change', () => { if (!pick.value) return; s.actions.push({ id: newId('a'), target: sceneEntity(pick.value), input: 'Trigger', param: '', delay: 1 }); changed(); });
+          return pick;
+        })() : null)),
       h('h3', {}, 'Abilities', h('span.hint', {}, ' lock, unlock or hide build-menu entries and research as the stage starts')),
       ...gates,
       h('button', { onclick: () => { s.gates!.push({ id: newId('g'), op: 'lock', ability: 'build_comb_armory', owner: '2' }); changed(); } }, '+ Ability gate'),
@@ -527,8 +534,9 @@ export function mountMissionFlow(editor: Editor, hooks: MissionFlowHooks = {}): 
 
   return {
     dialog,
-    open() {
+    open(stageId?: string) {
       graph();
+      if (stageId && graph().stages.some((x) => x.id === stageId)) selected = stageId;
       backdrop.hidden = false;
       issues = hooks.check?.() ?? [];
       render();

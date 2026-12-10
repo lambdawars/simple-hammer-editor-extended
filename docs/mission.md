@@ -116,3 +116,66 @@ hint.
   messages show with Continue, objectives tick off, and the side panel lists the conditions it waits for. Click the
   one that happens to move on; the path taken is drawn and logged. It follows the flowchart only, without the game.
 - **M** shows the mission objectives in the viewport; PageUp and PageDown step through them.
+
+## Mission Studio (prototype)
+
+The **Mission Studio** button in the top bar opens a minimal, goal-based designer. It is the sketch-like
+alternative to the staged route planner: a mission is a start, a short list of objectives and an exit.
+
+- The tool rail has Select, Start, **Objective**, Enemy, Exit and Erase. **Objective** opens the palette of goals:
+  **Capture**, **Clear**, **Hold**, **Reach**, **Destroy** and **Protect**. Each has a one-line explanation under
+  its name; the palette is about what the player does, not what the location is called.
+- The objective's name is generated from the goal ("Flag", "Enemy post", "Defence", "Rally point", "Target",
+  "VIP") and can be renamed. **Look (optional)** in the inspector adds simple set dressing (Open, Roadside, Walled,
+  Built-up, Woods); it does not change the mission goal, and the map's own architecture is usually enough.
+- Every objective derives its text, guard group, capture point, target, VIP, wave and the stage graph. There are
+  no transitions or conditions in the UI; **Mission flow** still shows the generated graph if it needs editing.
+- **Optional side objectives** branch off a main objective. Use the little **+** on a main strip card, pick a goal,
+  then click the map. Side objectives appear on an **Optional** row, are drawn as dashed teal branches, and never
+  block the main route. Several side objectives under one main objective are alternative detours: doing one enters
+  its stage and the others are skipped. The inspector can make any goal optional and choose its parent.
+- The strip and map also show the green Space path for the compulsory route only; optional branches are not part
+  of that path check yet. All-of merges and required choices are the next step.
+- The bottom strip is the route. Drag a goal card to reorder it; the exit stays last. The inspector changes the
+  name, goal, guards, hold time and message, plus the mission-wide difficulty, length, enemies and opening text.
+- **World brush** (World tool): pick **Forest**, **Village**, **City grid**, **Landscape**, **Industrial**,
+  **Combine**, **Ruins** or **Xen (blockout)** in the vertical brush palette, set size and seed, then click the map.
+  The brush builds a local patch with the normal Sketch/generator pipeline and shows it before placement: in 2D as
+  the actual brush/prop footprints and material colours, and in 3D or **Top** with the real renderer, so buildings,
+  roads, trees and props use their actual brushes, models and materials. **Top** is the same real scene under the
+  orthographic top-down camera, so the preview can be inspected without the schematic plan. Clicking commits the
+  patch as one undo step; it does not replace the rest of the map. The placed patch is clipped to its footprint and
+  its brush entities are filtered solid by solid (tool/sky helpers and surroundings are dropped), so no tree ring
+  or outside props appear. Every style uses the same round footprint and the same brush size; changing the style
+  does not resize the brush. After placing, the preview hides until the cursor moves again and the seed shuffles
+  automatically. City grid is an orthogonal street grid with blocks, boulevards and parks; Village grows from
+  roads with plots, houses, fields and farmstead/chapel/lookout POIs and always has buildings at the minimum size;
+  Industrial adds yards, rail, tanks and checkpoints; Combine uses Combine checkpoints, power nodes, bunkers and a
+  Combine wall; Ruins degrades a grid into rubble; Xen is a rocky blockout that needs an art pass. Landscape and Xen
+  generate hills on the full map, but their local patches flatten those levels onto the existing ground, so props
+  and POIs never float in mid-air. Large patches warn when the brush count gets near the vbsp limits.
+- **Map size** is explicit: the `Map 96 × 96` chip shows the playable area. In 2D, drag its gold edge handles or
+  type a size in Map & mission; **Fit to route** sizes it round the route. Presets are **Small** 64, **Medium** 96,
+  **Large** 128 and **Huge** 160 × 128 (the engine limit). 3D shows the same boundary as a low fence with corner
+  posts, clips the scene to the playable area and draws a matching ground slab and edge skirt, so the map ends at
+  the boundary instead of continuing into the surroundings. Custom resizing is deliberately 2D-only; the size
+  presets work in both views.
+- **Space** shows a walkability grid over the playable area: green open ground, amber narrow gaps, red blocked
+  walls/buildings, plus a computed path for every route leg (green, amber at a chokepoint, red dashed with
+  "No walkable path" when a wall blocks it). The legend appears only while Space is on. Hovering in 2D reports
+  walkable/narrow/blocked and the distance to the nearest wall.
+- **2D** is the plan. **3D** hides the editor chrome and shows the real map in the main perspective viewport with a
+  mission overlay: place rings, pins, the route and distance labels, the playable boundary and, with Space on, the
+  same walkability mask and path. Both use the same document and selection.
+  **Scale** adds a 10 m grid, a 1.8 m person, a 4.5 m car and a 15 x 10 m building next to the selected place;
+  **Game camera** looks at it from the game's RTS angle; **Frame route** fits the whole route.
+- **Apply** writes the markers and generated flowchart into the open sketch (or places the kits, guards, targets,
+  VIPs and any chosen Look brushes directly when the map has no sketch). **Play** applies and then runs the normal
+  build and launch path.
+
+Code: `src/gen/missionStudio.ts` (model, derived graph and markers), `src/gen/missionSpace.ts` (walkability grid,
+clearance and route pathfinding), `src/gen/worldStyles.ts` (world-style sketches), `src/gen/areaBrush.ts` (local
+patch generation and commit), `src/render/areaBrushPreview.ts` (the real-renderer brush preview),
+`src/render/missionStudioOverlay.ts` (rings, route, labels, boundary, ground fit, space mask and scale props) and
+`src/ui/missionStudio.ts` (the dialog). The 3D ground fit is a preview: it clips the rendered scene to the playable
+bounds and adds a base slab, but does not crop the VMF.

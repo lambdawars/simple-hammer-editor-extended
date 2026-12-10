@@ -37,6 +37,12 @@ export class GroundTool implements Tool {
     return !!this.editor.materials.get(this.set).multiblend;
   }
 
+  /** Whether a patch's material is a blend (grass to dirt and the like): ground, not a street. */
+  private isBlend(d: Disp): boolean {
+    const side = d.solid.sides.find((s) => s.dispinfo);
+    return !!side && this.editor.materials.get(side.material).kind === 'blend';
+  }
+
   private displacements(solids?: MapSolid[]): Disp[] {
     return (solids ?? this.editor.doc.allSolids()).filter((s) => s.isDisplacement && !this.editor.hidden.has(s)).map(readDisp).filter((d): d is Disp => !!d);
   }
@@ -96,10 +102,19 @@ export class GroundTool implements Tool {
     if (!hit) return;
     // With terrain selected, strokes stay on it (so a brush at a yard's edge doesn't switch the field next to it).
     const sel = [...this.editor.selection.solids].filter((s) => s.isDisplacement);
-    const disps = this.displacements(sel.length ? sel : undefined);
+    let disps = this.displacements(sel.length ? sel : undefined);
     if (!disps.length) {
       this.editor.status = 'No terrain here: turn a floor brush into terrain first (tool options).';
       return;
+    }
+    // Painting switches a patch to the ground set, so it stays off patches whose material is not a blend: streets, kerbs,
+    // pavements. (Sculpting is for any displacement.)
+    if (this.mode === 'paint' || this.mode === 'erase') {
+      disps = disps.filter((d) => this.isBlend(d));
+      if (!disps.length) {
+        this.editor.status = 'Nothing to paint here: these displacements are streets or pavements, not blend ground.';
+        return;
+      }
     }
     const end = this.editor.history.begin(`Ground: ${this.mode}`, disps.map((d) => d.solid));
     this.stroke = { disps, end, last: null, level: hit.point.z, changed: false };

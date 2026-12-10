@@ -34,6 +34,10 @@ import { GameplayOverlay } from './render/gameplayOverlay.ts';
 import { LightingPreview } from './render/lightingPreview.ts';
 import { mountLightingPanel } from './ui/lightingPanel.ts';
 import { mountSketchDialog } from './ui/sketchDialog.ts';
+import { mountBattlefieldDialog } from './ui/battlefieldDialog.ts';
+import { mountMissionLayoutDialog } from './ui/missionLayoutDialog.ts';
+import { mountMissionStudio } from './ui/missionStudio.ts';
+import { mountPlayNow } from './ui/playNow.ts';
 import { mountInstallPicker } from './ui/installPicker.ts';
 import { mountStartScreen, skipsStartScreen } from './ui/startScreen.ts';
 import { mountRecover } from './ui/recover.ts';
@@ -67,7 +71,14 @@ mountGeneratePanel(editor, viewport);
 const compileDialog = mountCompileDialog(editor);
 const generatorDialog = mountGeneratorDialog(editor);
 const sketchDialog = mountSketchDialog(editor);
+const playNow = mountPlayNow(editor, () => sketchDialog.generate());
+const missionLayoutDialog = mountMissionLayoutDialog(editor, () => sketchDialog.open(), () => battlefieldDialog.open(), (stageId) => missionFlow.open(stageId), (o) => void playNow.run(o));
+const battlefieldDialog = mountBattlefieldDialog(editor, () => sketchDialog.open(), () => missionLayoutDialog.open());
+// Minimal place-based mission designer: a prototype of the two-layer, sketch-like workflow.
+const missionStudio = mountMissionStudio(editor, { play: (skipGenerate) => void playNow.run({ skipGenerate }) });
 document.getElementById('topbar')!.querySelector('.spacer')!.before(
+  h('button', { onclick: () => missionStudio.open(), title: 'Minimal mission designer: place a start, objectives and an exit (prototype)' }, 'Mission Studio'),
+  h('button', { onclick: () => battlefieldDialog.open(), title: 'Plan an organic capture-point layout: flags and spawns first' }, '◎ Battlefield'),
   h('button', { onclick: () => sketchDialog.open(), title: 'Draw the map in 2D with height levels, then generate it' }, '✎ Sketch'),
   h('button', { onclick: () => generatorDialog.open(), title: 'Generate a complete map from a painted layout' }, '⚙ Generate map'),
   h('button.primary', { onclick: () => compileDialog.open(), title: 'Compile the map and run it in Lambda Wars' }, '▶ Compile & test'),
@@ -155,6 +166,7 @@ declare global {
       startScreen: typeof startScreen;
       missionFlow: typeof missionFlow;
       missionView: typeof missionView;
+      missionStudio: typeof missionStudio;
       assetDock: typeof assetDock;
       setView(pos: [number, number, number], target: [number, number, number]): void;
       /** Page coordinates of a world point (for scripted mouse input). */
@@ -177,6 +189,7 @@ window.__editor = {
   startScreen,
   missionFlow,
   missionView,
+  missionStudio,
   assetDock,
   setView(pos, target) {
     editor.camera.position.set(...pos);

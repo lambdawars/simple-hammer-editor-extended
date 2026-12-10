@@ -1,0 +1,27 @@
+"MultiBlend"
+{
+	"%keywords" "wars"
+
+	"$basetexture" "concrete/concretefloor033a"
+	"$spectexture" "nature/forest_grass_10b_spec"
+	"$scale" "1.00"
+	"$rotation" "0.0"
+
+	"$basetexture2" "concrete/concretefloor027a"
+	"$spectexture2" "nature/forest_grass_10b_spec"
+	"$scale2" "1.00"
+	"$rotation2" "0.0"
+
+	"$basetexture3" "concrete/concretefloor028a"
+	"$spectexture3" "nature/forest_grass_10b_spec"
+	"$scale3" "1.00"
+	"$rotation3" "0.0"
+
+	"$basetexture4" "nature/forest_grass_01"
+	"$spectexture4" "nature/forest_grass_10a_spec"
+	"$scale4" "1.00"
+	"$rotation4" "0.0"
+
+	"%tooltexture" "nature/forest_grass_01"
+	"$fow" "_rt_fog_of_war"
+}

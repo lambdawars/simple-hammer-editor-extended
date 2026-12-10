@@ -85,8 +85,11 @@ describe('Generate menu', () => {
     expect(menuKey('x', null)).toBeNull();
   });
 
-  it('starts roads, powerlines and POIs directly with 7, 9 and P', () => {
-    expect(directGenerator('7')).toBe('road');
+  it('starts roads, powerlines and POIs directly with O, 9 and P', () => {
+    expect(directGenerator('o')).toBe('road');
+    expect(directGenerator('O')).toBe('road');
+    // 7 is the Scatter props tool's key now.
+    expect(directGenerator('7')).toBeNull();
     expect(directGenerator('9')).toBe('powerline');
     expect(directGenerator('P')).toBe('poi');
     expect(directGenerator('p')).toBe('poi');

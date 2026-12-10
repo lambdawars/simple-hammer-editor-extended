@@ -104,10 +104,10 @@ screenshots of the game and the editor in `docs/screenshots/`.
 
 ## The screen
 
-- **Top bar**: map picker, New, Open (the start screen), Save, Save as, Download, Sketch, Generate map, Compile & test, the Game
-  picker, the audio preview and view toggles (top view, lighting preview, tool brushes, handles, sky brushes, props,
-  entities, decals, wireframe, grid).
-- **Tool rail** (left): the tools below, the Generate menu, gizmo modes, grid size, undo, redo and the shortcut list.
+- **Top bar**: map picker, New, Open (the start screen), Save, Save as, Download, Mission Studio, Battlefield, Sketch,
+  Generate map, Compile & test, the Game picker, the audio preview and view toggles (top view, lighting preview, tool
+  brushes, handles, sky brushes, props, entities, decals, wireframe, grid).
+- **Tool rail** (left): the tools below, the Generate menu, gizmo modes, grid size, undo, redo and the shortcut list. The **Aa** button shows names beside the icons (also automatic on wide windows); the rail scrolls when space is tight.
 - **Viewport**: the 3D or top view, with the tool's options in the top-left corner and frame stats in the top
   right. The status bar names what is under the cursor.
 - **Panels** (right): Selection (the inspector, entity outputs and generator settings), Materials, Entities, POI,
@@ -124,6 +124,7 @@ screenshots of the game and the editor in `docs/screenshots/`.
 | Entity | 4 | place the class chosen in the Entities panel |
 | Lambda Wars kit | 5 | place the kit chosen in the Mission panel |
 | Decal | 6 | place decals and overlays |
+| Scatter props | 7 | drag a radius brush over surfaces to dress them with prop groups; Space: reroll under brush, Shift+A: select group, Delete: remove under brush |
 | Ground | 8 | paint, raise, lower, smooth and flatten displacement terrain |
 | Sound | 0 | soundscape zones and local sounds |
 | Cinema | C | camera paths, particles and screens |
@@ -155,7 +156,7 @@ Press **?** in the editor for this list.
 | [ and ] | grid size |
 | , and . | rotate entities 15° (Shift: 90°); turn a selected POI or block of buildings a quarter turn |
 | G | Generate menu: 1 to 8 pick a generator, Enter repeats the last, Esc or G closes |
-| 7, 9, P | start a road, a powerline, a point of interest |
+| O, 9, P | start a road, a powerline, a point of interest |
 | Enter, Esc | while generating: done, one step back; drawing a road or powerline: build, cancel |
 | Backspace | drawing a road, powerline or stairs: take back the last point |
 | Shift + drag | placing a building, block or house: a square footprint |

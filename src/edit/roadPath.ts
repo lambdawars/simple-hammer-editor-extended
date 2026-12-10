@@ -3,7 +3,8 @@ import type { Editor } from '../editor.ts';
 import type { MapEntity } from '../vmf/map.ts';
 import { groundAt, historyEdit, type PathCheck, type PathTarget } from './pathPins.ts';
 import { childrenOf, pathLabels, type PathPoint, type PointPath } from './pathPoints.ts';
-import { ROAD_STYLES, nearestOnLine, offsetLine, roadCorners, roadLine, roadOf, snapToRoads, type RoadSpec } from '../gen/roads.ts';
+import { ROAD_STYLES, kerbWidth, nearestOnLine, offsetLine, roadCorners, roadLine, roadOf, snapToRoads, tightestBend, type RoadSpec } from '../gen/roads.ts';
+import { streetEdge } from '../gen/streetGround.ts';
 import { rebuildRoads, roadEntities } from '../gen/roadAction.ts';
 import type { RoadTool } from './roadTool.ts';
 
@@ -91,7 +92,7 @@ export function roadOutline(roads: RoadSpec[]): { lines: number[]; length: numbe
     const c = roadLine(road);
     const lift = (i: number) => c[i].z + 4;
     strip(c, lift);
-    const edge = road.width / 2 + ((road.kerbs ?? ROAD_STYLES[road.style].kerb) ? 8 : 0) + road.pavement;
+    const edge = road.width / 2 + ((road.kerbs ?? ROAD_STYLES[road.style].kerb) ? kerbWidth(road) : 0) + road.pavement;
     for (const d of [-edge, edge, -road.width / 2, road.width / 2]) strip(offsetLine(c, d), lift);
     length += c.reduce((s, p, i) => s + (i ? p.distanceTo(c[i - 1]) : 0), 0);
   }
@@ -133,6 +134,12 @@ export function roadCheck(base: RoadBase, path: PointPath, i: number, others: Ro
       if (corner.turn > MAX_TURN && !refused) refused = `${names[p]}: turns back on itself (${Math.round(corner.turn)}°); the road would fold over`;
       if (want > got + 1 && !shrunk) shrunk = `corner ${names[p]}: radius ${want} → ${got}, the stretches beside it are too short`;
     });
+  });
+  // A smooth road bending tighter than its own width folds its inside edge over itself.
+  chains.forEach((chain, c) => {
+    if (!specs[c].smooth || !chain.includes(i)) return;
+    const bend = tightestBend(specs[c]);
+    if (bend && bend.radius < streetEdge(specs[c]) && !shrunk) shrunk = `bend radius ${Math.round(bend.radius)} is tighter than the street's half width ${Math.round(streetEdge(specs[c]))}: move the points apart or ease the bend`;
   });
   if (refused) return { level: 'refused', note: refused, numbers };
   const at = vec(path.points[i]);

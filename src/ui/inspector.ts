@@ -4,6 +4,11 @@ import type { Editor } from '../editor.ts';
 import { applyMaterial, BRUSH_CLASSES, deleteSelection, duplicateSelection, moveToWorld, tieToEntity } from '../edit/actions.ts';
 import { remapSolid } from '../edit/brushes.ts';
 import { h, toast } from './dom.ts';
+import { dressPanelBusy, dressSection } from './dressPanel.ts';
+import { propPanelBusy, propSection } from './propPanel.ts';
+import { propsOn } from '../edit/props.ts';
+import { breakPanelBusy, breakSection, type BreakSettings } from './breakPanel.ts';
+import { dressingOn, selectionTargets, solidTargets } from '../edit/dress.ts';
 import { buildingsFromSelection, deleteBlock, duplicateBlock, regenerateBlock, selectBlock, selectedBlocks, turnBlockBy } from '../gen/buildingAction.ts';
 import { blockFinder, blockOf } from '../gen/buildingStore.ts';
 import type { BuildingOptions } from '../gen/buildings.ts';
@@ -14,7 +19,9 @@ import { num, refill, row, select } from './form.ts';
 import { entityEditor, multiEntityEditor } from './entityEditor.ts';
 import { roadLine, roadOf, type RoadSpec } from '../gen/roads.ts';
 import { CARRIAGEWAYS, GUTTERS, KERBS, PAVEMENTS, type StreetMaterial } from '../gen/streetMaterials.ts';
-import { blendRoadIntoGround, rebuildRoads } from '../gen/roadAction.ts';
+import { blendRoadIntoGround, rebuildRoads, shapeGround } from '../gen/roadAction.ts';
+import { lotSection } from './lotPanel.ts';
+import { snapBlockToStreet } from '../gen/lotAction.ts';
 import { powerlineOf, type PowerlineSpec } from '../gen/powerlines.ts';
 import { editPowerline } from '../edit/powerlineTool.ts';
 import { powerlineKey, powerlinePath, powerlineSpans, teePoles } from '../edit/powerlinePath.ts';
@@ -47,7 +54,7 @@ import { VmfDocument } from '../vmf/map.ts';
 import { snapMoveSection } from './snapMovePanel.ts';
 import { deleteFence, duplicateFence, regenerateFence, selectedFences } from '../gen/fenceAction.ts';
 import { fenceOf } from '../gen/fenceStore.ts';
-import { fencePatch } from '../gen/fences.ts';
+import { brushStyle, fencePatch } from '../gen/fences.ts';
 import { fenceKey, continueFence } from '../edit/fencePath.ts';
 import type { FenceTool } from '../edit/fenceTool.ts';
 import { fenceDoorwaysSection, fencePointsSection, fenceSheet } from './fenceOptions.ts';
@@ -57,10 +64,16 @@ import { fenceTuneSummary } from '../edit/generateTool.ts';
 export function mountInspector(editor: Editor): HTMLElement {
   const panel = h('div');
   const render = () => {
+    // the Amount slider of Dress surfaces is being dragged: it re-renders when it lets go
+    if (dressPanelBusy() || breakPanelBusy() || propPanelBusy()) return;
     const selection = editor.selection;
     panel.replaceChildren();
     // Faces, edges or vertices (Shift+2/3/4).
-    if (selection.mode !== 'object') return void panel.append(partInspector(editor));
+    if (selection.mode !== 'object') {
+      panel.append(partInspector(editor));
+      if (selection.mode === 'face' && selectionTargets(editor).length) panel.append(dressSection(editor, () => selectionTargets(editor)), propSection(editor, () => selectionTargets(editor)));
+      return;
+    }
     if (selection.isEmpty) {
       panel.append(
         h('div.section', {}, h('h3', {}, 'Selection'),
@@ -115,7 +128,8 @@ export function mountInspector(editor: Editor): HTMLElement {
     }
     const solids = selection.allSolids();
     const entities = [...selection.entities];
-    const summary = [solids.length && `${solids.length} brush${solids.length > 1 ? 'es' : ''}`, entities.length && `${entities.length} entit${entities.length > 1 ? 'ies' : 'y'}`].filter(Boolean).join(', ');
+    const patches = solids.filter((solid) => solid.isDisplacement).length, plain = solids.length - patches;
+    const summary = [plain && `${plain} brush${plain > 1 ? 'es' : ''}`, patches && `${patches} displacement${patches > 1 ? 's' : ''} (terrain)`, entities.length && `${entities.length} entit${entities.length > 1 ? 'ies' : 'y'}`].filter(Boolean).join(', ');
     // Entities alone get their own header card (entityEditor.ts) with these buttons.
     if (solids.length) panel.append(h('div.section', {}, h('h3', {}, 'Selection'), h('div', {}, summary),
       h('div.row', { style: { marginTop: '6px' } },
@@ -154,7 +168,7 @@ export function mountInspector(editor: Editor): HTMLElement {
     // A road, or a brush picked out of one: the road's settings.
     const roadEntity = entities.length === 1 ? entities[0] : !entities.length && owners.size === 1 ? [...owners][0] : null;
     const road = roadEntity ? roadOf(roadEntity) : null;
-    if (roadEntity && road) panel.append(roadPanel(editor, roadEntity, road), roadPointsSection(editor, roadEntity, road));
+    if (roadEntity && road) panel.append(roadPanel(editor, roadEntity, road), lotSection(editor, roadEntity), roadPointsSection(editor, roadEntity, road));
     const poi = selectedPoi(editor);
     const poiPanel = poi && poiEditor(editor, poi);
     if (poiPanel) panel.append(poiPanel);
@@ -171,6 +185,8 @@ export function mountInspector(editor: Editor): HTMLElement {
     if (entities.length === 1) panel.append(entityEditor(editor, entities[0], effects));
     else if (entities.length > 1) panel.append(multiEntityEditor(editor, entities));
     if (solids.length) panel.append(brushEditor(editor));
+    if (solids.length) { const brk = breakSection(editor, solids); if (brk) panel.append(brk); }
+    if (solids.length && selectionTargets(editor).length) panel.append(dressSection(editor, () => selectionTargets(editor)), propSection(editor, () => selectionTargets(editor)));
     const blend = groundBlend(editor);
     if (blend) {
       panel.append(h('div.section', {}, h('h3', {}, 'Ground blend'),
@@ -251,6 +267,15 @@ function roadPanel(editor: Editor, entity: MapEntity, road: RoadSpec): HTMLEleme
     row('Round kerbs', num(road.materials?.corner ?? 0, (v) => apply({ materials: { ...road.materials, corner: v } }), { step: 16, min: 0, title: 'Kerb radius where this road crosses another' })),
     h('div.row', {},
       h('button', { onclick: () => rebuildRoads(editor, 'Rebuild roads') }, 'Rebuild all roads'),
+      h('button', {
+        title: 'Level the terrain under this road and its banks to the road\'s height, grading back to the old ground',
+        onclick: () => {
+          let n = 0;
+          editor.history.group('Level ground along road', () => { n = shapeGround(editor, [road]); });
+          if (n) editor.changed();
+          toast(editor.container, n ? `Levelled ${n} terrain patch${n > 1 ? 'es' : ''}` : 'No terrain under this road (Ground tool: turn the floor into terrain)');
+        },
+      }, 'Level ground'),
       h('button', {
         title: 'Paint the terrain\'s second texture along the road (its verges, or under a dirt track)',
         onclick: () => {
@@ -392,7 +417,40 @@ function fencePanel(editor: Editor, details: MapEntity[]): HTMLElement[] {
   const sheet = h('div.section', {}, h('h3', {}, 'Fence'), ...fenceSheet(spec, (patch) => regenerateFence(editor, one, fencePatch(spec, patch))));
   const pins = editor.tools.select.pins;
   const target = pins.target?.key === fenceKey(spec.uid) && editor.tools.current === editor.tools.select ? pins.target : null;
-  return [head, sheet, fencePointsSection(editor, fenceKey(spec.uid)), fenceDoorwaysSection(target, (editor.tools.tools.fence as FenceTool).placedDoors, spec)];
+  const out = [head, sheet, fencePointsSection(editor, fenceKey(spec.uid)), fenceDoorwaysSection(target, (editor.tools.tools.fence as FenceTool).placedDoors, spec)];
+  // A brush wall keeps its break in its spec and breaks again after every rebuild.
+  if (spec.mode === 'brush' && brushStyle(spec.style).kind === 'wall' && one.solids.length) {
+    const brk = breakSection(editor, one.solids, {
+      key: spec.uid, current: (spec.break as BreakSettings | undefined) ?? null,
+      apply: (b) => {
+        const r = regenerateFence(editor, one, { break: b }, 'Break fence');
+        return r ? r.detail.solids.length : 0;
+      },
+      remove: () => void regenerateFence(editor, one, { break: undefined }, 'Mend fence'),
+    });
+    if (brk) out.push(brk);
+  }
+  // A brush fence or wall keeps its dressing in its spec and lays it again after every rebuild.
+  const walls = () => solidTargets(one.solids);
+  if (spec.mode === 'brush' && walls().length) {
+    out.push(dressSection(editor, walls, {
+      key: spec.uid, current: spec.dress ?? null,
+      apply: (dress) => {
+        const r = regenerateFence(editor, one, { dress }, 'Dress fence');
+        return r ? dressingOn(editor, solidTargets(r.detail.solids)).length : 0;
+      },
+      remove: () => void regenerateFence(editor, one, { dress: undefined }, 'Remove fence dressing'),
+    }));
+    out.push(propSection(editor, walls, {
+      key: spec.uid, current: spec.props ?? null,
+      apply: (props) => {
+        const r = regenerateFence(editor, one, { props }, 'Scatter props on fence');
+        return r ? propsOn(editor, solidTargets(r.detail.solids)).length : 0;
+      },
+      remove: () => void regenerateFence(editor, one, { props: undefined }, 'Remove fence props'),
+    }));
+  }
+  return out;
 }
 
 const LAYOUT_LABEL = { block: 'Block of buildings', single: 'Building', house: 'Simple interior building' } as const;
@@ -431,6 +489,7 @@ function blockPanel(editor: Editor, block: MapEntity): HTMLElement | null {
     h('div.row', {},
       h('button.primary', { title: 'Rebuild with these settings', onclick: () => rebuild('Regenerate buildings') }, 'Regenerate'),
       h('button', { title: 'Same settings, new seed', onclick: () => { options.seed = Math.floor(Math.random() * 100000); rebuild('Re-roll buildings'); } }, 'Re-roll'),
+      h('button', { title: 'Move onto the nearest street\'s frontage, turned to face it', onclick: () => { if (!snapBlockToStreet(editor, block)) toast(editor.container, 'No street within reach'); } }, 'Face street'),
       h('button', { onclick: () => deleteBlock(editor, block) }, 'Delete')));
 }
 

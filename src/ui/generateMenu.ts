@@ -43,6 +43,8 @@ export function mountGenerateButton(editor: Editor): HTMLButtonElement {
   let arrowed = false;
 
   const items: HTMLElement[] = [];
+  /** Parallel to `items`: what Enter on a highlighted row does (a generator or a tool). */
+  const entries: { action: () => void }[] = [];
   const pick = (id: GeneratorId) => {
     close();
     tool(editor).pick(id);
@@ -62,8 +64,24 @@ export function mountGenerateButton(editor: Editor): HTMLButtonElement {
             h('div.gen-desc', {}, describe(g))),
           h('kbd', {}, g.key));
         items.push(item);
+        entries.push({ action: () => pick(g.id) });
         rows.push(item);
       }
+    }
+    // A small Dressing group: these are tools with their own panels, not placement sessions.
+    rows.push(h('div.gen-group', {}, 'Dressing'));
+    for (const [toolName, name, icon, desc, key] of [
+      ['scatter', 'Scatter props', '✦', 'Surface-aware prop groups: drag over faces with a radius brush', 'S'],
+      ['decal', 'Decals', '◩', 'Posters, stains and overlays: click a wall or floor', '6'],
+    ] as const) {
+      const i = entries.length;
+      const item = h('div.gen-item', { role: 'menuitem', 'data-tool': toolName, onclick: () => entries[i].action(), onpointerenter: () => setHot(i) },
+        h('span.gen-icon', {}, icon),
+        h('div.gen-text', {}, h('div.gen-name', {}, h('b', {}, name)), h('div.gen-desc', {}, desc)),
+        h('kbd', {}, key));
+      items.push(item);
+      entries.push({ action: () => { close(); editor.tools.set(toolName); editor.emit('toolchange'); } });
+      rows.push(item);
     }
     menu.replaceChildren(
       h('div.gen-head', {}, h('b', {}, 'Generate'), h('span.muted', {}, ' · Pick what to build, then place it'), h('kbd', {}, 'G')),
@@ -126,7 +144,7 @@ export function mountGenerateButton(editor: Editor): HTMLButtonElement {
     let handled = true;
     if (open) {
       const r = menuKey(e.key, t.last);
-      if (k === 'enter' && arrowed && hot >= 0) pick(GENERATORS[hot].id);
+      if (k === 'enter' && arrowed && hot >= 0) entries[hot].action();
       else if (r && 'pick' in r) pick(r.pick);
       else if (r) close();
       else if (k === 'arrowdown' || k === 'arrowup') { arrowed = true; setHot((Math.max(hot, k === 'arrowdown' ? -1 : 0) + (k === 'arrowdown' ? 1 : items.length - 1)) % items.length); }

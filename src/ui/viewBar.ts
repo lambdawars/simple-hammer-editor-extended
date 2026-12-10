@@ -4,6 +4,7 @@ import { h, toast } from './dom.ts';
 import { mountNewMapDialog } from './newMapDialog.ts';
 import { mountChecklistChip } from './checklist.ts';
 import type { MeshLambertMaterial } from 'three';
+import { DispOverlay } from '../render/dispOverlay.ts';
 
 export interface TopBar {
   /** Opens the New map dialog. */
@@ -97,6 +98,9 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
   };
 
   const wr = editor.world;
+  // The view toggles sit in the bar while it has room; a narrow window folds them into a "Show ▾" menu.
+  const toggles = h('div.view-toggles');
+  const menuBtn = h('button.view-menu-btn', { title: 'Show or hide lighting, wireframe, grid, props and more' }, 'Show ▾');
   bar.append(
     h('div.brand', { title: 'Simple Hammer Editor' }, h('img', { src: '/lambdawars-wordmark.png', alt: 'Lambda Wars', width: 123, height: 22 }), h('span', {}, 'Map editor')),
     select,
@@ -109,6 +113,10 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
     mountChecklistChip(editor),
     h('div.spacer'),
     viewSwitch(editor),
+    toggles,
+  );
+  const disp = new DispOverlay(editor);
+  toggles.append(
     toggle('Lighting', 'Preview in-game lighting: sun with shadows, ambient and light entities (L)', () => !!window.__editor?.lighting?.enabled, (v) => { window.__editor.lighting.setEnabled(v); editor.emit('lighting'); }),
     toggle('Tool brushes', 'Show clip, trigger, nodraw and other tool brushes', () => wr.visibleKinds.tool, (v) => { wr.visibleKinds.tool = v; wr.applyVisibility(); }),
     toggle('Handles', 'Generator handles: show the boxes that select, move and resize points of interest, blocks of buildings and stairs, and the pins on the points of selected stairs (hide them to pick single props and brushes)', () => wr.visibleKinds.handle, (v) => { wr.visibleKinds.handle = v; wr.applyVisibility(); }),
@@ -116,11 +124,13 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
     toggle('Props', 'Show prop models', () => editor.entities.showProps, (v) => editor.entities.setVisibility(v, editor.entities.showMarkers)),
     toggle('Entities', 'Show point entity markers', () => editor.entities.showMarkers, (v) => editor.entities.setVisibility(editor.entities.showProps, v)),
     toggle('Decals', 'Show decals and overlays', () => editor.decals.visible, (v) => editor.decals.setVisible(v)),
+    toggle('Displacements', 'Mark the displacement terrain: each patch gets a cyan outline and vertex grid, so it is clear what is terrain and what is a plain brush', () => disp.visible, (v) => disp.setVisible(v)),
     toggle('Wireframe', 'Draw brushes as wireframe', () => !!(editor.materials.all()[0]?.material as MeshLambertMaterial | undefined)?.wireframe, (v) => {
       for (const m of editor.materials.all()) (m.material as MeshLambertMaterial).wireframe = v;
     }),
     toggle('Grid', 'Show the ground grid', () => editor.gridHelper.visible, (v) => (editor.gridHelper.visible = v)),
   );
+  mountOverflow(bar, toggles, menuBtn);
 
   const refreshMaps = async (selectId?: string) => {
     const maps: { id: string; name: string }[] = await fetch('/api/maps').then((r) => r.json());
@@ -147,6 +157,45 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
     if (wanted) void openMap(wanted);
   });
   return { newMap, openFile: () => fileInput.click(), openMap, busy };
+}
+
+/**
+ * Keeps the view toggles reachable at any window width: inline when the bar fits, otherwise folded into a menu
+ * button that opens them as a dropdown. Measured, not breakpoint-based, because the bar's other buttons vary.
+ */
+function mountOverflow(bar: HTMLElement, toggles: HTMLElement, btn: HTMLElement): void {
+  toggles.before(btn);
+  const close = () => { toggles.classList.remove('open'); btn.classList.remove('active'); };
+  const place = () => {
+    const r = btn.getBoundingClientRect();
+    toggles.style.top = `${r.bottom + 4}px`;
+    toggles.style.right = `${Math.max(4, window.innerWidth - r.right)}px`;
+  };
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = !toggles.classList.contains('open');
+    if (open) place();
+    toggles.classList.toggle('open', open);
+    btn.classList.toggle('active', open);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (toggles.classList.contains('open') && !toggles.contains(e.target as Node) && e.target !== btn) close();
+  });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  const fit = () => {
+    // The bar wraps onto more rows when it is too narrow, so nothing is ever clipped. Try everything inline
+    // first; if that wraps, fold the toggles into the menu (leaving the rest to wrap if it still must).
+    close();
+    bar.classList.remove('folded');
+    const rows = () => new Set([...bar.children].filter((c) => (c as HTMLElement).offsetParent).map((c) => (c as HTMLElement).offsetTop)).size;
+    bar.classList.toggle('folded', rows() > 1);
+  };
+  let queued = 0;
+  const schedule = () => { cancelAnimationFrame(queued); queued = requestAnimationFrame(fit); };
+  new ResizeObserver(schedule).observe(bar);
+  // Buttons are added to the bar after this runs (main.ts), so measure again once they exist.
+  new MutationObserver(schedule).observe(bar, { childList: true });
+  schedule();
 }
 
 /** View: 3D · Top · Quad. T still switches between 3D and Top; Quad is remembered (prefs.ts). */

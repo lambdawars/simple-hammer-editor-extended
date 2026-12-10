@@ -30,10 +30,13 @@ export type Condition =
   | { kind: 'building'; building: string; owner: Owner; count: number; when: 'finished' | 'started' }
   /** `owner` completes an ability `count` times: a research, a trained unit (its unit name) or a cast ability. */
   | { kind: 'ability'; ability: string; owner: Owner; count: number }
-  /** Every one of these conditions has been met while the stage runs, in any order. */
-  | { kind: 'all'; conditions: Condition[] };
+  /** Every one of these conditions has been met while the stage runs, in any order; with `count`, that many of them are enough. */
+  | { kind: 'all'; conditions: Condition[]; count?: number };
 
 export type ConditionKind = Condition['kind'];
+
+/** How many of an "all of" condition's parts have to be met: its `count` (kept between 1 and the number of parts), else all of them. */
+export const allNeeded = (c: { conditions: Condition[]; count?: number }): number => Math.max(1, Math.min(c.conditions.length, Math.round(c.count ?? c.conditions.length)));
 
 export interface Transition {
   id: string;
@@ -88,11 +91,87 @@ export interface Stage {
   transitions: Transition[];
 }
 
+/**
+ * A scene: beats played one after another (or together) when something fires `mf_scene_<id>` → Trigger: camera shots,
+ * message boxes, sounds, waits, and inputs to anything else in the map (a unit route, a flyby, particles, a screen).
+ * Scenes are saved with the flowchart and built with it.
+ */
+export type BeatKind = 'shot' | 'message' | 'sound' | 'wait' | 'fire';
+export interface SceneBeat {
+  id: string;
+  kind: BeatKind;
+  /** shot: the camera's targetname. sound: an ambient_generic already in the map. fire: the entity to send the input to. */
+  target?: string;
+  /** fire: the input (default Trigger) and its value. */
+  input?: string;
+  param?: string;
+  /** message: the text, with an optional speaker and hint. */
+  text?: string;
+  speaker?: string;
+  hint?: string;
+  /** sound: a sound file to play to everyone (an ambient_generic is made for it). */
+  sound?: string;
+  /**
+   * wait: how long. sound: how long it plays before the next beat. message: close by itself after this long (0 or
+   * missing: wait for Continue). shot: extra pause after it. fire: pause after it.
+   */
+  seconds?: number;
+  /** Start together with the previous beat instead of after it. */
+  together?: boolean;
+  /** Wait this many seconds before the beat starts (after the previous group ends, or after the group starts for a together beat). */
+  delay?: number;
+}
+export interface Scene { id: string; name: string; beats: SceneBeat[] }
+
 export interface MissionGraph {
   version: 1;
   start: string;
   stages: Stage[];
+  scenes?: Scene[];
 }
+
+/** The targetname that plays a scene: fire Trigger on it. */
+export const sceneEntity = (id: string) => `mf_scene_${id}`;
+/** An entity-safe id for a scene name. */
+export const sceneSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'scene';
+
+/** The beats that run together with beat i: the first of its group (a beat not marked together), the last, and the group's size. */
+export function beatGroup(beats: SceneBeat[], i: number): { first: number; last: number; size: number } {
+  let first = i;
+  while (first > 0 && beats[first].together) first--;
+  let last = i;
+  while (beats[last + 1]?.together) last++;
+  return { first, last, size: last - first + 1 };
+}
+
+/**
+ * How long a scene takes: the seconds its timed beats add up to (beats marked together run alongside the one before),
+ * and how many messages wait for the player's Continue, which add an unknown time.
+ */
+export function sceneLength(sc: Scene, shotLength: (target: string) => number): { seconds: number; waits: number } {
+  let groupStart = 0, groupEnd = 0, total = 0, waits = 0;
+  sc.beats.forEach((b, i) => {
+    // a group (a beat and the together beats after it) starts when the previous group ended and ends with its longest beat
+    if (!b.together || i === 0) { groupStart = groupEnd; }
+    let dur = b.delay ?? 0;
+    if (b.kind === 'shot') dur += shotLength(b.target ?? '') + (b.seconds ?? 0);
+    else if (b.kind === 'wait') dur += b.seconds ?? 1;
+    else if (b.kind === 'sound') dur += b.seconds ?? 3;
+    else if (b.kind === 'fire') dur += b.seconds ?? 0;
+    else if ((b.seconds ?? 0) > 0) dur += (b.seconds ?? 0) * Math.max(1, Math.ceil((b.text?.length ?? 0) / 200));
+    else waits++;
+    groupEnd = Math.max(groupEnd, groupStart + dur); total = Math.max(total, groupEnd);
+  });
+  return { seconds: total, waits };
+}
+
+export const BEATS: Record<BeatKind, { label: string; icon: string; hint: string }> = {
+  shot: { label: 'Camera shot', icon: '🎬', hint: 'Plays a camera shot from the Cinema panel; the next beat follows when it ends' },
+  message: { label: 'Message', icon: '💬', hint: 'Shows a message box; the next beat follows when the player presses Continue (or after a set time)' },
+  sound: { label: 'Sound', icon: '🔊', hint: 'Plays a sound file to everyone; set how long it lasts so the next beat waits for it' },
+  wait: { label: 'Wait', icon: '⏱', hint: 'A pause' },
+  fire: { label: 'Fire an input', icon: '⚡', hint: 'Sends an input to anything: start a unit route or a flyby, particles, a screen, a gate' },
+};
 
 export const END_NODES = ['victory', 'defeat'] as const;
 
@@ -210,7 +289,7 @@ export function describeCondition(c: Condition): string {
     case 'resources': return `${who(c.owner)} have ${c.amount} resources`;
     case 'building': return c.building ? `${who(c.owner)} ${c.when === 'started' ? 'start' : 'build'} ${c.count > 1 ? `${c.count} × ` : ''}${abilityLabel(c.building)}` : 'build … (no building chosen)';
     case 'ability': return c.ability ? `${who(c.owner)} complete ${c.count > 1 ? `${c.count} × ` : ''}${abilityLabel(c.ability)}` : 'complete … (no ability chosen)';
-    case 'all': return c.conditions.length ? `all of: ${c.conditions.map(describeCondition).join(' + ')}` : 'all of … (no conditions)';
+    case 'all': return c.conditions.length ? `${allNeeded(c) < c.conditions.length ? `at least ${allNeeded(c)} of` : 'all of'}: ${c.conditions.map(describeCondition).join(' + ')}` : 'all of … (no conditions)';
   }
 }
 
@@ -231,7 +310,8 @@ export function parseMission(text: string): MissionGraph | null {
       s.transitions ??= [];
     }
     g.start ??= g.stages[0]?.id ?? '';
-    return { version: 1, start: g.start, stages: g.stages };
+    for (const sc of g.scenes ?? []) sc.beats ??= [];
+    return { version: 1, start: g.start, stages: g.stages, ...(g.scenes?.length ? { scenes: g.scenes } : {}) };
   } catch {
     return null;
   }

@@ -30,6 +30,9 @@ const RAIL = 'METAL/METALTRACK001A';
 const NODRAW = 'TOOLS/TOOLSNODRAW';
 const KERB_W = 8;
 const KERB_H = 8;
+/** A road's kerb width and height: its own (`materials.kerbW`, `kerbH`) or the standard 8 by 8. */
+export const kerbWidth = (r: RoadSpec): number => r.materials?.kerbW ?? KERB_W;
+export const kerbHeight = (r: RoadSpec): number => r.materials?.kerbH ?? KERB_H;
 /** How far the road top stands above the picked ground (keeps it clear of the ground's own faces). */
 const LIFT = 2;
 const DEPTH = 8;
@@ -55,6 +58,18 @@ export interface RoadSpec {
   materials?: RoadMaterials;
   /** A railway's tracks: the sketch lays rails along them (not stored with the road). */
   tracks?: number;
+  /** The points are anchors of a smooth curve instead of corners (`smoothLine`); `radius` and `radii` are not used. */
+  smooth?: boolean;
+  /**
+   * Width of a grass bank beyond each pavement: a wedge from the pavement's top down to the ground, so the pavement
+   * runs into the lawn without a step (0 or none: the pavement stands proud of the ground).
+   */
+  verge?: number;
+  /**
+   * Where the street lies. 'brush' (default): carriageway, pavements and banks are brushes. 'terrain': the surface is
+   * the displacement terrain, levelled and painted along the street (`streetTerrain.ts`); only the kerbs are brushes.
+   */
+  surface?: 'brush' | 'terrain';
 }
 
 export function defaultRoad(style: RoadStyle, points: Vector3[] = []): RoadSpec {
@@ -69,14 +84,17 @@ const KEY = 'she_road';
 export function encodeRoad(r: RoadSpec): string {
   const own = (i: number) => (r.radii?.[i] === undefined ? '' : ` ${Math.round(r.radii[i]!)}`);
   const pts = r.points.map((p, i) => `${Math.round(p.x)} ${Math.round(p.y)} ${Math.round(p.z)}${own(i)}`).join(';');
-  const flags = `${r.kerbs === undefined ? '' : r.kerbs ? 'k' : 'K'}${r.lined === undefined ? '' : r.lined ? 'l' : 'L'}`;
-  const parts = [r.style, r.width, r.pavement, r.radius, flags, r.lift ?? '', pts];
+  const flags = `${r.kerbs === undefined ? '' : r.kerbs ? 'k' : 'K'}${r.lined === undefined ? '' : r.lined ? 'l' : 'L'}${r.smooth ? 's' : ''}${r.surface === 'terrain' ? 't' : ''}`;
+  const parts: (string | number)[] = [r.style, r.width, r.pavement, r.radius, flags, r.lift ?? '', pts];
   const m = encodeMaterials(r.materials);
-  return (m ? [...parts, m] : parts).join('|');
+  const verge = r.verge && r.verge > 0 ? Math.round(r.verge) : 0;
+  if (m || verge) parts.push(m);
+  if (verge) parts.push(verge);
+  return parts.join('|');
 }
 
 export function decodeRoad(s: string): RoadSpec | null {
-  const [style, width, pavement, radius, flags, lift, pts, materials] = s.split('|');
+  const [style, width, pavement, radius, flags, lift, pts, materials, verge] = s.split('|');
   if (!(style in ROAD_STYLES) || !pts) return null;
   const coords = pts.split(';').map((p) => p.split(' ').map(Number));
   const points = coords.map(([x, y, z]) => new Vector3(x, y, z));
@@ -86,9 +104,12 @@ export function decodeRoad(s: string): RoadSpec | null {
   if (flags?.includes('K')) r.kerbs = false;
   if (flags?.includes('l')) r.lined = true;
   if (flags?.includes('L')) r.lined = false;
+  if (flags?.includes('s')) r.smooth = true;
+  if (flags?.includes('t')) r.surface = 'terrain';
   if (lift) r.lift = Number(lift);
   const m = decodeMaterials(materials);
   if (m) r.materials = m;
+  if (Number(verge) > 0) r.verge = Number(verge);
   return r;
 }
 
@@ -102,7 +123,7 @@ export function roadOf(e: MapEntity): RoadSpec | null {
 const v2 = (p: Vector3) => new Vector2(p.x, p.y);
 
 /** How a bend at b (from a, on to c) is rounded: the turn, the tangent length `t` and the radius `r` it gets, or null when straight. */
-function fillet(a: Vector3, b: Vector3, c: Vector3, radius: number): { turn: number; d1: Vector2; l1: number; l2: number; t: number; r: number } | null {
+export function fillet(a: Vector3, b: Vector3, c: Vector3, radius: number): { turn: number; d1: Vector2; l1: number; l2: number; t: number; r: number } | null {
   const d1 = v2(b).sub(v2(a)), d2 = v2(c).sub(v2(b));
   const l1 = d1.length(), l2 = d2.length();
   d1.normalize(); d2.normalize();
@@ -144,8 +165,85 @@ export function centreline(points: Vector3[], radius: number, radii?: (number | 
   return out.filter((p, i) => i === 0 || p.distanceTo(out[i - 1]) > 0.5);
 }
 
-/** A road's rounded centre line. */
-export const roadLine = (r: RoadSpec): Vector3[] => centreline(r.points, r.radius, r.radii);
+/** Longest chord of a smooth curve, and how far the chords may stray from it (units). */
+const SMOOTH_CHORD = 192;
+const SMOOTH_TOLERANCE = 2;
+
+const flat = (a: Vector3, b: Vector3) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** A point of the centripetal Catmull-Rom curve through p1 and p2 (p0 and p3 shape it), t from 0 to 1. */
+function catmullRom(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, t: number): Vector3 {
+  const knot = (a: Vector3, b: Vector3) => Math.sqrt(Math.max(flat(a, b), 1e-3));
+  const t1 = knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3);
+  const u = t1 + (t2 - t1) * t;
+  const a1 = p0.clone().lerp(p1, u / t1);
+  const a2 = p1.clone().lerp(p2, (u - t1) / (t2 - t1));
+  const a3 = p2.clone().lerp(p3, (u - t2) / (t3 - t2));
+  const b1 = a1.lerp(a2, u / t2);
+  const b2 = a2.lerp(a3, (u - t1) / (t3 - t1));
+  return b1.lerp(b2, (u - t1) / (t2 - t1));
+}
+
+/** Indices of the points worth keeping (Douglas-Peucker) so the chords stay within `tol` of the curve and under `maxLen`. */
+function thin(pts: Vector3[], tol: number, maxLen: number): number[] {
+  const keep = new Set([0, pts.length - 1]);
+  const rec = (a: number, b: number) => {
+    if (b - a < 2) return;
+    const pa = v2(pts[a]), ab = v2(pts[b]).sub(v2(pts[a]));
+    const len = ab.length();
+    let worst = -1, far = -1;
+    for (let k = a + 1; k < b; k++) {
+      const d = len > 1e-6 ? Math.abs(cross(pa, v2(pts[b]), v2(pts[k]))) / len : v2(pts[k]).distanceTo(pa);
+      if (d > far) { far = d; worst = k; }
+    }
+    if (far > tol || len > maxLen) {
+      const k = far > tol ? worst : Math.floor((a + b) / 2);
+      keep.add(k);
+      rec(a, k);
+      rec(k, b);
+    }
+  };
+  rec(0, pts.length - 1);
+  return [...keep].sort((x, y) => x - y);
+}
+
+/**
+ * A smooth curve through the points (a centripetal Catmull-Rom spline: it passes through every point without
+ * loops or overshoot, and the ends keep the direction of their first stretch), as short straight chords: fewer on
+ * the straights, more in the bends. Heights follow the points.
+ */
+export function smoothLine(points: Vector3[], tolerance = SMOOTH_TOLERANCE, maxChord = SMOOTH_CHORD): Vector3[] {
+  const n = points.length;
+  if (n < 3) return points.map((p) => p.clone());
+  const first = points[0].clone().multiplyScalar(2).sub(points[1]);
+  const last = points[n - 1].clone().multiplyScalar(2).sub(points[n - 2]);
+  const at = (i: number) => (i < 0 ? first : i >= n ? last : points[i]);
+  const out: Vector3[] = [points[0].clone()];
+  for (let i = 0; i + 1 < n; i++) {
+    const steps = Math.max(8, Math.ceil(flat(points[i], points[i + 1]) / 16));
+    const dense = Array.from({ length: steps + 1 }, (_, k) => (k === 0 ? points[i].clone() : k === steps ? points[i + 1].clone() : catmullRom(at(i - 1), at(i), at(i + 1), at(i + 2), k / steps)));
+    for (const k of thin(dense, tolerance, maxChord).slice(1)) out.push(dense[k]);
+  }
+  return out.filter((p, i) => i === 0 || p.distanceTo(out[i - 1]) > 0.5);
+}
+
+/** The tightest bend of a road's centre line: the radius of the circle through three neighbouring points, and where. */
+export function tightestBend(r: RoadSpec): { radius: number; at: Vector3 } | null {
+  const line = roadLine(r);
+  let best: { radius: number; at: Vector3 } | null = null;
+  for (let i = 1; i + 1 < line.length; i++) {
+    const a = line[i - 1], b = line[i], c = line[i + 1];
+    const la = flat(b, c), lb = flat(a, c), lc = flat(a, b);
+    const twice = Math.abs(cross(v2(a), v2(b), v2(c)));
+    if (twice < 1e-6) continue;
+    const radius = (la * lb * lc) / (2 * twice);
+    if (!best || radius < best.radius) best = { radius, at: b.clone() };
+  }
+  return best;
+}
+
+/** A road's centre line: the rounded corners of its points, or the smooth curve through them. */
+export const roadLine = (r: RoadSpec): Vector3[] => (r.smooth ? smoothLine(r.points) : centreline(r.points, r.radius, r.radii));
 
 /** A bend of a road: how far it turns (degrees, 0 to 180), the radius it wants and the one it got. */
 export interface RoadCorner { turn: number; want: number; got: number }
@@ -153,7 +251,7 @@ export interface RoadCorner { turn: number; want: number; got: number }
 /** Each point's bend (null at the ends and where the road runs straight on). */
 export function roadCorners(r: RoadSpec): (RoadCorner | null)[] {
   return r.points.map((b, i) => {
-    if (i === 0 || i === r.points.length - 1) return null;
+    if (r.smooth || i === 0 || i === r.points.length - 1) return null;
     const want = radiusAt(r.radius, r.radii, i);
     const a = r.points[i - 1], c = r.points[i + 1];
     const d1 = v2(b).sub(v2(a)).normalize(), d2 = v2(c).sub(v2(b)).normalize();
@@ -183,7 +281,10 @@ export function offsetLine(pts: Vector3[], d: number): Vector2[] {
 
 // --- Pieces and clipping ------------------------------------------------------------------------------------
 
-type Kind = 'surface' | 'kerb' | 'pavement' | 'rail';
+type Kind = 'surface' | 'kerb' | 'pavement' | 'rail' | 'verge';
+
+/** Fallback grass for a verge when the road names none (the terrain's blend shows its first texture on a brush). */
+const VERGE_MATERIAL = 'NATURE/BLENDGRASSDIRT01A';
 
 interface Seg { a: Vector2; dir: Vector2; za: number; slope: number; along: number }
 
@@ -203,6 +304,10 @@ interface Piece {
    * on the strip's kerb side) and going `across` (away from the kerb). `width` is the strip's width.
    */
   tex?: { at: Vector2; across: Vector2; width: number };
+  /** Not built: the surface of a street that lies in the terrain still cuts the kerbs and pavements of other streets. */
+  virtual?: boolean;
+  /** A grass bank: `out` is the unit direction away from the road, `edge` how far its inner edge is from the centre line. */
+  bank?: { out: Vector2; edge: number; width: number };
 }
 
 const cross = (o: Vector2, a: Vector2, b: Vector2) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
@@ -264,17 +369,23 @@ function roadPieces(r: RoadSpec, index: number): Piece[] {
   const pieces: Piece[] = [];
   const w = r.width / 2;
   const kerbs = r.kerbs ?? st.kerb;
-  const kerbTop = kerbs ? KERB_H : 0;
+  const kw = kerbWidth(r);
+  const kerbTop = kerbs ? kerbHeight(r) : 0;
   // Bands across the road: [from, to, kind, top, gutter, kerb side]. A gutter strip runs along each kerb inside the
   // carriageway. Gutters and pavements note which of their edges is the kerb's, for their textures.
-  const g = kerbs && gutterMaterial(r.materials?.gutter) ? Math.min(r.materials?.gutterWidth ?? 32, w / 3) : 0;
+  const g = kerbs && gutterMaterial(r.materials?.gutter) ? Math.min(r.materials?.gutterWidth ?? 32, w / 2) : 0;
   const bands: [number, number, Kind, number, boolean?, number?][] = g
     ? [[-w + g, w - g, 'surface', 0], [w - g, w, 'surface', 0, true, w], [-w, -w + g, 'surface', 0, true, -w]]
     : [[-w, w, 'surface', 0]];
-  if (kerbs) bands.push([w, w + KERB_W, 'kerb', kerbTop], [-w - KERB_W, -w, 'kerb', kerbTop]);
+  if (kerbs) bands.push([w, w + kw, 'kerb', kerbTop], [-w - kw, -w, 'kerb', kerbTop]);
   if (r.pavement > 0) {
-    const k = kerbs ? KERB_W : 0;
+    const k = kerbs ? kw : 0;
     bands.push([w + k, w + k + r.pavement, 'pavement', kerbTop, false, w + k], [-w - k - r.pavement, -w - k, 'pavement', kerbTop, false, -w - k]);
+  }
+  const bank = r.verge && r.verge > 0 && (kerbs || r.pavement > 0) ? r.verge : 0;
+  if (bank) {
+    const inner = w + (kerbs ? kw : 0) + r.pavement;
+    bands.push([inner, inner + bank, 'verge', kerbTop - 1], [-inner - bank, -inner, 'verge', kerbTop - 1]);
   }
   if (st.rails) {
     // Two tracks, standard gauge (about 56 units between rails).
@@ -301,7 +412,10 @@ function roadPieces(r: RoadSpec, index: number): Piece[] {
       const away = edge === undefined ? 0 : (edge === d0 ? 1 : -1);
       const tex = edge === undefined ? undefined
         : { at: off(edge)[i].clone(), across: new Vector2(-seg.dir.y, seg.dir.x).multiplyScalar(away), width: Math.abs(d1 - d0) };
-      pieces.push({ road: index, kind, poly, seg, top, gutter, tex });
+      const side = d0 >= 0 ? 1 : -1;
+      const bankOf = kind === 'verge'
+        ? { out: new Vector2(-seg.dir.y, seg.dir.x).multiplyScalar(side), edge: Math.min(Math.abs(d0), Math.abs(d1)), width: Math.abs(d1 - d0) } : undefined;
+      pieces.push({ road: index, kind, poly, seg, top, gutter, tex, bank: bankOf, ...(r.surface === 'terrain' && kind !== 'kerb' ? { virtual: true } : {}) });
     }
     along += len;
   }
@@ -316,13 +430,24 @@ function pieceBrush(doc: VmfDocument, piece: Piece, r: RoadSpec): KVNode | null 
   const s = piece.seg;
   // Dirt lies almost flush with the ground.
   const lift = r.lift ?? (st.kerb ? LIFT : 1);
-  const topZ = s.za + lift + piece.top;
+  let topZ = s.za + lift + piece.top;
   const lowest = Math.min(...piece.poly.map((p) => groundZ(s, p))) - DEPTH;
-  const normal = new Vector3(-s.slope * s.dir.x, -s.slope * s.dir.y, 1).normalize();
+  let normal = new Vector3(-s.slope * s.dir.x, -s.slope * s.dir.y, 1).normalize();
+  if (piece.bank) {
+    // A wedge from just under the pavement's top at its inner edge down to the ground at its outer edge:
+    // z = c + slope·along − tilt·out, so the plane's gradient is slope·dir − tilt·out.
+    const { out, edge, width } = piece.bank;
+    const drop = Math.max(1, lift + piece.top);
+    const tilt = drop / width;
+    topZ = s.za + drop + tilt * edge;
+    normal = new Vector3(-s.slope * s.dir.x + tilt * out.x, -s.slope * s.dir.y + tilt * out.y, 1).normalize();
+  }
   let top = st.surface, side = NODRAW;
   let axes: { u?: TexAxis; v?: TexAxis } = {};
   const m = r.materials;
-  if (piece.kind === 'surface' && piece.gutter) {
+  if (piece.kind === 'verge') {
+    top = m?.verge || VERGE_MATERIAL;
+  } else if (piece.kind === 'surface' && piece.gutter) {
     top = gutterMaterial(m?.gutter) ?? st.surface;
   } else if (piece.kind === 'surface') {
     // A chosen carriageway material has no centre line, except the lined asphalt.
@@ -398,17 +523,20 @@ export function buildRoads(doc: VmfDocument, roads: RoadSpec[]): KVNode[][] {
   for (const c of corners) all[c.road].push(...c.pieces);
   // Corner pieces lie inside the corner squares, which are cut out of everything else: they cut nothing themselves.
   const of = (kind: Kind) => all.flat().filter((p) => p.kind === kind && !p.corner);
-  const surfaces = of('surface'), kerbs = of('kerb'), pavements = of('pavement');
+  const surfaces = of('surface'), kerbs = of('kerb'), pavements = of('pavement'), verges = of('verge');
   const built = roads.map((r, i) => {
     const out: KVNode[] = [];
     for (const piece of all[i]) {
-      // Corner fillets were fitted into the corner squares already.
+      if (piece.virtual) continue;
+      // Corner fillets were fitted into the corner squares already. A bank gives way to every other road's
+      // street, kerbs and pavements, and to the earlier roads' banks.
       const cutters = piece.corner ? [] : piece.kind === 'surface' ? surfaces.filter((c) => c.road < i)
         : piece.kind === 'kerb' ? [...surfaces.filter((c) => c.road !== i), ...kerbs.filter((c) => c.road < i)]
           : piece.kind === 'pavement' ? [...surfaces, ...kerbs].filter((c) => c.road !== i).concat(pavements.filter((c) => c.road < i))
-            : [];
+            : piece.kind === 'verge' ? [...surfaces, ...kerbs, ...pavements].filter((c) => c.road !== i).concat(verges.filter((c) => c.road < i))
+              : [];
       let polys = [piece.poly];
-      if ((piece.kind === 'kerb' || piece.kind === 'pavement') && !piece.corner) for (const c of corners) polys = polys.flatMap((p) => subtract(p, c.square));
+      if ((piece.kind === 'kerb' || piece.kind === 'pavement' || piece.kind === 'verge') && !piece.corner) for (const c of corners) polys = polys.flatMap((p) => subtract(p, c.square));
       for (const c of cutters) polys = polys.flatMap((p) => subtract(p, c.poly));
       for (const poly of polys) {
         if (Math.abs(area(poly)) < 4) continue;
@@ -453,7 +581,8 @@ export function cornerFillets(roads: RoadSpec[]): { road: number; square: Vector
     // (the sketch's street pieces end inside the crossing, not at its centre).
     if (B.at < A.lo - wb || B.at > A.hi + wb || A.at < B.lo - wa || A.at > B.hi + wa) continue;
     const pav = Math.min(ra.pavement, rb.pavement);
-    const R = Math.max(KERB_W + 8, Math.min(want, KERB_W + pav));
+    const KW = kerbWidth(ra), KH = kerbHeight(ra);
+    const R = Math.max(KW + 8, Math.min(want, KW + pav));
     for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
       const c = new Vector2(B.at + sx * wb, A.at + sy * wa);
       // Both kerbs run on past the corner square.
@@ -469,20 +598,20 @@ export function cornerFillets(roads: RoadSpec[]): { road: number; square: Vector
         const t = t0 + (d * k) / CORNER_STEPS;
         return new Vector2(o.x + Math.cos(t) * rad, o.y + Math.sin(t) * rad);
       });
-      const outer = arc(R), inner = arc(R - KERB_W);
+      const outer = arc(R), inner = arc(R - KW);
       // Along A (the street running along x), so the pavement's slabs carry on from A's pavement.
       const ax = Math.sign(ra.points[1].x - ra.points[0].x) || 1;
       const seg: Seg = { a: c.clone(), dir: new Vector2(ax, 0), za: A.z, slope: 0, along: c.x * ax };
-      const tex = { at: new Vector2(c.x, c.y + sy * KERB_W), across: new Vector2(0, sy), width: ra.pavement };
+      const tex = { at: new Vector2(c.x, c.y + sy * KW), across: new Vector2(0, sy), width: ra.pavement };
       const pieces: Piece[] = [];
       const add = (kind: Kind, poly: Vector2[], top: number) => {
         const q = ccwPoly(poly);
-        if (Math.abs(area(q)) > 1) pieces.push({ road: ai, kind, poly: q, seg, top, corner: true, ...(kind === 'pavement' ? { tex } : {}) });
+        if (Math.abs(area(q)) > 1) pieces.push({ road: ai, kind, poly: q, seg, top, corner: true, ...(kind === 'pavement' ? { tex } : {}), ...(ra.surface === 'terrain' && kind !== 'kerb' ? { virtual: true } : {}) });
       };
       for (let k = 0; k < CORNER_STEPS; k++) {
         add('surface', [c.clone(), outer[k], outer[k + 1]], 0);
-        add('kerb', [outer[k], outer[k + 1], inner[k + 1], inner[k]], KERB_H);
-        if (pav > 0) add('pavement', [o.clone(), inner[k], inner[k + 1]], KERB_H);
+        add('kerb', [outer[k], outer[k + 1], inner[k + 1], inner[k]], KH);
+        if (pav > 0) add('pavement', [o.clone(), inner[k], inner[k + 1]], KH);
       }
       const square = ccwPoly([c.clone(), new Vector2(o.x, c.y), o.clone(), new Vector2(c.x, o.y)]);
       out.push({ road: ai, square, pieces });
@@ -569,7 +698,8 @@ export interface RoadGround { kind: Kind; z: number }
  * rounded corner's square only the corner's own pieces count (the straight kerbs and pavements were cut out there).
  */
 export function roadGround(roads: RoadSpec[]): (x: number, y: number) => RoadGround | null {
-  const pieces = roads.flatMap((r, i) => (r.points.length >= 2 ? roadPieces(r, i) : []));
+  // A bank's slope is the ground's own business: only the street itself is looked up.
+  const pieces = roads.flatMap((r, i) => (r.points.length >= 2 ? roadPieces(r, i).filter((p) => p.kind !== 'verge') : []));
   const corners = cornerFillets(roads);
   const lifts = roads.map((r) => r.lift ?? (ROAD_STYLES[r.style].kerb ? LIFT : 1));
   const inside = (poly: Vector2[], p: Vector2) => poly.every((a, i) => cross(a, poly[(i + 1) % poly.length], p) >= -1e-6);

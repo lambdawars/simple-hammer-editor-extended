@@ -16,6 +16,67 @@ Code: `src/lw/cinematics.ts`, `cinematicsAction.ts`, `particles.ts`, `src/edit/c
 | 📺 Screen to static | two `func_brush` panels | `<screen>_static → Enable` / `Disable` |
 | 🌫 Atmosphere | a relay driving `env_fog_controller` and a `color_correction` | `<preset> → Trigger` |
 
+## Scenes
+
+The **Scenes** section at the top of the Cinema panel (code: `src/ui/scenePanel.ts`, built by `buildScenes` in `missionBuild.ts`)
+strings cinema pieces, messages and sounds into one sequence. A scene is a list of beats, saved with the mission
+flowchart (`maps/<name>.mission.json`) and built into entities with it; fire **Trigger** on `mf_scene_<id>` to play it.
+
+| Beat | Does | The next beat follows |
+|---|---|---|
+| 🎬 Camera shot | enables a `point_viewcontrol` from the list of shots | after the shot's own length (its `wait`), plus an optional pause |
+| 💬 Message | shows a `wars_messagebox` (speaker and hint as in Mission flow; long texts split into boxes) | when the player presses Continue, or after N seconds if it closes itself |
+| 🔊 Sound | plays a file to everyone through an `ambient_generic` made for it (play everywhere, not looped), or an `ambient_generic` already in the map | after the seconds you give it; **Use file length** reads them from the file |
+| ⏱ Wait | a pause | after the seconds |
+| ⚡ Fire an input | any input on any entity; the **+ Fire…** list offers the unit routes, flybys, particles, screens and atmosphere presets already in the map | at once, or after a pause |
+
+- A beat marked **together** starts at the same moment as the one before it (a sound under a camera move, a unit route
+  with a flyby). The beat and its together beats form a group, and the next beat starts when the whole group is over
+  (built with a `math_counter` that each member adds one to).
+- Every beat has a **delay**: it waits that many seconds before starting, counted from the end of the previous group, or from
+  the start of its group for a beat marked together. That puts something in the middle of a shot (a door opening two
+  seconds into the camera move). In the map it is added to the output that starts the beat.
+- Each scene shows its length: the seconds of its timed beats, plus how many messages wait for Continue.
+- **Play it from the mission:** in Mission flow, a stage's **▶ Play scene…** adds an action that fires
+  `mf_scene_<id> → Trigger`; in the layout tool an area's **Events** has a *Play scene* kind.
+- **Build into map** (or Mission flow's build, or Compile & test) turns the scenes into entities; rebuilding replaces
+  them. The checker reports a shot, sound or input target that is not in the map.
+- Like all cutscene cameras, shots only work in a map run with one player slot (see below). Scenes are a part of the
+  mission flowchart, so the first scene on a map without one adds a flowchart with a single Briefing stage.
+- **▶ Preview scene** plays it in the viewport: camera shots move the editor camera along the game's route between
+  letterbox bars, messages show in a box (Continue, Enter or Space; or they close themselves), sounds play through the
+  editor's audio, and fired inputs are listed but not run. **Fast ×4** speeds the clock, Esc or Stop ends it and puts the
+  camera back. The timing logic is `src/lw/sceneRunner.ts`, the same rules `buildScenes` wires into the map.
+- **📝 Script** shows the scene as text and takes a pasted dialogue (`src/lw/dialogue.ts`); *Replace beats* or *Add to
+  the end*, and lines that can't be read are listed:
+
+  ```
+  Commander: Welcome to the border.        a message: Speaker: text
+  (Stay close to the wall.)                its hint line
+  Teo: Radio check, one two. {3}           {3} at the end: closes itself after 3 s
+  Still on the radio.                      no speaker: continues the message above
+  [shot shot_intro]    [wait 2]            a camera shot; a pause (+1 after a shot or fire pauses after it)
+  [sound vo/radio.wav 5]    [sound @alarm 3]   a file and how long it plays; or an ambient_generic by name
+  [fire convoy_go Trigger]                 an input to any entity (a value may follow)
+  & [sound vo/under.wav 4]                 starts together with the line before it
+  & @2 [fire gate1 Open]                   @2 before a line delays its start by 2 s (after any &)
+  // a comment
+  ```
+- **📋 From template…** starts a scene from a ready-made list of beats with blanks (`src/lw/sceneTemplates.ts`); each blank
+  has a box with suggestions from the map (camera shots, flybys, unit_makers, doors, atmosphere presets, ambient_generics),
+  and **New from view** makes a camera shot from the current view. Blanks marked optional leave their beats out when empty.
+  *Create scene* makes a new scene; *Add to "…"* appends the beats to the open one. The result is an ordinary scene to edit.
+
+  | Template | Beats |
+  |---|---|
+  | 📋 Briefing | a camera shot over the objective with the commander's line alongside it (waits for Continue) |
+  | 🚁 Reinforcements arrive | a radio call, the flyby (a `…_flyby` train) watched by a camera, then the friendly wave is enabled |
+  | 🚪 Gate opens on camera | a shot of the gate while the door opens (after a delay you set, 2 s by default), then a line |
+  | ⚠ Ambush | a shout with an alarm sound under it, then one or two waves are enabled |
+  | 📻 Radio exchange | a pasted back-and-forth, read as a script |
+  | 🏁 Ending | an atmosphere change and a last shot, then the closing line; fire it from the last stage |
+- Not in game yet: the whole sequence has not been played in Lambda Wars, only built, checked and previewed here.
+
 ## Camera shots
 
 - Frame the shot in the viewport and click **+ Shot from current view**: the camera goes where the editor camera

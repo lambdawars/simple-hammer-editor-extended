@@ -6,6 +6,7 @@ import { pickSurface } from './tools.ts';
 import { ROAD_STYLES, defaultRoad, roadOf, type RoadSpec, type RoadStyle } from '../gen/roads.ts';
 import { rebuildRoads, roadEntities } from '../gen/roadAction.ts';
 import { PathPins, type PathTarget } from './pathPins.ts';
+import { toast } from '../ui/dom.ts';
 import { addPoint, lastPoint, parentOf, pathLabels, removePoint, type PathPoint, type PointPath } from './pathPoints.ts';
 import { roadBase, roadCheck, roadOutline, roadPath, roadSnap, roadSpecs, type RoadBase } from './roadPath.ts';
 
@@ -39,6 +40,16 @@ export class RoadTool implements Tool {
   width = ROAD_STYLES.asphalt.width;
   pavement = ROAD_STYLES.asphalt.pavement;
   radius = 256;
+  /** New roads curve smoothly through their points (else they have corners with rounded radii). */
+  smooth = true;
+  /** Width of the grass bank beside the pavements. */
+  verge = 64;
+  /** Level the terrain under the road when it is built. */
+  shape = true;
+  /** The street set's materials and kerb size (`streetMaterials.ts`), for the roads placed now. */
+  materials?: RoadSpec['materials'];
+  /** Brush streets, or streets painted into the terrain. */
+  surface: 'brush' | 'terrain' = 'brush';
   /** Called with each road it builds (the Generate flow's Tune step). */
   onBuilt?: (road: MapEntity) => void;
   /** The pins shown while no points are being placed: the road just built, in the Generate flow's Tune step. */
@@ -69,7 +80,10 @@ export class RoadTool implements Tool {
 
   /** The settings every road placed now gets. */
   get base(): RoadBase {
-    return { ...roadBase(defaultRoad(this.style)), ...this.inherit, style: this.style, width: this.width, pavement: this.pavement, radius: this.radius };
+    return {
+      ...roadBase(defaultRoad(this.style)), ...this.inherit,
+      style: this.style, width: this.width, pavement: this.pavement, radius: this.radius, smooth: this.smooth, surface: this.surface, verge: this.pavement > 0 ? this.verge : 0, ...(this.materials ? { materials: this.materials } : {}),
+    };
   }
 
   /** The roads the points make: the first road, then one per branch. */
@@ -99,8 +113,8 @@ export class RoadTool implements Tool {
   }
 
   private takeSettings(base: RoadBase): void {
-    const { style, width, pavement, radius, ...rest } = base;
-    Object.assign(this, { style, width, pavement, radius });
+    const { style, width, pavement, radius, smooth, verge, materials, surface, ...rest } = base;
+    Object.assign(this, { style, width, pavement, radius, smooth: !!smooth, verge: verge ?? 0, materials, surface: surface ?? 'brush' });
     this.inherit = rest;
     this.editor.emit('roadstyle');
   }
@@ -189,9 +203,12 @@ export class RoadTool implements Tool {
     const label = `Draw ${ROAD_STYLES[specs[0].style].label.toLowerCase()}`;
     let e: MapEntity | null;
     if (editing) {
-      rebuildRoads(this.editor, label, { replace: [editing, specs[0]], add: specs.slice(1) });
+      rebuildRoads(this.editor, label, { replace: [editing, specs[0]], add: specs.slice(1), shape: this.shape });
       e = editing;
-    } else e = rebuildRoads(this.editor, label, { add: specs });
+    } else e = rebuildRoads(this.editor, label, { add: specs, shape: this.shape });
+    if (specs.some((r) => r.surface === 'terrain') && !this.editor.doc.allSolids().some((s) => s.isDisplacement)) {
+      toast(this.editor.container, 'No terrain under this street: only its kerbs were built (Ground tool: turn the floor into terrain)', 5000);
+    }
     if (e) {
       this.editor.selection.set([], [e]);
       this.onBuilt?.(e);

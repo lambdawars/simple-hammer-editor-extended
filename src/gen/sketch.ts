@@ -61,6 +61,9 @@ export const MARKER_INFO: Record<MarkerKind, { label: string; color: string; let
   overrun_manager: { label: 'Overrun manager', color: '#e0e0e0', letter: 'O' },
 };
 
+/** A draft mission flowchart a layout tool made with the sketch (the generated map starts with it). */
+export type SketchMissionDraft = import('../lw/mission.ts').MissionGraph;
+
 export interface SketchMarker {
   kind: MarkerKind;
   /** Position in cells (fractional), origin at the south-west corner. */
@@ -87,6 +90,10 @@ export interface Sketch {
   surface: Surface[];
   features: Feature[];
   markers: SketchMarker[];
+  /** Draft flowchart from the Battlefield tab's singleplayer mode; becomes the map's mission when generated. */
+  missionDraft?: SketchMissionDraft;
+  /** The mission tool added the markers from this index on (it replaces them when it is applied again). */
+  missionFrom?: number;
   floors: [number, number];
   facade?: FacadeStyle;
   /** Kind of buildings (default mixed). */
@@ -509,6 +516,14 @@ function terrainNoise(sketch: Sketch, x: number, y: number): number {
 }
 
 /**
+ * Big maps overflow vbsp's 64K detail prop limit with the grass sprites the rural blend scatters, so beyond 64 cells
+ * (the area the sprites were tuned for) the same blend is used without them.
+ */
+function noDetail(blend: string, sketch: Sketch): string {
+  return sketch.w * sketch.h > 64 * 64 && blend === 'NATURE/BLENDGRASSDIRT01' ? 'NATURE/BLENDGRASSDIRT01_NOPROP' : blend;
+}
+
+/**
  * The terrain patches over the map and the band round it (wooded hills' blend on hill sides). Returns the id of the
  * top face of the patch under a point, for overlays laid on the terrain.
  */
@@ -519,7 +534,7 @@ function addTerrain(doc: VmfDocument, sketch: Sketch, ground: SketchGround, apro
   for (let y = -apron; y < mapH + apron; y += PATCH) for (let x = -apron; x < mapW + apron; x += PATCH) {
     const side = sideOf(x + PATCH / 2, y + PATCH / 2, mapW, mapH);
     const hill = !!side && styleOf(sketch.surroundings, side) === 'hills';
-    const patch = terrainPatch(doc, x, y, PATCH, hill ? THEMES.rural.blend : theme.blend, ground.heightAt, hill ? ground.hillAlpha : ground.alphaAt, PATCH_POWER);
+    const patch = terrainPatch(doc, x, y, PATCH, noDetail(hill ? THEMES.rural.blend : theme.blend, sketch), ground.heightAt, hill ? ground.hillAlpha : ground.alphaAt, PATCH_POWER);
     // Beyond the playable area (and its first 512, which the camera sees close), a coarse lightmap.
     if (outside(x + PATCH / 2, y + PATCH / 2, mapW, mapH) > PATCH) setLightmapScale(patch, FAR_LIGHTMAP);
     solids.push(patch);

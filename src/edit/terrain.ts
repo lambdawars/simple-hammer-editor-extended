@@ -52,7 +52,7 @@ function rows(node: KVNode | undefined, size: number, stride: number): Float32Ar
   return out;
 }
 
-function writeRows(disp: KVNode, name: string, size: number, stride: number, data: Float32Array): void {
+export function writeRows(disp: KVNode, name: string, size: number, stride: number, data: Float32Array): void {
   let block = disp.child(name);
   if (!block) {
     block = new KVNode(name);

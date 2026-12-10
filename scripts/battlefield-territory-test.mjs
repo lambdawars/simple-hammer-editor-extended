@@ -1,0 +1,12 @@
+import { planCapturePoints, planTerritories, defaultTerritorySettings, generateBattlefield } from '../src/gen/battlefield.ts';
+import { generateFromSketch, placeMarkers, Feature } from '../src/gen/sketch.ts';
+const o = { preset: 'village', seed: 3, size: 128, pattern: 'balanced', flagCount: 12 };
+const cp = planCapturePoints(o), st = defaultTerritorySettings(12);
+const tp = planTerritories(o, cp, st);
+const kinds = {}; tp.territories.forEach((t) => t.edges.forEach((e) => (kinds[e] = (kinds[e] || 0) + 1)));
+console.log('sides per territory', tp.territories.map((t) => t.poly.length).join(' '), kinds);
+const { sketch } = generateBattlefield(o, cp, tp);
+const cnt = (f) => sketch.features.filter((x) => x === f).length;
+console.log('wall cells', cnt(Feature.Wall), 'building cells', cnt(Feature.Building), 'rubble', cnt(Feature.Rubble));
+const t0 = Date.now(); const r = generateFromSketch(sketch); placeMarkers({ doc: r.doc }, sketch, r);
+console.log('built', Date.now() - t0, 'ms,', r.doc.allSolids().length, 'brushes,', r.doc.entities.filter((e) => e.classname === 'control_point').length, 'flags');
