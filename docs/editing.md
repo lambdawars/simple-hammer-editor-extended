@@ -6,7 +6,7 @@ How the editor reads and writes maps, and what each tool and panel does. Keyboar
 ## Start screen
 
 The editor opens on the start screen unless the address names a map (`?map=repo:x.vmf`, which reopens the map
-straight away). **Open…** in the top bar brings it back; its **Back to** button (or Esc) returns to the open map.
+straight away). **File › Start screen** brings it back; its **Back to** button (or Esc) returns to the open map.
 
 - **+ New map** opens the New map dialog; **Open…** reads a `.vmf` from disk.
 - **Examples** (Sofia, Garden District) open as a copy named `<map>_copy.vmf`: saving writes the copy to `maps/`,
@@ -16,7 +16,7 @@ straight away). **Open…** in the top bar brings it back; its **Back to** butto
 - **Setup** checks the game install, the map compiler (vbsp, vvis and vrad in `sdkBinDir`) and the navmesh builder
   (`srcds.exe` in the install) each time the screen opens. A missing piece shows what it is for and where to get it;
   **Locate folder…** stores the compiler's folder as `sdkBinDir` in `editor.config.json`, and **Change game…**
-  switches installs like the Game picker. Without a compiler maps can still be made, edited and saved; only
+  switches installs like **File › Game**. Without a compiler maps can still be made, edited and saved; only
   Compile & test stops, with the same message.
 - To see the missing-compiler card without touching the SDK, point `sdkBinDir` in `editor.config.json` at a folder
   without the tools and press **Check again**.
@@ -42,9 +42,11 @@ Nothing here writes to the game's `mapsrc/`. Turned-down offers are kept in this
   checks the sample maps and every VMF in the game's `mapsrc/`), and anything the editor does not understand
   (visgroups, editor colours, cameras, connections) is kept. **Verify round-trip** in the Map panel checks the
   open map.
-- **Save** (Ctrl+S) and **Save as** write to this repo's `maps/` folder and bump `mapversion` as Hammer does. The
-  game's own `mapsrc/` is never overwritten. **Download** saves the `.vmf` through the browser.
-- The map picker lists `maps/` (*Editor maps*), the game's `mapsrc/` and *Autosaves*. Unsaved work is autosaved
+- **File › Save** (Ctrl+S) and **Save as…** (Ctrl+Shift+S) write to this repo's `maps/` folder and bump `mapversion`
+  as Hammer does. The game's own `mapsrc/` is never overwritten. **Download .vmf** saves the file through the browser.
+  **New map…** is Ctrl+N (in the desktop app; a browser keeps Ctrl+N for a new window) and **Open…** is Ctrl+O.
+- The map's name in the top bar (with an amber dot while it has unsaved changes) opens a menu of recent maps and of
+  `maps/` (*Editor maps*), the game's `mapsrc/` and *Autosaves*. Unsaved work is autosaved
   every minute to `.autosave/`.
 - **New** opens the New map wizard: four numbered steps on the left, a preview from above and the list of what gets
   placed on the right.
@@ -89,8 +91,9 @@ Nothing here writes to the game's `mapsrc/`. Turned-down offers are kept in this
 - **3D view** and **top view** (T, orthographic, north up). Every tool works in both.
 - The object under the cursor gets an outline and the status bar names it (class, targetname, material, owning
   brush entity).
-- The view bar toggles tool brushes, generator handles, sky brushes, props, entity markers, decals, wireframe and
-  the ground grid. **H** hides the selection and **U** unhides everything; hidden objects are still saved and
+- **Show** in the top bar turns props, entity markers, decals, generator handles, tool brushes, sky brushes and the
+  ground grid on and off, and switches to wireframe. A dot on the button means something differs from the start;
+  **Back to the defaults** resets it. **H** hides the selection and **U** unhides everything; hidden objects are still saved and
   compiled.
 - **Lighting** (L) approximates the compiled result: the sun from `light_environment` with real-time shadows, its
   ambient as sky fill, `light`, `light_spot` and `light_deferred` entities as point and spot lights (a fixed pool is
@@ -112,7 +115,7 @@ The tool rail on the left; see the README for the keys.
 | Lambda Wars kit | Click to place the kit chosen in the Mission panel (see [mission.md](mission.md)). |
 | Decal | *Decal* places an `infodecal` sized from its material. *Overlay* places an `info_overlay` with a size and rotation, clipped to the clicked face and the coplanar faces it covers. |
 | Scatter props | Drag the radius brush over surfaces to lay preset groups of props on every face it touches; one drag is one undo step. Presets judge each surface as floor, wall base or wall mount. Space rerolls only the props under the brush, Shift+A selects them as a group, Delete removes them. The same preset, amount and radius are used by the Selection panel and fences. |
-| Ground | Paint and sculpt displacement terrain (below). |
+| Ground | Shape and paint displacement terrain (below). |
 | Sound | Soundscape zones and local sounds (see [audio.md](audio.md)). |
 | Cinema | Paths, particles and screens (see [cinematics.md](cinematics.md)). |
 
@@ -130,12 +133,54 @@ The tool rail on the left; see the README for the keys.
 
 The Ground tool works on displacement terrain (`src/edit/terrain.ts`; panel `src/ui/groundPanel.ts`):
 
-- **Texture** modes: **Paint** brings in the selected layer (or the second texture of a two-texture set), **Erase**
+- The **Paint** tab: **Paint** brings in the selected layer (or the second texture of a two-texture set), **Erase**
   the base (or the first). The panel shows the blend's layers as texture tiles: a layer tile paints it, the Base tile
   switches to Erase. Painting with another blend switches the touched patches.
-- **Shape** modes: **Raise**, **Lower**, **Smooth** and **Flatten** (to the height where the stroke started), with
-  radius and strength. One undo step per stroke. Vertices are found by world position, so the shared edges of
-  neighbouring patches always move together. With terrain selected, only those patches change.
+- The **Shape** tab: **Raise**, **Lower**, **Smooth** and **Flatten** work for as long as you hold the button, dragged
+  or still. **Ctrl** turns Raise and Lower (or Paint and Erase) round, **Shift** smooths, **Shift+wheel** sets the
+  radius. *Edge* is how softly the brush ends: the inner ring marks where it works at half strength. One undo step per
+  drag. With terrain selected, only those patches change.
+- **Flatten** levels the ground to the height where the drag starts, or to a typed height; *Pick* takes it from the
+  ground. **Ramp** is dragged from one end to the other and shows its slope and who can walk it; Esc cancels.
+- **Hill** places a round, plateau, bluff or rough hill (`src/edit/landforms.ts`). A click places one of the size and
+  height in the panel; a drag sets the size, then moving the mouse up or down sets the height (down digs a crater) and
+  a click places it. Enter places it too, Esc cancels.
+- **Levels** paints the ground one level (96, 128, 192 or 256 units) *Up* or *Down*, or *Along* at the height where the
+  drag starts. The edges are cliffs too steep for every unit; a Ramp makes the way up, at least 256 long per level.
+  Where a map's terrain points lie more than 64 apart, the cliffs are less steep.
+- **Cliffs** (with Levels) gives the cliffs you paint **rock faces**, made the way the forest maps make theirs: walls of
+  displacement terrain in front of the ground's own cliff, in `nature/cliff03b`, `03a`, `04a` or `01a`, whose texture
+  has grass at the top and fits once over the height (`src/edit/cliffs.ts`). They follow the cliff's edge, stop at
+  ramps, and are made again when the ground near them changes. Cliffs that touch share one rock. *Use on all cliffs*
+  gives them to the whole map (with *None* it takes them all away). They are normal brushes, marked with `she_cliff`
+  in their `editor` block, so a wall you delete comes back the next time its cliff changes.
+- *Dirt on steep sides* paints new hills and levels with the second texture of their own blend; the Paint tab's
+  *Dirt on all steep slopes* does it for the selected terrain, or all of it.
+- **Show where units can walk** colours slopes while shaping: green up to 36° (every unit), yellow up to 45° (small
+  units only), red above (nobody). *Contour lines* draws a line every 32 units of height, for the top view.
+- **What stands on the ground moves with it** (`src/edit/standing.ts`): props, flags, start points, scrap, units, lights,
+  decals and overlays go up and down, and stay upright. Powerlines take their cables along; fences are built again when
+  you let go. What stays: things on a brush, cameras and their paths, loose cables and what belongs to a generated
+  building or point of interest. Undo takes back both at once.
+- **Lock ground under buildings** (on at every start) keeps the ground under roads, buildings, stairs, points of interest
+  and hand-made brushes standing on it as it is; the brush fades out around them (`src/edit/footprints.ts`). The ring is
+  red there, and the panel says what locks it. Fences don't lock the ground.
+- **Fit ground** (in the Selection panel of a road, building, interior, fence or brush) cuts and fills the ground to it,
+  with banks of at most 30° (`src/edit/fitGround.ts`). Other roads and buildings keep their ground while the lock is on.
+  A road's box while drawing has it as a switch, see [generators/roads-powerlines.md](generators/roads-powerlines.md).
+- **Mirror** does everything the Ground tool does on the other side of the map too: *Turn* (half a turn), left and right, or
+  top and bottom (`src/edit/mirror.ts`). It copies no props, roads or buildings. The middle is that of the map boundary;
+  *Set* takes it from a click, ✕ goes back. It is off at every start.
+- Vertices are found by where they are seen from above, however high, so the shared edges of neighbouring patches
+  always move together.
+- Ground dug below the sky shell's floor compiles, but units can't walk there. The map checklist (F4) warns of it and
+  can lower the floor (`src/edit/skyFloor.ts`). Hills and levels lower it by themselves.
+- The game's camera follows the floor of the map boundary, not the ground. Over ground more than 150 above it, the
+  checklist offers **camera blocks**: player clip blocks in the boundary that lift the camera
+  (`src/edit/cameraBlocks.ts`). Fit them again after changing the hills.
+- **Reachable on foot** in the checklist (Annihilation and Overrun) estimates whether units can walk from the first
+  start to every other start, requisition point, scrap pile and wave spawn (`src/edit/reach.ts`). It looks at terrain
+  and brushes, not at models, doors or NPC clip. *Show* goes to what can't be reached.
 - The blend card shows the material in use; **Change…** opens the material blender on it, and its **Paint with it**
   comes back with the chosen blend and layer. The game's two-texture sets (grass to dirt, grass to mud, gravel to
   dirt, rubble to dirt, cobble to dirt, dirt to concrete debris, rock to sand, snow to trodden snow) are a pick-only
@@ -242,7 +287,7 @@ angle), steps or a ramp, step count, rise and tread, width, structure (solid, sl
 posts), side beams, rails and materials. Rises stay at most 16 units (units climb 18) and a `TOOLS/TOOLSNPCCLIP`
 ramp lies on the step nosings so the navmesh sees one slope. Large units need flights at least 192 wide.
 
-Whole maps are generated with **Sketch** and **Generate map** in the top bar: see
+Whole maps are generated with **File › Sketch…** and **File › Generate map…**: see
 [generators/maps.md](generators/maps.md).
 
 ### Handles
@@ -251,8 +296,8 @@ Points of interest, blocks of buildings, stairs and interior buildings get an ed
 over what they made. A click on the handle, or on anything the generator made, selects the whole thing, and the
 Selection panel shows its settings with **Regenerate**, **Re-roll** (new seed) and **Delete**. Moving (W) or
 resizing (R) the handle rebuilds it to fit when the drag ends, in the same undo step. Comma and period turn a POI or
-block a quarter turn, Ctrl+D copies a POI, block or stairs, and Delete removes any of them with everything it made. Hide the handles (**Handles**
-in the view bar) to pick single props and brushes inside.
+block a quarter turn, Ctrl+D copies a POI, block or stairs, and Delete removes any of them with everything it made. Hide the handles (**Show ›
+Handles** in the top bar) to pick single props and brushes inside.
 
 ## Editor data in the VMF
 

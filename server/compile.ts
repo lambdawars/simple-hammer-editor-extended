@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { EditorConfig } from './config.ts';
-import { contentDir, insideGame } from './assets.ts';
+import { contentFile, insideGame } from './assets.ts';
 
 export interface CompileOptions {
   /** fast: vvis -fast, vrad -fast. final: full vvis, vrad -final. */
@@ -85,7 +85,7 @@ const MODEL_FILES = ['.mdl', '.vvd', '.dx90.vtx', '.dx80.vtx', '.sw.vtx', '.phy'
 export function editorContent(cfg: EditorConfig, vmf: string): string[] {
   const out = new Set<string>();
   // The VMF comes from the browser: a path must not climb out of content/ (or later, the mod folder).
-  const has = (rel: string) => insideGame(rel) && existsSync(join(contentDir(cfg), rel));
+  const has = (rel: string) => insideGame(rel) && !!contentFile(cfg, rel);
   for (const m of vmf.matchAll(/"material"\s+"([^"]+)"/gi)) {
     const rel = `materials/${m[1].toLowerCase().replace(/\\/g, '/')}.vmt`;
     if (has(rel)) out.add(rel);
@@ -97,7 +97,7 @@ export function editorContent(cfg: EditorConfig, vmf: string): string[] {
       const f = rel.replace(/\.mdl$/, ext);
       if (has(f)) out.add(f);
     }
-    const { dirs, names } = modelMaterials(readFileSync(join(contentDir(cfg), rel)));
+    const { dirs, names } = modelMaterials(readFileSync(contentFile(cfg, rel)!));
     for (const d of dirs) for (const n of names) {
       const vmt = `materials/${(d.endsWith('/') || d.endsWith('\\') || !d ? d : d + '/') + n}.vmt`.toLowerCase().replace(/\\/g, '/');
       if (has(vmt)) out.add(vmt);
@@ -105,7 +105,7 @@ export function editorContent(cfg: EditorConfig, vmf: string): string[] {
   }
   // The editor's own textures those materials use ($basetexture, $bumpmap, ...): the game's own stay where they are.
   for (const vmt of [...out].filter((f) => f.endsWith('.vmt'))) {
-    for (const m of readFileSync(join(contentDir(cfg), vmt), 'latin1').matchAll(/"\$\w+"\s+"([^"]+)"/g)) {
+    for (const m of readFileSync(contentFile(cfg, vmt)!, 'latin1').matchAll(/"\$\w+"\s+"([^"]+)"/g)) {
       const vtf = `materials/${m[1].toLowerCase().replace(/\\/g, '/').replace(/\.vtf$/, '')}.vtf`;
       if (has(vtf)) out.add(vtf);
     }
@@ -127,7 +127,7 @@ export function stageContent(cfg: EditorConfig, files: string[], mod: string, lo
     }
     for (let d = dirname(dest); d.length > mod.length && !existsSync(d); d = dirname(d)) dirs.push(d);
     mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(join(contentDir(cfg), rel), dest);
+    copyFileSync(contentFile(cfg, rel)!, dest);
     created.push(dest);
   }
   return [...created, ...dirs.sort((a, b) => b.length - a.length)];
@@ -137,7 +137,7 @@ export function stageContent(cfg: EditorConfig, files: string[], mod: string, lo
 async function packContent(cfg: EditorConfig, mod: string, work: string, bspPath: string, files: string[], log: Log): Promise<boolean> {
   log('step', `bspzip: packing ${files.length} editor file${files.length > 1 ? 's' : ''} into the map`);
   const list = join(work, 'pack.txt');
-  writeFileSync(list, files.map((rel) => `${rel}\n${join(contentDir(cfg), rel)}\n`).join(''));
+  writeFileSync(list, files.map((rel) => `${rel}\n${contentFile(cfg, rel)}\n`).join(''));
   const packed = bspPath.replace(/\.bsp$/i, '.packed.bsp');
   rmSync(packed, { force: true });
   const code = await run(join(cfg.sdkBinDir!, 'bspzip.exe'), ['-addlist', bspPath, list, packed, '-game', mod], work, log);
@@ -167,7 +167,7 @@ export async function compileMap(cfg: EditorConfig, name: string, vmf: string, o
     return { ok: false, leaked: false, seconds: seconds() };
   }
 
-  const work = join(cfg.rootDir, '.compile');
+  const work = join(cfg.userDir, '.compile');
   mkdirSync(work, { recursive: true });
   const vmfPath = join(work, `${name}.vmf`);
   const bspPath = join(work, `${name}.bsp`);

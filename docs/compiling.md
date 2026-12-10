@@ -1,12 +1,12 @@
 # Compiling and testing in game
 
-**▶ Compile & test** in the top bar compiles the open map against the active Lambda Wars install and launches the
+**▶ Compile & test** (F9), at the right end of the top bar, compiles the open map against the active Lambda Wars install and launches the
 game on it. The dev server does the work (`server/compile.ts`), so it needs the install and the Alien Swarm SDK
 tools (see [Setup in the README](../README.md#setup)).
 
 ## Map checklist and pre-flight checks
 
-The chip in the top bar tracks what the map's game mode needs. It reads "Annihilation · ready ✓" with a green border
+The chip in the top bar (F4 opens it) tracks what the map's game mode needs. It reads "Annihilation · ready ✓" with a green border
 when nothing is left to fix, otherwise "Annihilation · 2 to fix" with an amber border (hover it for how many checks
 pass). Click it for **Ready to play?**: the mode and player count, a progress bar and one row per check (✓ ready,
 ! or ✕ missing) with a detail and, where the editor can do it, a **Fix**. A fix is one undo step.
@@ -23,6 +23,10 @@ mode's list without changing the map; opening or creating a map goes back to the
 | Overrun | Player starts (together in the centre), Wave spawns, Overrun manager (wave type; **Fix** adds one), Sky shell, Sun light, Map boundary |
 | Singleplayer mission | Player camera (`info_player_wars`; **Fix** adds one), Mission flow (a way to win and to lose, no flowchart errors), Name (`sp_`), Sky shell, Sun light, Map boundary |
 | Empty | Sky shell, Sun light, Map boundary, and **Pick a mode**, which switches to another mode's list (counted, never ready: an Empty map isn't ready to play until it has a mode) |
+
+Annihilation and Overrun also say whether everything players need is **Reachable on foot** (an estimate, a moment after
+an edit). Every mode warns when the ground goes below the sky floor, when the game's camera would end up inside high
+ground, or when there are too many terrain patches; see [Ground](editing.md#ground).
 
 **Compile & test** shows the same list for the same mode, then what only Compile checks:
 

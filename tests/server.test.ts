@@ -9,7 +9,7 @@ import type { ViteDevServer } from 'vite';
 import { blendFromBody, editorServer, readBody, safeTextureName } from '../server/plugin.ts';
 import { AssetFS } from '../server/assets.ts';
 import { editorContent } from '../server/compile.ts';
-import { libraryFolders, loadConfig } from '../server/config.ts';
+import { libraryFolders, loadConfig, openDir } from '../server/config.ts';
 import { API_HEADER } from '../src/api.ts';
 
 // The compile tools aren't run here: the route is tested against a compile that fails half-way.
@@ -239,11 +239,25 @@ describe('config: Steam libraries and editor.config.json', () => {
     expect(() => loadConfig(dir)).toThrow(/editor\.config\.json is not valid JSON/);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('starts Open… in the game mapsrc/, else the editor maps folder', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'she-open-'));
+    const game = join(dir, 'game'), maps = join(dir, 'maps');
+    mkdirSync(join(game, 'lambdawars', 'maps'), { recursive: true });
+    mkdirSync(maps);
+    // A game without map sources (only compiled maps/) and no game at all fall back to the editor's maps.
+    expect(openDir({ install: game, mod: 'lambdawars', mapsDir: maps })).toBe(maps);
+    expect(openDir({ install: null, mod: 'lambdawars', mapsDir: maps })).toBe(maps);
+    mkdirSync(join(game, 'lambdawars', 'mapsrc'));
+    expect(openDir({ install: game, mod: 'lambdawars', mapsDir: maps })).toBe(join(game, 'lambdawars', 'mapsrc'));
+    expect(openDir({ install: null, mod: 'lambdawars', mapsDir: join(dir, 'none') })).toBeNull();
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe('editor models in a compiled map', () => {
   it('packs every file of a content model, the material it asks for and the textures of that material', () => {
-    const cfg = { rootDir: process.cwd() } as Parameters<typeof editorContent>[0];
+    const cfg = { rootDir: process.cwd(), userDir: process.cwd() } as Parameters<typeof editorContent>[0];
     const vmf = '"model" "models/she/concrete_wall/wall_256_ruineda.mdl"\n"model" "models/props_c17/fence03a.mdl"\n"model" "models/../../maps/x.mdl"\n';
     expect(editorContent(cfg, vmf).sort()).toEqual([
       'materials/models/she/concrete_wall/wall_256_ruineda.vmt', 'materials/models/she/concrete_wall/wall_256_ruineda.vtf', 'materials/models/she/concrete_wall/wall_256_ruineda_normal.vtf',

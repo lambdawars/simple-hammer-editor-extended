@@ -51,14 +51,16 @@ await withEditor(async (d, page) => {
 
   await d.open('repo:phase3_arena.vmf');
   await cleanup();
-  await page.click('#topbar button:has-text("New")');
+  await page.click('#topbar button:has-text("File")');
+  await page.click('.dd-item:has-text("New map")');
   await page.dblclick('.newmap [data-template="empty"]');
   await d.settle();
 
   // ---- New blend → Save writes the VMT ----
   await d.eval(async () => (await import('/src/ui/toolbar.ts')).setToolButtons(window.__editor.editor, 'ground'));
   await settle();
-  // The Ground panel's blend card opens the blender; + New blend is in its library.
+  // The Paint tab's blend card opens the blender; + New blend is in its library.
+  await page.click('.tool-options .gp-tabs button[data-tab="paint"]');
   await page.click('.tool-options .gp-change');
   await page.waitForSelector(`${blend} .bl-new`);
   await page.click(`${blend} .bl-new`);
