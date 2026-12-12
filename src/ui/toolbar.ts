@@ -23,6 +23,7 @@ const TOOLS: { name: ToolName; icon: string; short: string; label: string; key: 
   { name: 'scatter', icon: '✦', short: 'Props', label: 'Scatter props: drag a radius brush over surfaces to dress them', key: '7' },
   { name: 'ground', icon: '⛰', short: 'Ground', label: 'Ground: paint and sculpt terrain', key: '8' },
   { name: 'street', icon: '🛣', short: 'Streets', label: 'Streets: lay a street network as displacements, with its lots and the props along it', key: 'y' },
+  { name: 'capture', icon: '⚑', short: 'Capture', label: 'Capture areas: shape the areas that are captured by a flag (Annihilation maps)', key: 'v' },
   { name: 'sound', icon: '🔊', short: 'Sound', label: 'Sound: place soundscape zones and local sounds', key: '0' },
   { name: 'cinema', icon: '🎬', short: 'Cinema', label: 'Cinema: paths, particles and screens (camera shots and atmosphere are in the Cinema tab)', key: 'c' },
 ];

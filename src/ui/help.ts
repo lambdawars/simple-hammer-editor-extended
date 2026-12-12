@@ -9,6 +9,7 @@ const SHORTCUTS: [string, string][] = [
   ['Q', 'Select tool'],
   ['1 – 7', 'Select · Block · Paint · Entity · Lambda Wars kit · Decal · Scatter props tool'],
   ['8 · 0 · C', 'Ground · Sound · Cinema tool'],
+  ['V', 'Capture tool: shape the capture areas (a convex shape with a flag) and write their control points'],
   ['Y', 'Streets tool: click points to lay streets (displacement ground, lots, driveways) with props dressed along them'],
   ['7', 'Scatter props brush: drag over surfaces · radius in the tool options · Space rerolls under the brush · Shift+A selects · Delete removes'],
   ['Ctrl / Shift', 'Ground tool: the opposite / smooth'],

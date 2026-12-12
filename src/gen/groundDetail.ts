@@ -2,18 +2,20 @@ import { Vector2, Vector3 } from 'three';
 import { KVNode, KVPair } from '../vmf/keyvalues.ts';
 import { vecStr, type VmfDocument } from '../vmf/map.ts';
 import { overlayKeys, MAX_OVERLAYS } from '../edit/overlays.ts';
-import type { Arm, Condition, GroundNetwork, GroundPatch, GroundResult, StreetInfo } from './groundMesh.ts';
+import type { Condition, GroundNetwork, GroundPatch, GroundResult, StreetInfo } from './groundMesh.ts';
+import { rnd } from './streetDress.ts';
 
 /**
  * The paint on the streets, and a note of what each street is. Markings are objects (a polyline, a width, a kind and the
  * condition of the road under it) laid out from the street graph, because only the generator knows where the centre
- * line, the stop bars and the crosswalks go; they become `info_overlay` entities with textures of their own
- * (`content/materials/she/road/`, made by `scripts/build-road-markings.py`), fresh, worn or faded. The note
+ * line, the crosswalks, the drains and the worn patches go; they become `info_overlay` entities that use the game's own
+ * textures (a yellow stripe, zebra bars, a manhole cover, a storm drain, road dirt, cracks), more of them the worse the street's
+ * condition. The note
  * (`she_ground` on an `info_target` per street) says which brushes make up each street and its condition, so the
  * detailing tool can dress worn streets more heavily than new ones.
  */
 
-export type MarkingKind = 'dash' | 'double' | 'solid' | 'edge' | 'stop' | 'crosswalk' | 'seam' | 'sidewalk';
+export type MarkingKind = 'dash' | 'double' | 'solid' | 'edge' | 'stop' | 'crosswalk' | 'seam' | 'sidewalk' | 'manhole' | 'drain' | 'dirt' | 'crack' | 'stain' | 'scuff';
 
 export interface Marking {
   kind: MarkingKind;
@@ -30,27 +32,30 @@ export interface Marking {
   inner?: Vector2[];
   /** Height of the ground the paint lies on (default: the road's). */
   z?: number;
+  /** Which of the kind's textures (the game has a few of some). */
+  variant?: number;
 }
 
-/** How far a sidewalk's strip reaches in under the kerb, which is also how far its long chords may stray. */
-const SIDEWALK_PAD = 10;
-
-/** Length of one repeat of each texture along the line, in units. */
-const PERIOD: Record<MarkingKind, number> = { dash: 256, double: 256, solid: 256, edge: 256, stop: 256, crosswalk: 64, seam: 256, sidewalk: 256 };
-const WIDTH: Record<MarkingKind, number> = { dash: 5, double: 14, solid: 5, edge: 4, stop: 14, crosswalk: 40, seam: 8, sidewalk: 64 };
-const PRIORITY: Record<MarkingKind, number> = { stop: 6, crosswalk: 6, double: 5, dash: 5, solid: 5, sidewalk: 4, edge: 3, seam: 2 };
-const TEXTURE: Record<MarkingKind, string> = {
-  dash: 'she/road/dash_white', double: 'she/road/double_yellow', solid: 'she/road/line_white', edge: 'she/road/line_white',
-  stop: 'she/road/line_white', crosswalk: 'she/road/crosswalk', seam: 'she/road/seam', sidewalk: 'she/road/sidewalk',
+const WIDTH: Record<MarkingKind, number> = { dash: 20, double: 20, solid: 20, edge: 4, stop: 14, crosswalk: 150, seam: 8, sidewalk: 64, manhole: 48, drain: 40, dirt: 44, crack: 300, stain: 400, scuff: 140 };
+const PRIORITY: Record<MarkingKind, number> = { stop: 6, crosswalk: 6, double: 5, dash: 5, solid: 5, manhole: 4, drain: 4, sidewalk: 4, edge: 3, dirt: 3, stain: 3, scuff: 2, crack: 2, seam: 2 };
+/**
+ * The game's own textures for each kind (materials/overlays and materials/decals): a yellow stripe for the centre lines, zebra
+ * bars for crossings, a manhole cover, and large soft marks for the wear (grime, debris, tyre scuffs). The game has no white lane
+ * line, so there are no edge lines or stop bars, and no overlay is made by the editor.
+ */
+const MATERIALS: Partial<Record<MarkingKind, string[]>> = {
+  dash: ['overlays/garagegroundmarking01g'], double: ['overlays/garagegroundmarking01g'], solid: ['overlays/garagegroundmarking01g'],
+  crosswalk: ['decals/decalstreet008a'],
+  manhole: ['overlays/utility_holecover01'],
+  crack: ['overlays/dirtartifacts01a', 'overlays/dirtartifacts02a', 'overlays/concreteartifacts01a'],
+  stain: ['overlays/stains_05b', 'overlays/stains_05c', 'overlays/stain_04'],
+  scuff: ['overlays/dirt01a', 'decals/decaltiremark001a', 'decals/decal_skidmark02'],
 };
 
-/**
- * The material of a marking for the road's condition. Sidewalks use the game's own concrete (`she/road/sidewalk*.vmt` are
- * three-line wrappers that make `concrete/concretefloor036a` / `028a` / `031a` usable as an overlay). The paint kinds name
- * materials that do not exist yet: no road paint is made until game textures are chosen for it.
- */
-export function markingMaterial(kind: MarkingKind, condition: Condition): string {
-  return kind === 'seam' || condition === 'new' ? TEXTURE[kind] : `${TEXTURE[kind]}_${condition}`;
+/** The material of a marking (`variant` picks among the kind's textures). */
+export function markingMaterial(kind: MarkingKind, variant = 0): string {
+  const list = MATERIALS[kind] ?? ['overlays/garagegroundmarking01g'];
+  return list[variant % list.length];
 }
 
 const conditionAt = (s: StreetInfo, edgeCondition: Condition, arc: number): Condition => {
@@ -103,17 +108,54 @@ function chordStarts(pts: Vector2[]): number[] {
   return out;
 }
 
+/** The part of a polyline between two distances from its start. */
+function cut(pts: Vector2[], from: number, to: number): Vector2[] | null {
+  const len = pts.reduce((t, p, i) => (i ? t + p.distanceTo(pts[i - 1]) : 0), 0);
+  from = Math.max(0, from); to = Math.min(len, to);
+  if (to - from < 6) return null;
+  return trim(pts, from, len - to) ?? null;
+}
+
+/** A polyline moved sideways by `d` (to the left of its direction when positive). */
+function sideways(pts: Vector2[], d: number): Vector2[] {
+  return pts.map((p, i) => {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    const dir = b.clone().sub(a).normalize();
+    return p.clone().add(new Vector2(-dir.y, dir.x).multiplyScalar(d));
+  });
+}
+
+/** The point at a distance along a polyline, and the direction there. */
+function along(pts: Vector2[], d: number): { at: Vector2; dir: Vector2 } {
+  let s = 0;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const l = pts[i].distanceTo(pts[i + 1]);
+    if (s + l >= d || i + 2 === pts.length) return { at: pts[i].clone().lerp(pts[i + 1], Math.max(0, Math.min(1, (d - s) / (l || 1)))), dir: pts[i + 1].clone().sub(pts[i]).normalize() };
+    s += l;
+  }
+  return { at: pts[0].clone(), dir: new Vector2(1, 0) };
+}
+
+/** How likely each kind of wear is in each slot of a street, by its condition. */
+const WEAR: Record<Condition, { stain: number; debris: number; scuff: number; dash: number }> = {
+  new: { stain: 0, debris: 0, scuff: 0, dash: 1 },
+  worn: { stain: 0.3, debris: 0.25, scuff: 0.3, dash: 0.85 },
+  poor: { stain: 0.75, debris: 0.65, scuff: 0.5, dash: 0.6 },
+};
+
 /** Every marking the network wants, from its streets and junctions. */
 export function planMarkings(net: GroundNetwork, g: GroundResult): Marking[] {
   const out: Marking[] = [];
-  const add = (kind: MarkingKind, edge: number, points: Vector2[] | null, conditions: (arc: number) => Condition, from = 0, width = WIDTH[kind]) => {
+  const seed = net.detail?.seed ?? 1;
+  const wear = Math.max(0, net.detail?.wear ?? 1);
+  const add = (kind: MarkingKind, edge: number, points: Vector2[] | null, conditions: (arc: number) => Condition, from = 0, width = WIDTH[kind], extra: Partial<Marking> = {}) => {
     if (!points || points.length < 2) return;
     // Overlays are scarce (512 a map): paint follows the road within a couple of units on long chords.
-    if (kind !== 'sidewalk') { const t = kind === 'dash' || kind === 'double' || kind === 'solid' ? 6 : kind === 'edge' ? 4 : 2; points = simplifyStrip(points, t, 700).map((i) => points![i]); }
+    if (kind === 'dash' || kind === 'double' || kind === 'solid') points = simplifyStrip(points, 6, 700).map((i) => points![i]);
     const starts = chordStarts(points);
-    out.push({ kind, edge, points, width, conditions: starts.map((s, i) => conditions(from + s + points[i].distanceTo(points[i + 1]) / 2)), priority: PRIORITY[kind] });
+    out.push({ kind, edge, points, width, conditions: starts.map((s, i) => conditions(from + s + points[i].distanceTo(points[i + 1]) / 2)), priority: PRIORITY[kind], ...extra });
   };
-  for (const s of g.streets) {
+  g.streets.forEach((s) => {
     const e = net.edges[s.edge];
     const cond = (arc: number) => conditionAt(s, s.condition, arc);
     const centre = e.centre ?? (s.half >= 96 ? 'dash' : 'none');
@@ -121,50 +163,70 @@ export function planMarkings(net: GroundNetwork, g: GroundResult): Marking[] {
     const arcs = s.rows.map((_, i) => s.rows.slice(1, i + 1).reduce((t, r, k) => t + r.C.distanceTo(s.rows[k].C), 0));
     const total = arcs[arcs.length - 1];
     const C = s.rows.map((r) => r.C);
-    // The paint stops short of the junctions' stop bars and crosswalks.
-    const end = e.crosswalks ? 110 : 40;
-    if (centre !== 'none') add(centre === 'dash' ? 'dash' : centre === 'double' ? 'double' : 'solid', s.edge, trim(C, end, end), cond, end);
-    if (e.edgeLines) {
-      const inset = (side: 'L' | 'R') => s.rows.map((r) => r[side].clone().lerp(r.C, 10 / Math.max(10, r[side].distanceTo(r.C))));
-      add('edge', s.edge, trim(inset('L'), 24, 24), cond, 24);
-      add('edge', s.edge, trim(inset('R'), 24, 24), cond, 24);
-    }
-    // A seam across the road where a resurfaced stretch begins or ends.
-    for (const r of s.repaves) {
-      for (const d of [r.from, r.to]) {
-        if (d <= 20 || d >= total - 20) continue;
-        let k = 0;
-        while (k + 2 < arcs.length && arcs[k + 1] < d) k++;
-        const t = (d - arcs[k]) / ((arcs[k + 1] - arcs[k]) || 1);
-        const a = s.rows[k], b = s.rows[k + 1];
-        const L = a.L.clone().lerp(b.L, t), R = a.R.clone().lerp(b.R, t);
-        add('seam', s.edge, [R.lerp(L, 0.03), L.lerp(R, 0.03)], () => s.condition, d);
+    // The paint stops short of the junctions' crosswalks.
+    const end = e.crosswalks ? 150 : 60;
+    if (net.detail?.paint !== false && centre !== 'none') {
+      const line = trim(C, end, end);
+      if (line) {
+        if (centre === 'dash') {
+          // Dashes 130 long every 400 (the worse the road, the more are worn away).
+          const len = line.reduce((t, p, i) => (i ? t + p.distanceTo(line[i - 1]) : 0), 0);
+          for (let n = 0, d = 0; d + 100 < len; n++, d += 400) {
+            if (rnd(seed, s.edge, 1, n) > WEAR[cond(end + d + 65)].dash) continue;
+            add('dash', s.edge, cut(line, d, d + 130), cond, end + d);
+          }
+        } else if (centre === 'double') {
+          add('double', s.edge, sideways(line, 12), cond, end);
+          add('double', s.edge, sideways(line, -12), cond, end);
+        } else add('solid', s.edge, line, cond, end);
       }
     }
-  }
-  // The sidewalks (overlays over the lot's ground beside the kerb).
-  for (const sw of g.sidewalks) {
-    const s = g.streets.find((q) => q.edge === sw.edge);
-    // A strip with soft edges does not need the street's fine chords (overlays are scarce: 512 a map). So that the long
-    // chords still reach the kerb, the strip starts SIDEWALK_PAD units under it (where it lies on no face and draws nothing).
-    const keep = simplifyStrip(sw.points, SIDEWALK_PAD - 1, 700);
-    const inward = (i: number) => sw.inner[i].clone().sub(sw.points[i]).normalize();
-    const pts = keep.map((i) => sw.points[i].clone().addScaledVector(inward(i), SIDEWALK_PAD / 2));
-    const before = out.length;
-    add('sidewalk', sw.edge, pts, () => s?.condition ?? 'worn', 0, sw.width + SIDEWALK_PAD);
-    if (out.length > before) { out[out.length - 1].inner = keep.map((i) => sw.inner[i]); out[out.length - 1].z = sw.z; }
-  }
-  const dashed = (arm: Arm): boolean => !!net.edges[arm.edge].crosswalks;
-  for (const arm of g.arms.filter(dashed)) {
-    const e = net.edges[arm.edge], s = g.streets.find((q) => q.edge === arm.edge);
-    const cond = () => s?.condition ?? 'worn';
-    const side = (p: Vector2, q: Vector2, t: number) => p.clone().lerp(q, t);
-    // The stop bar across the lane that comes into the junction, and a zebra crossing across the whole road.
-    const bar = arm.dir.clone().multiplyScalar(26);
-    add('stop', arm.edge, [side(arm.at, arm.left, 0.06).add(bar), side(arm.at, arm.left, 0.94).add(bar)], cond);
-    const zebra = arm.dir.clone().multiplyScalar(74);
-    add('crosswalk', arm.edge, [side(arm.right, arm.left, 0.04).add(zebra), side(arm.right, arm.left, 0.96).add(zebra)], cond);
-    void e;
+    // Manholes in the lanes.
+    if (net.detail?.manholes !== false) {
+      const gap = (c: Condition) => (c === 'new' ? 2800 : c === 'worn' ? 2200 : 1700);
+      for (let n = 0, d = 520 + rnd(seed, s.edge, 2, 0) * 400; d < total - 520; n++, d += gap(cond(d)) * (0.85 + rnd(seed, s.edge, 3, n) * 0.3)) {
+        const p = along(C, d), lane = (n % 2 ? -1 : 1) * Math.min(120, s.half * 0.5);
+        const at = p.at.clone().add(new Vector2(-p.dir.y, p.dir.x).multiplyScalar(lane));
+        add('manhole', s.edge, [at.clone().addScaledVector(p.dir, -24), at.clone().addScaledVector(p.dir, 24)], cond, d, WIDTH.manhole);
+      }
+    }
+    // Wear: big soft marks over the road (grime, debris, tyre scuffs), not fine detail: more of them the worse the street, none on
+    // resurfaced stretches.
+    if (wear > 0) {
+      const lateralAt = (n: number, k: number, reach: number) => (rnd(seed, s.edge, 30 + k, n) - 0.5) * 2 * s.half * reach;
+      const place = (kind: 'stain' | 'crack' | 'scuff', slot: number, key: keyof typeof WEAR.new, k: number, sizeMin: number, sizeMax: number, aligned: boolean) => {
+        for (let n = 0; n * slot < total; n++) {
+          const d = (n + rnd(seed, s.edge, 40 + k, n)) * slot;
+          if (d < 160 || d > total - 160) continue;
+          if (rnd(seed, s.edge, 50 + k, n) > WEAR[cond(d)][key] * wear) continue;
+          const p = along(C, d);
+          const at = p.at.clone().add(new Vector2(-p.dir.y, p.dir.x).multiplyScalar(lateralAt(n, k, aligned ? 0.55 : 0.75)));
+          const ang = aligned ? Math.atan2(p.dir.y, p.dir.x) + (rnd(seed, s.edge, 60 + k, n) - 0.5) * 0.25 : rnd(seed, s.edge, 60 + k, n) * Math.PI * 2;
+          const dir = new Vector2(Math.cos(ang), Math.sin(ang));
+          const size = sizeMin + rnd(seed, s.edge, 70 + k, n) * (sizeMax - sizeMin);
+          add(kind, s.edge, [at.clone().addScaledVector(dir, -size / 2), at.clone().addScaledVector(dir, size / 2)], cond, d, aligned ? size * 0.45 : size * (0.75 + rnd(seed, s.edge, 80 + k, n) * 0.3), { variant: Math.floor(rnd(seed, s.edge, 90 + k, n) * 3) });
+        }
+      };
+      place('stain', 520, 'stain', 0, 320, 620, false);
+      place('crack', 600, 'debris', 1, 220, 420, false);
+      place('scuff', 700, 'scuff', 2, 280, 440, true);
+    }
+  });
+  // A zebra crossing across the mouth of each crosswalk street: tiles of the game's zebra decal side by side, laid square to the
+  // street (not along the junction's edge, which is skewed where streets meet at an angle), with the bars running along the traffic.
+  if (net.detail?.paint !== false) {
+    for (const arm of g.arms.filter((a) => net.edges[a.edge].crosswalks)) {
+      const s = g.streets.find((q) => q.edge === arm.edge);
+      if (!s) continue;
+      const cond = () => s.condition;
+      const dir = arm.dir.clone().normalize();
+      const side = new Vector2(-dir.y, dir.x);
+      const mid = arm.left.clone().add(arm.right).multiplyScalar(0.5).addScaledVector(dir, 90);
+      const half = s.half * 0.94;
+      const n = Math.max(1, Math.round((half * 2) / 270));
+      const a = mid.clone().addScaledVector(side, -half), b = mid.clone().addScaledVector(side, half);
+      for (let k = 0; k < n; k++) add('crosswalk', arm.edge, [a.clone().lerp(b, k / n), a.clone().lerp(b, (k + 1) / n)], cond, 0, WIDTH.crosswalk);
+    }
   }
   return out;
 }
@@ -217,7 +279,7 @@ export function markingOverlays(doc: VmfDocument, markings: Marking[], patches: 
     const x0 = Math.min(...c.corners.map((q) => q.x)), x1 = Math.max(...c.corners.map((q) => q.x)), y0 = Math.min(...c.corners.map((q) => q.y)), y1 = Math.max(...c.corners.map((q) => q.y));
     const sides: number[] = [];
     // Paint on the road lies on the road; a sidewalk on the lot's ground beside it; a seam goes across the road and its kerbs.
-    const onto = c.m.kind === 'sidewalk' ? ['lot', 'verge', 'core', 'pavement'] : c.m.kind === 'seam' ? ['road', 'kerb', 'pavement'] : ['road'];
+    const onto = ['road'];
     patches.forEach((p, k) => {
       if (!faces[k] || !onto.includes(p.kind)) return;
       const b = boxes[k];
@@ -229,20 +291,21 @@ export function markingOverlays(doc: VmfDocument, markings: Marking[], patches: 
   placed.sort((p, q) => q.c.m.priority - p.c.m.priority);
   const nodes: KVNode[] = [];
   for (const { c, sides } of placed.slice(0, limit)) {
-    const condition = c.m.conditions[c.i] ?? 'worn';
-    const z = c.m.z !== undefined ? c.m.z + 0.5 : c.m.kind === 'dash' || c.m.kind === 'double' || c.m.kind === 'solid' ? crown : crown * 0.5;
+    const z = c.m.z !== undefined ? c.m.z + 0.5 : c.m.kind === 'dash' || c.m.kind === 'double' || c.m.kind === 'solid' || c.m.kind === 'manhole' ? crown : crown * 0.5;
     const origin = new Vector3(c.centre.x, c.centre.y, z);
     const keys = overlayKeys(origin, new Vector3(0, 0, 1), c.m.width, c.len, 0, sides);
     // The texture's height runs along the line, its width across it.
     const u = new Vector3(-c.dir.y, c.dir.x, 0), v = new Vector3(c.dir.x, c.dir.y, 0);
     keys.BasisU = vecStr(u);
     keys.BasisV = vecStr(v);
-    keys.StartV = '0';
-    keys.EndV = String(Math.round((c.len / PERIOD[c.m.kind]) * 1000) / 1000);
+    // The yellow stripe's texture has a crossbar at its top and its ends worn: only its plain middle is used, so segments join without marks.
+    const stripe = c.m.kind === 'dash' || c.m.kind === 'double' || c.m.kind === 'solid';
+    keys.StartV = stripe ? '0.3' : '0';
+    keys.EndV = stripe ? '0.9' : '1';
     // A sidewalk's soft edge is its far side: turn the texture over when the lawn is on the other.
     if (c.flip) { keys.StartU = '1'; keys.EndU = '0'; }
     const e = new KVNode('entity');
-    e.items.push(new KVPair('id', String(doc.nextId())), new KVPair('classname', 'info_overlay'), new KVPair('material', markingMaterial(c.m.kind, condition)));
+    e.items.push(new KVPair('id', String(doc.nextId())), new KVPair('classname', 'info_overlay'), new KVPair('material', markingMaterial(c.m.kind, c.m.variant)));
     for (const [k, val] of Object.entries(keys)) e.items.push(new KVPair(k, val));
     e.items.push(new KVPair('origin', vecStr(origin)), new KVPair('she_marking', c.m.kind));
     nodes.push(e);

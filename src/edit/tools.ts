@@ -20,6 +20,7 @@ import { GenerateTool } from './generateTool.ts';
 import { StairsTool } from './stairsTool.ts';
 import { FenceTool } from './fenceTool.ts';
 import { StreetTool } from './streetTool.ts';
+import { CaptureTool } from './captureTool.ts';
 import { fenceHandleDragged } from '../gen/fenceAction.ts';
 import { fenceOwner } from '../gen/fenceStore.ts';
 import { isTyping } from '../render/cameraControls.ts';
@@ -46,7 +47,7 @@ import { SnapMoveTool } from './snapMoveTool.ts';
 import { ScatterTool } from './scatterTool.ts';
 import type { PaneGrab } from '../render/quadView.ts';
 
-export type ToolName = 'select' | 'block' | 'paint' | 'entity' | 'kit' | 'decal' | 'scatter' | 'road' | 'ground' | 'powerline' | 'sound' | 'poi' | 'cinema' | 'stairs' | 'fence' | 'street' | 'generate';
+export type ToolName = 'select' | 'block' | 'paint' | 'entity' | 'kit' | 'decal' | 'scatter' | 'road' | 'ground' | 'powerline' | 'sound' | 'poi' | 'cinema' | 'stairs' | 'fence' | 'street' | 'capture' | 'generate';
 
 export interface Tool {
   name: ToolName;
@@ -1034,7 +1035,7 @@ export class ToolManager {
     this.tools = {
       select: this.select, block: new BlockTool(editor), paint: new PaintTool(editor), entity: new EntityTool(editor),
       kit: new KitTool(editor), decal: new DecalTool(editor), scatter: new ScatterTool(editor), road: new RoadTool(editor), ground: new GroundTool(editor), powerline: new PowerlineTool(editor), sound: new SoundTool(editor), poi: new PoiTool(editor), cinema: new CinemaTool(editor),
-      stairs: new StairsTool(editor), fence: new FenceTool(editor), street: new StreetTool(editor), generate: new GenerateTool(editor),
+      stairs: new StairsTool(editor), fence: new FenceTool(editor), street: new StreetTool(editor), capture: new CaptureTool(editor), generate: new GenerateTool(editor),
     };
     this.current = this.select;
     const dom = editor.renderer.domElement;

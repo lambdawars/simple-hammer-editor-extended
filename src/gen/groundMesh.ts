@@ -49,6 +49,53 @@ export type Condition = 'new' | 'worn' | 'poor';
 
 export type CentreMarking = 'dash' | 'double' | 'solid' | 'none';
 
+/** The paint and wear on the roads: centre lines, crosswalks and manholes, and large soft marks by each street's condition. */
+export interface DetailConfig {
+  /** Lines and crosswalks (default on). */
+  paint?: boolean;
+  /** Dirt along the gutters and cracks on the road: 0 none, 1 as the street's condition says, more is worse. */
+  wear?: number;
+  drains?: boolean;
+  manholes?: boolean;
+  seed?: number;
+}
+
+/** What a lot is for (a lot is a parcel along a street or a block's middle: see lotParcels.ts). Parks, plazas and parking have no driveway. */
+export type LotType = 'house' | 'yard' | 'park' | 'plaza' | 'parking' | 'empty';
+export const LOT_TYPE_NO_DRIVEWAY: ReadonlySet<LotType> = new Set<LotType>(['park', 'plaza', 'parking']);
+
+/** A capture zone: a convex outline (counter-clockwise) and the flag inside it. `id` stays with the zone; it is never reused while the zone exists. */
+export interface ZoneDef {
+  id: number;
+  name?: string;
+  flag: [number, number];
+  poly: [number, number][];
+}
+
+/** What is set on one lot (only lots that were given something have an entry; `at` is where it was, to find it again after a rebuild). */
+export interface LotSettings {
+  at: [number, number];
+  type?: LotType;
+  name?: string;
+  /** false: no driveway to this lot. */
+  driveway?: boolean;
+  /** What stands on each side of the lot: a key of `FENCE_MODELS` or `brush:` and a key of `FENCE_STYLES` (fences.ts). */
+  walls?: { front?: string; left?: string; right?: string; back?: string };
+  /** The uids of the fences built for the walls, and the lot shape they were built for (they are rebuilt when it changes). */
+  fences?: string[];
+  wallSig?: string;
+  /** The height of the lot's brush walls (none: each style's own). */
+  wallHeight?: number;
+  /** Older maps: one style for the sides and back, and one fence. */
+  boundary?: string;
+  fence?: string;
+  /** The uid of the house the lot's tools built, to rebuild or remove it. */
+  house?: string;
+}
+
+/** The distance along a street, from its first end, of the middle of lot slot `n` on a side (the right side's lots are offset half a lot). */
+export const lotSlot = (n: number, side: 'L' | 'R', lotW: number): number => 450 + (n + 0.5) * lotW + (side === 'R' ? lotW * 0.5 : 0);
+
 /** What the street dressing lays (see streetDress.ts). A street's own settings override the network's. */
 export type DressKind = 'lamp' | 'tree' | 'bush' | 'car' | 'bin' | 'bench';
 export interface DressConfig {
@@ -116,12 +163,31 @@ export interface GroundNetwork {
   crown?: number;
   /** Street dressing for the whole network. */
   dress?: DressConfig;
+  /** The width of a lot along a street (default: the driveways', else 1100). */
+  lotWidth?: number;
+  /** What was set on individual lots, by lot id (`edge:side:slot`, or `core:x:y` for a block's middle). */
+  lots?: Record<string, LotSettings>;
+  /** Capture areas an older network kept in itself (they are kept in the map now: see captureStore.ts). */
+  zones?: ZoneDef[];
+  /** The paint and wear on the roads (overlays: see groundDetail.ts). */
+  detail?: DetailConfig;
+  /** The road and pavement textures (a preset of `SURFACES` in groundBuild.ts; default: the city's). */
+  surface?: string;
+  /** Textures picked by hand for single surfaces (they replace the preset's), as game material names; see `TextureRole`. */
+  textures?: Partial<Record<TextureRole, string>>;
+  /** How much larger (above 1) or smaller a texture is drawn than by default, per surface (unset: 1). */
+  texScale?: Partial<Record<TextureRole, number>>;
+  /** Dirt worn into the grass along the pavement's edge, 0 (none) to 1 (strong): the lawn's blend texture shows through. */
+  edgeWear?: number;
   /**
    * The tightest radius a street's bend may have along its centre line (0 or unset: a street's own width, pavements and kerbs plus a
    * margin, so the inside of the bend keeps a pavement). Sharper bends the street is drawn through are rounded to it.
    */
   bendRadius?: number;
 }
+
+/** The surfaces whose texture and size can be chosen: the road, the kerb, the pavement, driveways, and the lawn and lot ground. */
+export type TextureRole = 'road' | 'kerb' | 'pavement' | 'driveway' | 'lot';
 
 export type PatchKind = 'road' | 'kerb' | 'pavement' | 'lot' | 'verge' | 'core' | 'driveway';
 
@@ -149,6 +215,8 @@ export interface GroundPatch {
   ramp?: number;
   /** A pavement band on a side that has no pavement: it is the lot's grass (still raised from the road by the kerb ramp). */
   bare?: boolean;
+  /** A lot or verge patch whose first two corners lie along the pavement (the row the grass starts from). */
+  front?: boolean;
   /** A carriageway's crown: how high the middle is above its edges at the patch's first and second row (the corners are in row order). */
   crown?: [number, number];
 }
@@ -429,7 +497,8 @@ export function buildGround(net: GroundNetwork): GroundResult {
     const side = (s?: SideProfile) => {
       // A street whose sidewalks are overlays has no pavement band at all: its lot band starts at the kerb. (Streets of one
       // map should all do so, or all not: a band that is there on one street and not on the next tapers to a triangle.)
-      const overlay = (s?.sidewalk ?? prof.sidewalk) !== undefined;
+      // (Sidewalks made of overlays were dropped: the game has no sidewalk overlay, so `sidewalk` is ignored and pavements are bands.)
+      const overlay = false;
       const sw = Math.max(0, s?.sidewalk ?? prof.sidewalk ?? 0);
       const k = Math.max(MIN_KERB, s?.kerb ?? prof.kerb), pv = overlay ? 0 : Math.max(0, s?.pave ?? prof.pave);
       return { lv: [prof.half, prof.half + k, prof.half + k + (overlay ? 0 : Math.max(pv, MIN_PAVE))], bare: pv < MIN_PAVE, sw };
@@ -580,7 +649,7 @@ export function buildGround(net: GroundNetwork): GroundResult {
     return r ? (r.condition ?? 'new') : e.condition ?? 'worn';
   };
   const worse = (a: Condition, b: Condition): Condition => (['new', 'worn', 'poor'].indexOf(a) >= ['new', 'worn', 'poor'].indexOf(b) ? a : b);
-  const patch = (kind: PatchKind, edge: number, corners: Vector2[], z: number[], along: Vector2, extra: { arc?: number; centre?: Vector2; crown?: [number, number]; condition?: Condition; at?: number; ramp?: number; bare?: boolean; heightAt?: (x: number, y: number) => number } = {}) => {
+  const patch = (kind: PatchKind, edge: number, corners: Vector2[], z: number[], along: Vector2, extra: { arc?: number; centre?: Vector2; crown?: [number, number]; condition?: Condition; at?: number; ramp?: number; bare?: boolean; heightAt?: (x: number, y: number) => number; front?: boolean } = {}) => {
     let c = corners, zz = z;
     if (polyArea(c) < 0) { c = [...corners].reverse(); zz = [...z].reverse(); }
     if (Math.abs(polyArea(c)) < 4) return;
@@ -588,7 +657,7 @@ export function buildGround(net: GroundNetwork): GroundResult {
     const condition = extra.condition ?? (edge >= 0 && kind !== 'lot' && kind !== 'verge' && kind !== 'core' ? edgeCondition(edge, extra.at ?? extra.arc) : undefined);
     patches.push({
       kind, corners: c.map((p) => p.clone()), z: zz, edge, along,
-      ...(extra.arc !== undefined ? { arc: extra.arc, centre: extra.centre!.clone() } : {}), ...(extra.crown ? { crown: extra.crown } : {}), ...(extra.ramp ? { ramp: extra.ramp } : {}), ...(extra.heightAt ? { heightAt: extra.heightAt } : {}), ...(extra.bare ? { bare: true } : {}), ...(condition ? { condition } : {}),
+      ...(extra.arc !== undefined ? { arc: extra.arc, centre: extra.centre!.clone() } : {}), ...(extra.crown ? { crown: extra.crown } : {}), ...(extra.ramp ? { ramp: extra.ramp } : {}), ...(extra.heightAt ? { heightAt: extra.heightAt } : {}), ...(extra.bare ? { bare: true } : {}), ...(extra.front ? { front: true } : {}), ...(condition ? { condition } : {}),
     });
   };
 
@@ -675,8 +744,15 @@ export function buildGround(net: GroundNetwork): GroundResult {
   }
 
   // Driveways: where along each street side, as a chord of its rows and the stretch of it (fractions) the drive itself takes.
+  // Driveways lead to lots, and lots are the ground round a block: only the sides of a street that face a block (a face of the graph)
+  // get any (the outside of an outer ring of streets, and an open street, have no block).
+  const blockSides = new Set<string>();
+  for (const cycle of cycles) {
+    const outline = cycle.flatMap((h) => { const pts = rowsOf[h.edge].map((r) => r.C); return h.dir === 0 ? pts : [...pts].reverse(); });
+    if (outline.length >= 3 && polyArea(outline) > 0) for (const h of cycle) blockSides.add(`${h.edge}:${h.dir === 0 ? 'L' : 'R'}`);
+  }
   if (drive) {
-    const lotW = drive.lotWidth ?? 1100, dw = drive.width ?? 144, wing = drive.wing ?? 36, every = Math.max(1, drive.every ?? 1);
+    const lotW = net.lotWidth ?? drive.lotWidth ?? 1100, dw = drive.width ?? 144, wing = drive.wing ?? 36, every = Math.max(1, drive.every ?? 1);
     net.edges.forEach((_, i) => {
       const rows = rowsOf[i];
       if (rows.length < 2) return;
@@ -684,12 +760,16 @@ export function buildGround(net: GroundNetwork): GroundResult {
       for (let k = 1; k < rows.length; k++) cum.push(cum[k - 1] + rows[k].C.distanceTo(rows[k - 1].C));
       const total = cum[cum.length - 1];
       for (const side of ['L', 'R'] as const) {
+        if (!blockSides.has(`${i}:${side}`)) continue;
         const list: Drive[] = [];
         const jitter = (n: number) => ((Math.imul(i * 31 + n * 17 + (side === 'L' ? 0 : 7), 2654435761) >>> 8) % 1000) / 1000 - 0.5;
         for (let n = 0; ; n++) {
-          const s = 450 + (n + 0.5) * lotW + (side === 'R' ? lotW * 0.5 : 0) + jitter(n) * lotW * 0.3;
+          const s = lotSlot(n, side, lotW) + jitter(n) * lotW * 0.3;
           if (s > total - 450) break;
           if (n % every) continue;
+          // A lot without a driveway (set on the lot, or a park, plaza or parking lot).
+          const lot = net.lots?.[`${i}:${side}:${n}`];
+          if (lot && (lot.driveway === false || (lot.type && LOT_TYPE_NO_DRIVEWAY.has(lot.type)))) continue;
           let c = 0;
           while (c + 2 < cum.length && cum[c + 1] < s) c++;
           const len = cum[c + 1] - cum[c];
@@ -845,7 +925,7 @@ export function buildGround(net: GroundNetwork): GroundResult {
     for (const depth of DEPTHS) {
       const ring = fits(cycle, frontage, depth, undefined, notes, `block ${blocks}`);
       if (!ring) continue;
-      for (const q of ring.quads) patch(q.kind, q.edge, q.corners, Array(4).fill(q.z), q.along, { heightAt: groundOf });
+      for (const q of ring.quads) patch(q.kind, q.edge, q.corners, Array(4).fill(q.z), q.along, { heightAt: groundOf, front: q.front });
       fillBlock(ring.back, geo[cycle[0].edge].kerbH);
       depths.push(depth);
       allNotes.push(...notes);
@@ -866,7 +946,7 @@ export function buildGround(net: GroundNetwork): GroundResult {
     return ring ? ring.back : null;
   }
 
-  interface RingQuad { corners: Vector2[]; z: number; edge: number; along: Vector2; kind: 'lot' | 'verge' | 'driveway' }
+  interface RingQuad { corners: Vector2[]; z: number; edge: number; along: Vector2; kind: 'lot' | 'verge' | 'driveway'; front?: boolean }
 
   /** The lot band round a face: its quads and the back line (or just the pavement's edge when `frontOnly`). */
   function lotRing(cycle: Half[], depth: number, frontOnly = false, record?: Map<number, number>): { quads: RingQuad[]; back: Vector2[] } | null {
@@ -935,22 +1015,11 @@ export function buildGround(net: GroundNetwork): GroundResult {
         const cut = vergeW > 0 && depth > vergeW * 1.6 ? rowF.map((f, k2) => f.clone().addScaledVector(rowB[k2].clone().sub(f).normalize(), vergeW)) : null;
         for (let k = 0; k + 1 < rowF.length; k++) {
           const along = alongOf(rowF[k], rowF[k + 1]);
-          // A driveway across this chord (in this half-edge's direction): the verge there is its apron.
-          const canonical = h.dir === 0 ? k : rowF.length - 2 - k;
-          const dds = cut ? driveFor(h.edge, h.dir === 0 ? 'L' : 'R', canonical) : [];
-          if (cut && dds.length) {
-            // In this half-edge's direction the stretches run the other way round on a half-edge that goes against the rows'.
-            const spans = dds.map((dd) => (h.dir === 0 ? [dd.t0, dd.t1] : [1 - dd.t1, 1 - dd.t0])).sort((p, q) => p[0] - q[0]);
-            const f = (t: number) => rowF[k].clone().lerp(rowF[k + 1], t), c = (t: number) => cut[k].clone().lerp(cut[k + 1], t);
-            const sub = (a0: number, a1: number, kind: 'verge' | 'driveway') => { if (a1 - a0 > 1e-4) quads.push({ corners: [f(a0), f(a1), c(a1), c(a0)], z: g.kerbH, edge: h.edge, along, kind }); };
-            let from = 0;
-            for (const [t0, t1] of spans) { sub(from, t0, 'verge'); sub(t0, t1, 'driveway'); from = t1; }
-            sub(from, 1, 'verge');
+          if (cut) {
+            // (A driveway cuts the pavement only: behind it the verge and the lot stay grass.)
+            quads.push({ corners: [rowF[k], rowF[k + 1], cut[k + 1], cut[k]], z: g.kerbH, edge: h.edge, along, kind: 'verge', front: true });
             quads.push({ corners: [cut[k], cut[k + 1], rowB[k + 1], rowB[k]], z: g.kerbH, edge: h.edge, along, kind: 'lot' });
-          } else if (cut) {
-            quads.push({ corners: [rowF[k], rowF[k + 1], cut[k + 1], cut[k]], z: g.kerbH, edge: h.edge, along, kind: 'verge' });
-            quads.push({ corners: [cut[k], cut[k + 1], rowB[k + 1], rowB[k]], z: g.kerbH, edge: h.edge, along, kind: 'lot' });
-          } else quads.push({ corners: [rowF[k], rowF[k + 1], rowB[k + 1], rowB[k]], z: g.kerbH, edge: h.edge, along, kind: 'lot' });
+          } else quads.push({ corners: [rowF[k], rowF[k + 1], rowB[k + 1], rowB[k]], z: g.kerbH, edge: h.edge, along, kind: 'lot', front: true });
         }
         const z = g.kerbH;
         if (endsAtDeadEnd) {

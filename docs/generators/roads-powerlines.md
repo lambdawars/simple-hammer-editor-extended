@@ -126,11 +126,7 @@ displacement quads that share their edges, each with its own full-resolution mat
   sidewalk level, climbs gradually and is flat beyond. Every patch takes its heights from that one function of position, so neighbours agree.
   The test map is about 1.8 times the size it was (the picture's layout at 18 units to a pixel, centred on the origin so it stays inside the
   engine's world), with 320-wide carriageways, 96 pavements, 400 kerb returns and 840 lots.
-- **Sidewalks as overlays** are an option (`profile.sidewalk`, a width per side; `pave` 0): a strip of `info_overlay`s over the lot's ground
-  along the kerb, in the game's own concrete (`content/materials/she/road/sidewalk*.vmt` are three-line wrappers making `concretefloor036a`,
-  `028a`, `031a` usable as overlays). Overlays are limited to 512 a map and the strips use about 300 of them on the test map, and their ends
-  are serrated where they meet face edges on curves, so the default is the bands. Road paint (centre lines, stop bars, crosswalks, seams) is
-  planned by `planMarkings` but only made with `paint: true`, and needs game textures chosen for it.
+- **Sidewalks** are always bands (the game has no sidewalk overlay, and overlays made by the editor are not used); `profile.sidewalk` is ignored.
   Each street has a `condition` (`new`, `worn`, `poor`) and may have `repaves`; it is written in a `she_ground` note on an `info_target` per
   street (name, condition, repaves and the ids of its brushes) for the detailing tool.
 - Not in the editor's Road tool yet: the network is data (nodes, edges with the points they pass through, profiles). Houses on
@@ -206,7 +202,7 @@ is drawn in the viewport.
 
 ### Driveways and dropped kerbs
 
-`GroundNetwork.driveways` (`{ lotWidth, width, wing, every }`) puts one driveway to a lot along each street side, alternating between the two sides. The pavement band and the verge are each cut into a stretch before, the drive and a stretch after. Across the drive the kerb drops to road level, flaring in and out over `wing` units, and the drive uses the concrete driveway material. Every cut keeps the shared edges collinear, so the ground stays closed.
+`GroundNetwork.driveways` (`{ lotWidth, width, wing, every }`) puts one driveway to a lot along each street side, alternating between the two sides. The pavement band is cut into a stretch before, the drive and a stretch after (behind the pavement the lawn bank and the lot stay grass; the drive is the dropped kerb across the pavement only). Across the drive the kerb drops to road level, flaring in and out over `wing` units, and the drive uses the concrete driveway material. Every cut keeps the shared edges collinear, so the ground stays closed.
 
 When the map would pass the displacement limit the budget loop loosens the curves up to a tolerance of 12, then thins the driveways (every 2nd, 3rd, ... lot), and only then drops them. The test map uses a 1500-unit chord to leave room for about 88 driveways.
 
@@ -246,3 +242,50 @@ Limits: the engine's displacement limit applies, and the builder loosens curves 
 A street drawn through a sharp corner used to pinch: the curve through the point was tighter than the street is wide, so the inside kerb and pavement collapsed. Now, when a street's curve would be tighter than its width, pavements and kerb (`half + pavement + kerb + 96` units, or `bendRadius` when set), the corners of that street (turns over about 26 degrees) are rounded to that radius first, and the inside keeps its pavement. Gentle curves are left alone. If the stretches beside a corner are too short to round it, the build says so ("a bend ... is tighter than the street is wide"): move the points apart or straighten it. `bendRadius` (panel: Network, Bend radius; 0 is automatic) sets the radius for the whole network.
 
 For a real corner, a hard turn between two streets, end one street and start another at the same point: the junction then rounds the corner with a kerb return of the network's corner radius.
+
+### Road paint and wear
+
+Every street gets overlays made from the game's own textures (nothing is drawn by the editor, and no editor-made overlay is used):
+
+| What | Texture |
+|---|---|
+| Centre lines (solid, double, dashed) | `overlays/garagegroundmarking01g`, a yellow stripe (only its plain middle, the texture has a crossbar at the top) |
+| Zebra crossings (streets with `crosswalks`) | `decals/decalstreet008a`, tiles across the road, square to the street |
+| Manholes, one in a lane every 1,700 to 2,800 units | `overlays/utility_holecover01` |
+| Grime (large dark blotches) | `overlays/stains_05b`, `stains_05c`, `stain_04` |
+| Debris (large pale and dark patches) | `overlays/dirtartifacts01a`, `02a`, `concreteartifacts01a` |
+| Tyre scuffs (along the lanes) | `overlays/dirt01a`, `decals/decaltiremark001a`, `decals/decal_skidmark02` |
+
+The wear is meant as big soft marks over large parts of the road, not fine detail. How much a street gets follows its condition: none when new, some when worn, much more when poor, whose centre dashes are also partly worn away. A resurfaced stretch (`repaves`) stays clean. The game has no white lane line, so there are no edge lines or stop bars (and storm drains and gutter dirt were dropped: they read wrongly). `GroundNetwork.detail` (`{ paint, wear, manholes, seed }`, panel: Road paint and wear) switches parts off or scales the wear (`wear: 0` none, `1` as the condition says, up to 3), and a new `seed` puts the marks elsewhere. The overlays are tagged `she_ground_overlay` and rebuilt with the streets. A map holds at most 512 overlays; the example neighbourhood uses about 250.
+
+### Surface presets
+
+`GroundNetwork.surface` (panel: Network, Surface) picks the road, kerb and pavement textures from `SURFACES` in `groundBuild.ts`, all game textures: City (default), Fresh (grey asphalt, clean concrete), Paved (square slabs), Plaza (white tiles), Brick, Old town (stone setts) and Concrete road, and the Metro set.
+
+### Lots, zones and what survives a rebuild
+
+A **lot** is a logical parcel, not geometry: the ground stays the generator's patches. Along a street a lot is a slot on one side of it (the driveways' slots, `GroundNetwork.lotWidth`, default 1100) as deep as the lot ground reaches; each block's middle is one lot too. Ids are `edge:side:slot` (`core:x:y` for a middle), and what was set on a lot is kept in `GroundNetwork.lots` with where the lot was, so that after streets change the settings follow the lot (by id, else to the nearest lot of the same kind within 350 units). A street with no block round it (not closed by other streets) has no lots and no driveways.
+
+The Streets tool has two tabs:
+
+- **Streets**: as before.
+- **Lots**: lot outlines coloured by type (house, yard, park, plaza, parking, empty). Click a lot to pick it (Shift+click picks more; picked outlines are white). The panel has two parts.
+  - **The picked lot(s)**: name, type (park, plaza and parking have no driveway), driveway on or off (rebuilds the streets), walls (below), a house (the building generator, set back from the pavement and facing the street), **Edit alone** (hides everything but the lot and what is next to it; **Show all** or `U` brings the rest back) and Reset.
+  - **All lots**: a wall style (or **Mixed walls**, a style per lot that stays with it) and height for **Wall every lot**, **Clear walls**, and *Areas from lots* (replaces the map's capture areas with 2 to 12 made from where the lots are).
+- **Lot walls**: front, left, right and back each take any fence-generator model, brush fence or wall; *Height* sets the brush walls (0: the style's own). A side two lots share is built once, a front wall opens where the driveway comes in, and a cyan line on the outline marks each walled side. They are ordinary fences remembered by uid; when a rebuild changes a lot's shape or driveway its walls are built again to fit, so hand edits to such a fence are replaced then. Houses are ordinary blocks and are not touched by a rebuild.
+
+### Capture areas (the Capture tool, key V)
+
+Capture areas are for Annihilation-style maps and do not depend on streets or lots, so they have their own tool. An area is a **shape**: a convex polygon with a flag in it (`ZoneDef` in `groundMesh.ts`; the geometry is in `zoneShapes.ts`), kept on an `info_target` named `she_capture` (`captureStore.ts`). Pick an area (click it, or in the list) and drag its yellow handles: the corners reshape it, the cross in the middle moves it, the handle above it turns it, and the flag moves inside it. Every edit keeps the shape convex and counter-clockwise (the hull of the corners) and the flag inside, and a collapsed outline is refused. The panel also has Smaller and Larger, turn by 15 degrees, Split (across its long way, through the middle), Merge with another area (the shape holding both, so it can take in ground that was in neither), Delete, and *Add area* (then click the ground). Area ids stay with the area (a merge keeps the first's id, a split gives the new half the next free one), so anything that refers to a control point by name keeps working. The areas are drawn as translucent fills with a flag at each flag point.
+
+**Keep apart** (on by default): the area just edited gives way to the areas it overlaps, cut back along the edge of each that costs it the least ground (or along the line half way between the two flags when that would leave a sliver); the others stay as they were. Each area is checked and listed: overlaps, a flag in the road (when the Streets tool has worked the ground out), a very small area, one much bigger or smaller than the rest.
+
+*Write capture areas* replaces the map's area entities with a `control_point` (named after the area, `zone_N` unless you named it) at each flag and a `trigger_capture_area` with one convex brush of the area's shape (tagged `she_zone`). Once written they are kept up to date by every edit, in the same undo step. (Networks saved before the Capture tool kept their areas as `zones` in the network: those are read as the map's areas until the next save.)
+
+**Hand sculpting survives a rebuild.** Before the ground is made again, the old ground is compared with what the generator makes for the old network; every vertex that differs is a hand edit and is put back, at the same place, on the new ground (a hash of each patch's heights, kept with the network, says cheaply whether anything was sculpted). Sculpting survives edits elsewhere in the network; where streets moved the ground is made fresh. When the network grows so that the builder loosens its curves everywhere to stay under the displacement limit, no vertex is in the same place any more and the sculpting cannot be carried.
+
+### Textures, scale and the grass edge
+
+The Streets panel's **Textures** section lists the road, kerb, pavement, driveway and lawn. Clicking a picture opens the texture browser (recent, used in this map, the textures that suit the surface, every folder, search); the detail side shows the texture repeated to judge how it tiles. A texture chosen this way replaces the preset's for that surface (✕ goes back). **×** is how large the texture is drawn (1 is the default, 2 twice as large): it changes the brushes' texture axes, so Build streets applies it. Driveways follow the pavement until given a texture of their own.
+
+**Grass edge** (0 to 1) wears dirt into the lawn along the pavement: the alphas of the displacement on the first 64 units beside the pavement are raised, with a noise that depends only on the vertex's position so neighbouring patches agree. The lawn's blend texture (`nature/blendgrassdirt01a`) shows its dirt texture there, which softens the line between pavement and grass; it has no effect on a lawn texture that is not a blend material.

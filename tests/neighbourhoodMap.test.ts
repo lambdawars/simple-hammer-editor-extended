@@ -41,9 +41,8 @@ describe('the neighbourhood map', () => {
     expect(new Set(road.map((sd) => sd.node.get('uaxis')?.split(' ').slice(0, 3).join(' '))).size).toBe(1);
   });
 
-  it('uses no overlays by default: sidewalks are displacement bands in one of the game\'s concrete floors, with the kerb as the first few units', () => {
-    expect(map.overlays).toBe(0);
-    expect(map.doc.entities.filter((e) => e.classname === 'info_overlay')).toHaveLength(0);
+  it('has no sidewalk overlays by default: sidewalks are displacement bands in one of the game\'s concrete floors, with the kerb as the first few units', () => {
+    expect(map.doc.entities.filter((e) => e.classname === 'info_overlay' && e.get('she_marking') === 'sidewalk')).toHaveLength(0);
     const mats = new Map<string, number>();
     for (const s of map.doc.allSolids()) for (const sd of s.sides) mats.set(sd.material, (mats.get(sd.material) ?? 0) + 1);
     expect(mats.get('CONCRETE/CONCRETEFLOOR036A')).toBeGreaterThan(100);
@@ -70,24 +69,41 @@ describe('the neighbourhood map', () => {
     expect(verges.some((p) => Math.min(...p.z) === 8)).toBe(true);
   });
 
-  it('can have sidewalks as overlays instead (profile.sidewalk), on the lots\' ground and inside the engine\'s overlay limit', () => {
-    const net = neighbourhoodNetwork();
-    for (const e of net.edges) e.profile = { ...e.profile!, pave: 0, sidewalk: 64, left: undefined, right: undefined };
-    const walks = buildGroundDocument(net);
-    const overlays = walks.doc.entities.filter((e) => e.classname === 'info_overlay');
-    expect(overlays.length).toBeGreaterThan(100);
+  it('paints and wears the roads with the game\'s own textures, inside the engine\'s overlay limit', () => {
+    const overlays = map.doc.entities.filter((e) => e.classname === 'info_overlay');
+    expect(overlays.length).toBe(map.overlays);
     expect(overlays.length).toBeLessThan(MAX_OVERLAYS);
-    expect(overlays.every((o) => o.get('she_marking') === 'sidewalk')).toBe(true);
-    for (const m of ['sidewalk', 'sidewalk_worn', 'sidewalk_poor']) {
-      const vmt = fs.readFileSync(new URL(`../content/materials/she/road/${m}.vmt`, import.meta.url), 'utf8');
-      expect(vmt).toMatch(/"\$basetexture"\s+"concrete\/concretefloor0\d+a"/);
-    }
+    const kinds = new Set(overlays.map((e) => e.get('she_marking')));
+    for (const k of ['double', 'dash', 'crosswalk', 'manhole', 'stain', 'crack', 'scuff']) expect(kinds.has(k), k).toBe(true);
+    // No drains or gutter dirt (they read wrongly), and none of the editor's own overlays.
+    for (const k of ['drain', 'dirt', 'sidewalk']) expect(kinds.has(k), k).toBe(false);
+    // Only materials that ship with the game (overlays/ and decals/), never anything the editor made.
+    const known = new Set(['overlays/garagegroundmarking01g', 'decals/decalstreet008a', 'overlays/utility_holecover01', 'overlays/dirtartifacts01a', 'overlays/dirtartifacts02a', 'overlays/concreteartifacts01a', 'overlays/stains_05b', 'overlays/stains_05c', 'overlays/stain_04', 'overlays/dirt01a', 'decals/decaltiremark001a', 'decals/decal_skidmark02']);
+    for (const o of overlays) expect(known.has(o.get('material')!), o.get('material')).toBe(true);
   });
 
-  it('can also plan road paint (centre lines, crosswalks, seams), which waits for game textures', () => {
-    const painted = buildGroundDocument(neighbourhoodNetwork(), { paint: true });
-    const kinds = new Set(painted.doc.entities.filter((e) => e.classname === 'info_overlay').map((e) => e.get('she_marking')));
-    for (const k of ['dash', 'double', 'edge', 'stop', 'crosswalk', 'seam']) expect(kinds.has(k)).toBe(true);
+  it('wears a street by its condition: nothing on a new one, most on a poor one, and the detail can be switched off', () => {
+    const net = neighbourhoodNetwork();
+    const by = (cond: 'new' | 'worn' | 'poor') => {
+      const n = neighbourhoodNetwork();
+      for (const e of n.edges) { e.condition = cond; e.repaves = undefined; }
+      const d = buildGroundDocument(n).doc.entities.filter((e) => e.classname === 'info_overlay');
+      return (k: string) => d.filter((e) => e.get('she_marking') === k).length;
+    };
+    const fresh = by('new'), worn = by('worn'), poor = by('poor');
+    const wearOf = (f: (k: string) => number) => f('crack') + f('stain') + f('scuff');
+    expect(wearOf(fresh)).toBe(0);
+    expect(wearOf(worn)).toBeGreaterThan(0);
+    expect(wearOf(poor)).toBeGreaterThan(wearOf(worn));
+    // A poor street's centre dashes are partly worn away.
+    expect(poor('dash')).toBeLessThan(fresh('dash'));
+    const count = (detail: NonNullable<ReturnType<typeof neighbourhoodNetwork>['detail']>) => {
+      const d = buildGroundDocument({ ...net, detail }).doc.entities.filter((e) => e.classname === 'info_overlay');
+      return (k: string) => d.filter((e) => e.get('she_marking') === k).length;
+    };
+    expect(wearOf(count({ wear: 0 }))).toBe(0);
+    const bare = count({ paint: false, manholes: false, wear: 0 });
+    for (const k of ['dash', 'double', 'crosswalk', 'manhole', 'crack', 'stain', 'scuff']) expect(bare(k), k).toBe(0);
   });
 
   it('notes every street: its condition and the brushes of its bands', () => {
@@ -184,5 +200,16 @@ describe('street dressing', () => {
     expect(back).toEqual(JSON.parse(JSON.stringify(net)));
     // The ids it lists are exactly the displacement brushes it made.
     expect(streetMembers(doc).solids).toHaveLength(brushes);
+  });
+
+  it('has road and sidewalk presets, all game textures, that change what the streets are made of', async () => {
+    const { SURFACES } = await import('../src/gen/groundBuild.ts');
+    expect(SURFACES.length).toBeGreaterThan(5);
+    for (const p of SURFACES) for (const m of [p.materials.road, p.materials.kerb, p.materials.pavement]) expect(m).toMatch(/^(CONCRETE|STONE|BRICK)\//);
+    const used = (id: string) => new Set(buildGroundDocument({ ...neighbourhoodNetwork(), surface: id }).doc.allSolids().flatMap((q) => q.sides.map((sd) => sd.material)));
+    expect(used('brick').has('BRICK/BRICKFLOOR001A')).toBe(true);
+    expect(used('setts').has('STONE/STONEFLOOR006A')).toBe(true);
+    expect(used('city').has('CONCRETE/CONCRETEFLOOR036A')).toBe(true);
+    expect(used('brick').has('CONCRETE/CONCRETEFLOOR036A')).toBe(false);
   });
 });

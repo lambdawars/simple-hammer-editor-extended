@@ -88,6 +88,8 @@ export function loadAssets(kind: AssetKind): Promise<AssetItem[]> {
       : kind === 'decal' ? loadDecals().then(decalAssets)
       : soundList().catch(() => []).then(soundAssets);
     loaded.set(kind, p);
+    // A list that came back empty (server down or restarting) is not kept, so the next call asks again.
+    void p.then((l) => { if (!l.length && loaded.get(kind) === p) loaded.delete(kind); });
   }
   return p;
 }

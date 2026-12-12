@@ -18,9 +18,11 @@ import { decalToolOptions } from './decalField.ts';
 import { propPanelBusy, scatterToolOptions } from './propPanel.ts';
 import { recentMaterials } from './recent.ts';
 import { streetToolOptions } from './streetPanel.ts';
+import { captureToolOptions } from './capturePanel.ts';
+import type { CaptureTool } from '../edit/captureTool.ts';
 import type { StreetTool } from '../edit/streetTool.ts';
 
-const NAMES = { select: 'Select', block: 'Block', paint: 'Paint', entity: 'Entity', kit: 'Lambda Wars kit', decal: 'Decal', scatter: 'Scatter props', road: 'Road', ground: 'Ground', powerline: 'Powerline', sound: 'Sound', poi: 'Point of interest', cinema: 'Cinema', stairs: 'Stairs', fence: 'Fence', street: 'Streets', generate: 'Generate' } as const;
+const NAMES = { select: 'Select', block: 'Block', paint: 'Paint', entity: 'Entity', kit: 'Lambda Wars kit', decal: 'Decal', scatter: 'Scatter props', road: 'Road', ground: 'Ground', powerline: 'Powerline', sound: 'Sound', poi: 'Point of interest', cinema: 'Cinema', stairs: 'Stairs', fence: 'Fence', street: 'Streets', capture: 'Capture areas', generate: 'Generate' } as const;
 const HINTS = {
   select: 'Click to select · Shift adds · drag the gizmo · W move / E rotate / R resize',
   block: 'Drag on a surface to draw a block',
@@ -36,6 +38,7 @@ const HINTS = {
   cinema: 'Click to place · a selected path end keeps extending its path · Esc starts a new path',
   stairs: 'Click A, then B, then set the height',
   fence: 'Click points along the fence · Enter builds',
+  capture: 'Click an area to pick it · drag its yellow handles · Add area, then click the ground · Esc: let go',
   street: 'Click points to lay a street · click on a street to join it · Enter or double-click builds · Alt+click selects a street',
   generate: 'Drag a rectangle on the ground',
 } as const;
@@ -145,6 +148,7 @@ export function mountToolOptions(editor: Editor, viewport: HTMLElement, browse: 
         }
       }
     }
+    if (name === 'capture') rows.push(...captureToolOptions(editor, editor.tools.tools.capture as CaptureTool, render));
     if (name === 'street') rows.push(...streetToolOptions(editor, editor.tools.tools.street as StreetTool, render));
     if (name === 'cinema') rows.push(...cinemaToolOptions(editor, render));
     if (name === 'kit') {
@@ -153,12 +157,12 @@ export function mountToolOptions(editor: Editor, viewport: HTMLElement, browse: 
     }
     if (name === 'entity') rows.push(...entityToolOptions(editor, render, () => toolModelField(editor)));
     box.classList.toggle('wide', name === 'entity' || name === 'decal' || name === 'scatter');
-    box.classList.toggle('street', name === 'street');
+    box.classList.toggle('street', name === 'street' || name === 'capture');
     box.classList.toggle('ground', name === 'ground');
     box.classList.toggle('folded', folded);
     box.replaceChildren(...rows);
   };
-  for (const ev of ['toolchange', 'streets', 'material', 'entityclass', 'kit', 'decal', 'roadstyle', 'selection', 'scatterhover', 'ground']) editor.on(ev, render);
+  for (const ev of ['toolchange', 'streets', 'capture', 'material', 'entityclass', 'kit', 'decal', 'roadstyle', 'selection', 'scatterhover', 'ground']) editor.on(ev, render);
   editor.on('frame', groundFrame);
   render();
 }

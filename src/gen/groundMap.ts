@@ -1,8 +1,9 @@
 import { KVNode, KVPair } from '../vmf/keyvalues.ts';
 import { VmfDocument, type MapEntity, type MapSolid } from '../vmf/map.ts';
 import { buildGroundBudget, type GroundNetwork, type GroundResult } from './groundMesh.ts';
-import { CITY_GROUND, groundSolids, type GroundMaterials } from './groundBuild.ts';
+import { groundSolids, surfaceMaterials, type GroundMaterials } from './groundBuild.ts';
 import { storeNode } from './streetData.ts';
+import { heightSums } from './streetSculpt.ts';
 import { dressStreets, type DressOptions } from './streetDress.ts';
 import { markingOverlays, noteNodes, planMarkings, streetNotes } from './groundDetail.ts';
 
@@ -31,7 +32,7 @@ export interface GroundAdded {
 /** Adds a street network's ground to a document: displacement brushes, overlays, a note per street and the props along them. */
 export function addGround(doc: VmfDocument, net: GroundNetwork, options: { materials?: GroundMaterials; power?: number; markings?: boolean; paint?: boolean; budget?: number; dress?: boolean | DressOptions } = {}): GroundAdded {
   const result = buildGroundBudget(net, options.budget);
-  const nodes = groundSolids(doc, result.patches, options.materials ?? CITY_GROUND, options.power ?? 3);
+  const nodes = groundSolids(doc, result.patches, options.materials ?? surfaceMaterials(net.surface, net), options.power ?? 3);
   const solids: MapSolid[] = [];
   const faces: number[] = result.patches.map(() => 0), ids: number[] = result.patches.map(() => 0);
   for (const s of nodes) {
@@ -42,8 +43,8 @@ export function addGround(doc: VmfDocument, net: GroundNetwork, options: { mater
   const entities: MapEntity[] = [], props: MapEntity[] = [];
   let overlays = 0;
   if (options.markings !== false) {
-    // Road paint (lines, crosswalks, seams) waits for game textures to be chosen for it; sidewalks use the game's concrete.
-    const planned = planMarkings(net, result).filter((m) => options.paint || m.kind === 'sidewalk');
+    // Road paint and wear are overlays with the game's own textures (groundDetail.ts); `net.detail` turns parts of it off.
+    const planned = planMarkings(net, result).filter((m) => options.paint !== false || m.kind === 'sidewalk');
     const set = markingOverlays(doc, planned, result.patches, faces, net.crown ?? 2);
     for (const n of set.nodes) { n.items.push(new KVPair('she_ground_overlay', '1')); entities.push(doc.addEntity(n)); }
     overlays = set.made;
@@ -80,7 +81,7 @@ export function buildGroundDocument(net: GroundNetwork, options: { materials?: G
     doc.addEntity(e);
   };
   // The network itself, so the Streets tool can open this map and carry on from it.
-  doc.addEntity(storeNode(doc, net, added.solids));
+  doc.addEntity(storeNode(doc, net, added.solids, heightSums(added.solids)));
   // Somewhere on the first street, and a sun above the middle of the network.
   const mid = net.nodes.reduce((m, n) => [m[0] + n[0] / net.nodes.length, m[1] + n[1] / net.nodes.length], [0, 0]);
   ent('info_player_start', `${Math.round(net.nodes[net.edges[0].a][0])} ${Math.round(net.nodes[net.edges[0].a][1])} 40`, { angles: '0 0 0' });

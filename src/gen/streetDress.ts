@@ -49,7 +49,7 @@ const BUSH = 'props_foliage/mall_bush01';
 /** A car is about 150 to 230 units long and 80 wide; a lamp post's arm reaches 100 units out from its foot. */
 const CAR_SLOT = 340, EDGE_CLEAR = 700;
 
-function rnd(seed: number, a: number, b: number, c: number): number {
+export function rnd(seed: number, a: number, b: number, c: number): number {
   let h = Math.imul(seed ^ 0x9e3779b1, 2654435761) ^ Math.imul(a + 1, 40503) ^ Math.imul(b + 7, 2246822519) ^ Math.imul(c + 3, 3266489917);
   h = Math.imul(h ^ (h >>> 15), 2246822519);
   h = Math.imul(h ^ (h >>> 13), 3266489917);

@@ -1,11 +1,17 @@
 import { BufferAttribute, BufferGeometry, Group, LineBasicMaterial, LineSegments, Vector2, Vector3 } from 'three';
+import { buildGroundBudget, type GroundResult, type LotSettings } from '../gen/groundMesh.ts';
+import { groundAt } from '../gen/streetDress.ts';
+import { LOT_TYPES, inPolygon, lotTypeOf, parcelsOf, type Parcel } from '../gen/lotParcels.ts';
+import { buildHouse, buildWalls, fencesOf, hasWalls, isolateLot, lotCorners, removeHouse, sideMids, standingWalls, wallSig, wallsOf, driveGaps, mixedStyle, type Side, type Walls } from '../gen/lotWork.ts';
+import { fitToLots, fixZone, nextZoneId, trimApart, zonesFromLots } from '../gen/zoneShapes.ts';
+import type { CaptureTool } from './captureTool.ts';
 import type { Editor } from '../editor.ts';
 import type { Tool, ToolName } from './tools.ts';
 import { pickSurface } from './tools.ts';
 import { toast } from '../ui/dom.ts';
 import type { GroundNetwork } from '../gen/groundMesh.ts';
 import { addStreet, defaultStreet, emptyNetwork, insertVia, mergeNodes, moveNode, moveVia, removeStreet, removeVia, snapPoint, streetLine, type NewStreet, type XY } from '../gen/streetNet.ts';
-import { applyStreets, readStreets, redressStreets } from '../gen/streetStore.ts';
+import { applyStreets, readStreets, redressStreets, saveStreets } from '../gen/streetStore.ts';
 import { neighbourhoodNetwork } from '../examples/neighbourhood.ts';
 
 /**
@@ -34,6 +40,15 @@ export class StreetTool implements Tool {
   private hover: XY | null = null;
   private lines: LineSegments;
   private marks: LineSegments;
+  private outline: LineSegments;
+  /** What the tool is for: laying streets, or working on the lots between them. */
+  mode: 'streets' | 'lots' = 'streets';
+  /** The lots picked (Shift+click adds); `lotId` is the one picked last. */
+  lotIds = new Set<string>();
+  /** The lot picked, and the one under the pointer. */
+  lotId: string | null = null;
+  private hoverId: string | null = null;
+  private lotCache: { key: string; result: GroundResult; parcels: Parcel[] } | null = null;
   private lastClick = { t: 0, x: 0, y: 0 };
   /** The document the working copy was taken from. */
   private doc: unknown = null;
@@ -50,11 +65,19 @@ export class StreetTool implements Tool {
     this.lines = new LineSegments(new BufferGeometry(), mat(0xffc04a, 0.8));
     this.marks = new LineSegments(new BufferGeometry(), mat(0xffffff));
     const g = new Group();
-    for (const l of [this.lines, this.marks]) { l.renderOrder = 12; l.frustumCulled = false; g.add(l); }
+    this.outline = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true, opacity: 0.95 }));
+    for (const l of [this.lines, this.marks, this.outline]) { l.renderOrder = 12; l.frustumCulled = false; g.add(l); }
     editor.scene.add(g);
     // Another map opened: its streets (or none) are the working copy now, and nothing of the last map's waits to be built.
     editor.on('document', () => { this.doc = editor.doc; this.groundDirty = this.dressDirty = false; this.pts = []; this.drag = null; this.selected = -1; this.net = readStreets(editor.doc) ?? emptyNetwork(); this.redraw(); this.editor.emit('streets'); });
-    for (const ev of ['change', 'toolchange', 'generate']) editor.on(ev, () => { if (editor.tools?.current === this) { this.reload(); this.redraw(); } });
+    for (const ev of ['change', 'toolchange', 'generate']) editor.on(ev, () => {
+      if (editor.tools?.current !== this) return;
+      const lots = JSON.stringify(this.net.lots);
+      this.reload();
+      this.redraw();
+      // (An undo or redo changes what the lots have: the panel shows it.)
+      if (JSON.stringify(this.net.lots) !== lots) this.editor.emit('streets');
+    });
   }
 
   /** Takes the map's network as the working copy (unless the panel has changes waiting to be built). */
@@ -87,7 +110,8 @@ export class StreetTool implements Tool {
     if (onlyDress) {
       const n = redressStreets(this.editor, this.net, 'Dress streets');
       toast(this.editor.container, `Dressed the streets: ${n} props`);
-    } else {
+    } else this.editor.history.group(label, () => {
+      // (One undo step: the ground, and the walls refitted to it.)
       const t0 = performance.now();
       const r = applyStreets(this.editor, this.net, label);
       if (this.net.edges.length) {
@@ -96,11 +120,220 @@ export class StreetTool implements Tool {
         if (r.warnings.length) toast(this.editor.container, `${r.warnings[0]}${r.warnings.length > 1 ? ` (and ${r.warnings.length - 1} more)` : ''}`, 8000);
         else toast(this.editor.container, `Built ${r.brushes} displacements and ${r.props} props in ${Math.round((performance.now() - t0) / 100) / 10} s${eased.length ? ` · to stay under the engine's displacement limit: ${eased.join(', ')}` : ''}`, eased.length ? 7000 : 4500);
       }
-    }
+      this.reload();
+      this.syncWalls();
+    });
     this.reload();
     this.redraw();
     this.editor.emit('streets');
   }
+
+  // --- Lots and zones -----------------------------------------------------------------------------------------
+
+  setMode(mode: 'streets' | 'lots'): void {
+    this.mode = mode;
+    this.pts = [];
+    this.drag = null;
+    this.lotId = null;
+    this.hoverId = null;
+    this.lotIds.clear();
+    if (mode !== 'streets') this.lotData();
+    this.redraw();
+    this.editor.emit('streets');
+  }
+
+  /** The built ground and its lots for the working network, worked out when first wanted and kept until the streets change. */
+  lotData(): { result: GroundResult; parcels: Parcel[] } {
+    const n = this.net;
+    const key = JSON.stringify({ ...n, lots: Object.entries(n.lots ?? {}).filter(([, q]) => q.driveway === false || q.type).map(([id, q]) => [id, q.driveway, q.type]), dress: undefined, detail: undefined, surface: undefined, textures: undefined, texScale: undefined });
+    if (this.lotCache?.key !== key) {
+      const result = buildGroundBudget(n);
+      this.lotCache = { key, result, parcels: parcelsOf(n, result) };
+    }
+    return this.lotCache;
+  }
+
+  get parcels(): Parcel[] { return this.net.edges.length ? this.lotData().parcels : []; }
+
+  /** The lot at a place: the smallest that holds it (a street's lot before a block's middle). */
+  parcelAt(x: number, y: number): Parcel | null {
+    let best: Parcel | null = null;
+    for (const p of this.parcels) if ((!best || p.area < best.area) && inPolygon(p.poly, x, y)) best = p;
+    return best;
+  }
+
+  get lot(): Parcel | null { return this.lotId ? this.parcels.find((p) => p.id === this.lotId) ?? null : null; }
+  settingsOf(id: string): LotSettings | undefined { return this.net.lots?.[id]; }
+
+  private pickLot(ndc: Vector2, e: PointerEvent): void {
+    const q = this.pointAt(ndc);
+    const p = q ? this.parcelAt(q[0], q[1]) : null;
+    if (!p) { if (!e.shiftKey) { this.lotId = null; this.lotIds.clear(); } }
+    else if (e.shiftKey) {
+      // Shift+click adds a lot to the ones picked, or takes it out.
+      if (this.lotIds.has(p.id)) { this.lotIds.delete(p.id); this.lotId = [...this.lotIds].pop() ?? null; } else { this.lotIds.add(p.id); this.lotId = p.id; }
+    } else if (p.id === this.lotId && this.lotIds.size === 1) { this.lotId = null; this.lotIds.clear(); } else { this.lotId = p.id; this.lotIds = new Set([p.id]); }
+    this.redraw();
+    this.editor.emit('streets');
+  }
+
+  /** Whether a place is road, from the ground already worked out (null when none has been: nothing is built just to ask). */
+  peekRoadAt(): ((x: number, y: number) => boolean) | null {
+    const c = this.lotCache;
+    return c ? (x, y) => groundAt(c.result.patches, x, y)?.patch.kind === 'road' : null;
+  }
+
+  /** The lots picked. */
+  get picked(): Parcel[] { return this.parcels.filter((p) => this.lotIds.has(p.id)); }
+
+  private get capture(): CaptureTool { return this.editor.tools.tools.capture as CaptureTool; }
+
+  /** A new capture area that takes in the picked lots (their hull; shape it in the Capture tool). */
+  areaFromPicked(): void {
+    const lots = this.picked;
+    if (!lots.length) return;
+    const c = this.capture, zones = c.zones;
+    const poly = fitToLots(lots), z = fixZone({ id: nextZoneId(zones), flag: [Math.round(lots.reduce((s, l) => s + l.centre.x, 0) / lots.length), Math.round(lots.reduce((s, l) => s + l.centre.y, 0) / lots.length)], poly });
+    c.zoneId = z.id;
+    c.setAreas(trimApart([...zones, z], z.id), 'Capture area from lots');
+    toast(this.editor.container, 'Capture area made: shape it with the Capture tool (V)');
+  }
+
+  /** Replaces the map's capture areas with `n` made from where the lots are. */
+  areasFromAllLots(n: number): void {
+    this.capture.zoneId = null;
+    this.capture.setAreas(zonesFromLots(this.parcels, n), 'Capture areas from lots');
+    toast(this.editor.container, `Made ${n} capture areas: shape them with the Capture tool (V)`);
+  }
+
+  /**
+   * Sets what a lot has (a key given as undefined is cleared). A change to the lot's type or driveway changes the ground, so it
+   * rebuilds the streets; the rest is only kept with the network.
+   */
+  setLot(p: Parcel, patch: Partial<Omit<LotSettings, 'at'>>, label = 'Edit lot'): void {
+    const lots = (this.net.lots ??= {});
+    const s = (lots[p.id] ??= { at: [Math.round(p.centre.x), Math.round(p.centre.y)] });
+    const ground = ('type' in patch && patch.type !== s.type) || ('driveway' in patch && patch.driveway !== s.driveway);
+    for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete (s as unknown as Record<string, unknown>)[k]; else (s as unknown as Record<string, unknown>)[k] = v; }
+    if (Object.keys(s).length === 1) delete lots[p.id];
+    if (!Object.keys(lots).length) this.net.lots = undefined;
+    if (ground) { this.groundDirty = true; this.build(label); return; }
+    this.keep(label);
+  }
+
+  /** Keeps changes that are not to the ground in the map's stored network (the working copy has them either way). */
+  private keep(label: string): void {
+    if (!saveStreets(this.editor, this.net, label)) this.dressDirty = true;
+    this.redraw();
+    this.editor.emit('streets');
+  }
+
+  buildHouseOn(p: Parcel): void {
+    const uid = buildHouse(this.editor, p, this.settingsOf(p.id)?.house);
+    if (!uid) { toast(this.editor.container, 'Only a lot along a street gets a house'); return; }
+    this.setLot(p, { house: uid, type: lotTypeOf(p, this.settingsOf(p.id)) === 'house' ? undefined : 'house' }, 'House on lot');
+  }
+
+  removeHouseOn(p: Parcel): void {
+    removeHouse(this.editor, this.settingsOf(p.id)?.house);
+    this.setLot(p, { house: undefined }, 'Remove house');
+  }
+
+  /**
+   * Chooses what stands on a side of each lot (`'sides'`: both sides and the back; '' none) and builds it, as one undo step.
+   * Only lots along a street can have walls, not parks, plazas or parking. Returns how many lots changed.
+   */
+  setWalls(parcels: Parcel[], side: Side | 'sides', model: string, height?: number): number {
+    const todo = parcels.filter((p) => p.front && p.back && !['park', 'plaza', 'parking'].includes(lotTypeOf(p, this.settingsOf(p.id))));
+    if (!todo.length) { toast(this.editor.container, 'No lot here can have a wall (only lots along a street, not parks or parking)'); return 0; }
+    const sides: Side[] = side === 'sides' ? ['left', 'right', 'back'] : [side];
+    const lots = (this.net.lots ??= {});
+    const want = new Map<string, Walls>();
+    for (const p of todo) {
+      const w: Walls = { ...wallsOf(lots[p.id]) };
+      const style = model === 'mixed' ? mixedStyle(p.id) : model;
+      for (const k of sides) { if (style) w[k] = style; else delete w[k]; }
+      want.set(p.id, w);
+    }
+    this.buildWallsFor(todo, want, model ? 'Walls on lots' : 'Remove lot walls', height);
+    return todo.length;
+  }
+
+  /** The height of these lots' brush walls (0: each style's own); returns how many lots with walls were rebuilt. */
+  setWallHeight(parcels: Parcel[], height: number): number {
+    const todo = parcels.filter((p) => hasWalls(this.settingsOf(p.id)));
+    if (todo.length) this.buildWallsFor(todo, new Map(todo.map((p) => [p.id, wallsOf(this.settingsOf(p.id))])), 'Wall height', height);
+    return todo.length;
+  }
+
+  /** Takes every wall off every lot. */
+  clearWalls(): number {
+    const todo = this.parcels.filter((p) => hasWalls(this.settingsOf(p.id)));
+    if (todo.length) this.buildWallsFor(todo, new Map(), 'Remove lot walls');
+    return todo.length;
+  }
+
+  /** Where the driveways cross each lot's front (empty for a lot without one). */
+  private gapsOf(p: Parcel): [number, number][] {
+    const drives = this.lotData().result.patches.filter((q) => q.kind === 'driveway').map((q) => q.corners.map((c) => new Vector2(c.x, c.y)));
+    return driveGaps(p, drives, this.net.driveways?.width ?? 144);
+  }
+
+  /**
+   * Builds the walls these lots should have (`want`), replacing what they had. A side two lots share is built once: a lot leaves
+   * out a side that a neighbour's wall already stands on (this batch's or an earlier one).
+   */
+  private buildWallsFor(todo: Parcel[], want: Map<string, Walls>, label: string, height?: number): void {
+    const redo = new Set(todo.map((p) => p.id));
+    const taken: Vector2[] = [];
+    for (const p of this.parcels) {
+      if (redo.has(p.id)) continue;
+      const s = this.settingsOf(p.id);
+      if (!standingWalls(this.editor, s)) continue;
+      const w = wallsOf(s), [l, r] = sideMids(p);
+      if (w.left && l) taken.push(l);
+      if (w.right && r) taken.push(r);
+    }
+    const near = (q: Vector2) => taken.some((t) => t.distanceTo(q) < 40);
+    const made: [Parcel, Walls, string[], string, number][] = [];
+    this.editor.history.group(label, () => {
+      for (const p of todo) {
+        const w = want.get(p.id) ?? {};
+        const [l, r] = sideMids(p);
+        const s = this.settingsOf(p.id), gaps = this.gapsOf(p), high = height ?? s?.wallHeight ?? 0;
+        const uids = buildWalls(this.editor, p, w, fencesOf(s), { skip: { left: !!w.left && near(l), right: !!w.right && near(r) }, gaps, height: high || undefined });
+        if (w.left && !near(l)) taken.push(l);
+        if (w.right && !near(r)) taken.push(r);
+        made.push([p, w, uids, wallSig(p, gaps), high]);
+      }
+      // The lots' settings are written after the walls (each change to the map resets the working copy), in the same undo step.
+      const lots = (this.net.lots ??= {});
+      for (const [p, w, uids, sig, high] of made) {
+        const t = (lots[p.id] ??= { at: [Math.round(p.centre.x), Math.round(p.centre.y)] });
+        delete t.boundary; delete t.fence;
+        if (Object.values(w).some(Boolean)) {
+          t.walls = Object.fromEntries(Object.entries(w).filter(([, v]) => v)); t.fences = uids; t.wallSig = sig;
+          if (high) t.wallHeight = high; else delete t.wallHeight;
+        } else { delete t.walls; delete t.fences; delete t.wallSig; delete t.wallHeight; }
+        if (Object.keys(t).length === 1) delete lots[p.id];
+      }
+      if (!Object.keys(lots).length) this.net.lots = undefined;
+      this.keep(label);
+    });
+    this.redraw();
+  }
+
+  /** After the streets are rebuilt: lots whose shape changed get their walls built again to fit. */
+  private syncWalls(): void {
+    const lots = this.net.lots;
+    if (!lots || !this.net.edges.length) return;
+    const stale = this.parcels.filter((p) => { const s = lots[p.id]; return s && hasWalls(s) && s.wallSig !== wallSig(p, this.gapsOf(p)); });
+    if (!stale.length) return;
+    this.buildWallsFor(stale, new Map(stale.map((p) => [p.id, wallsOf(lots[p.id])])), 'Walls follow the lots');
+    toast(this.editor.container, `Rebuilt the walls of ${stale.length} lot${stale.length === 1 ? '' : 's'} to fit`);
+  }
+
+  isolate(p: Parcel): void { isolateLot(this.editor, p); }
 
   /** Puts the example neighbourhood in as the working copy and builds it. */
   loadExample(): void {
@@ -153,7 +386,7 @@ export class StreetTool implements Tool {
   }
 
   down(e: PointerEvent, ndc: Vector2): void {
-    if (this.pts.length || e.button !== 0) return;
+    if (this.mode !== 'streets' || this.pts.length || e.button !== 0) return;
     const pin = this.pinAt(ndc);
     if (!pin) return;
     if (pin.kind === 'via' && e.altKey) {
@@ -198,12 +431,19 @@ export class StreetTool implements Tool {
     this.build('Move street point');
   }
   hoverAt(ndc: Vector2): void {
+    if (this.mode !== 'streets') {
+      const q = this.pointAt(ndc);
+      const id = q ? this.parcelAt(q[0], q[1])?.id ?? null : null;
+      if (id !== this.hoverId) { this.hoverId = id; this.redraw(); }
+      return;
+    }
     const p = this.pointAt(ndc);
     this.hover = p ? snapPoint(this.net, p, this.snapTol).at : null;
     this.redraw();
   }
 
   up(e: PointerEvent, ndc: Vector2): void {
+    if (this.mode !== 'streets') { this.pickLot(ndc, e); return; }
     if (this.drag) { this.drop(); return; }
     if (this.spent) { this.spent = false; return; }
     const now = performance.now();
@@ -228,6 +468,10 @@ export class StreetTool implements Tool {
   }
 
   key(e: KeyboardEvent): boolean {
+    if (this.mode !== 'streets') {
+      if (e.key === 'Escape' && this.lotId) { this.lotId = null; this.lotIds.clear(); this.redraw(); this.editor.emit('streets'); return true; }
+      return false;
+    }
     if (e.key === 'Escape' && this.drag) {
       const { pin, from } = this.drag;
       if (pin.kind === 'node') moveNode(this.net, pin.node, from); else moveVia(this.net, pin.edge, pin.k, from);
@@ -267,13 +511,47 @@ export class StreetTool implements Tool {
       line(path, mark);
       if (this.hover && !this.pts.length) mark.push(this.hover[0] - 16, this.hover[1], z, this.hover[0] + 16, this.hover[1], z, this.hover[0], this.hover[1] - 16, z, this.hover[0], this.hover[1] + 16, z);
     }
+    // Lot outlines: by type in lots mode, by zone in zones mode; the picked lot white, the one under the pointer yellow.
+    const cols: number[] = [], outline: number[] = [];
+    if (active && this.mode !== 'streets' && this.net.edges.length) {
+      const colour = (p: Parcel): [number, number, number] => {
+        if (this.lotIds.has(p.id)) return [1, 1, 1];
+        if (p.id === this.hoverId) return [1, 0.9, 0.2];
+        const s = this.net.lots?.[p.id];
+        const hex = (LOT_TYPES.find((t) => t.id === lotTypeOf(p, s))?.colour ?? '#888888');
+        const n = parseInt(hex.slice(1), 16);
+        return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+      };
+      for (const p of this.parcels) {
+        const c = colour(p);
+        for (let i = 0; i < p.poly.length; i++) {
+          const a = p.poly[i], b = p.poly[(i + 1) % p.poly.length];
+          outline.push(a.x, a.y, 64, b.x, b.y, 64);
+          cols.push(...c, ...c);
+        }
+        // The sides that have a wall: a bright line over the outline.
+        const w = wallsOf(this.net.lots?.[p.id]), q = lotCorners(p);
+        if (q && p.front && p.back) {
+          const sideLines: [Side, Vector2, Vector2][] = [['front', p.front[0], p.front[1]], ['left', p.front[0], p.back[0]], ['right', p.front[1], p.back[1]], ['back', p.back[0], p.back[1]]];
+          for (const [k, a, b] of sideLines) if (w[k]) { outline.push(a.x, a.y, 72, b.x, b.y, 72); cols.push(0.2, 0.85, 1, 0.2, 0.85, 1); }
+        }
+      }
+    }
+    {
+      const g = new BufferGeometry();
+      g.setAttribute('position', new BufferAttribute(new Float32Array(outline), 3));
+      g.setAttribute('color', new BufferAttribute(new Float32Array(cols), 3));
+      this.outline.geometry.dispose();
+      this.outline.geometry = g;
+    }
     for (const [obj, arr] of [[this.lines, seg], [this.marks, mark]] as const) {
       const g = new BufferGeometry();
       g.setAttribute('position', new BufferAttribute(new Float32Array(arr), 3));
       obj.geometry.dispose();
       obj.geometry = g;
     }
-    this.editor.status = !active ? '' : this.pts.length
+    this.editor.status = !active ? '' : this.mode === 'lots' ? `Lots: ${this.parcels.length} · click a lot to select it, click again to let go${this.lotId ? ` · ${this.lotId}` : ''}`
+      : this.pts.length
       ? `Street: ${this.pts.length} point${this.pts.length > 1 ? 's' : ''} · click to add · click on a street to join it · Enter or double-click: build · Backspace: remove a point · Esc: cancel`
       : `Streets: ${this.net.edges.length} · drag a point to move it · Shift+click the selected street: add a bend · Alt+click a bend: remove it${this.dirty ? ' · changes not built yet (Build streets in the panel)' : ''}`;
   }
