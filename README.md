@@ -5,6 +5,20 @@ See the original for the full description.
 
 New Source Engine map editor designed for Lambda Wars. Replaces individual prop and decal placement with larger paintbrush style tools. Creating streets involves placing lines instead of 3D modeling. Minimal or no brush editing with tools for drawing walls and automatic breakable wall patterns.
 
+## New in this fork
+- Street creation tool that uses displacements instead of brushes.
+  - Lots connected to streets have parameters for walls, capture zones, buildings.
+  - Parameters for filling streets with props and decals.
+- Automatically break brush based walls with different patterns.
+- Props and decals
+  - Tools for placing large groups of props and decals.
+  - Nudge tool automatically adds slight rotation variety to groups of props.
+  - Sink tool automatically lowers props, so they touch the ground and are correctly rotated.
+ 
+## In Progress
+- Ability to convert top down map images to a usable layout.
+- Intuitive layout and mission designer.
+
 ## Getting started
 
 You need Windows, [Lambda Wars](https://store.steampowered.com/app/270370/), [Node.js](https://nodejs.org/) 22 or newer
