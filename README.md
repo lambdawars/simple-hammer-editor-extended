@@ -3,7 +3,7 @@
 This is a fork of [LuukKnippenberg/simple-hammer-editor](https://github.com/LuukKnippenberg/simple-hammer-editor).
 See the original for the full description.
 
-New Source Engine map editor designed for Lambda Wars. Replaces individual prop and decal placement with larger paintbrush style tools. Creating streets involves placing lines instead of 3D modeling. Minimal or no brush editing with tools for drawing walls and automatic breakable wall patterns.
+New Source Engine map editor designed for Lambda Wars. Replaces individual prop and decal placement with larger paintbrush style tools. Creating streets involves placing lines instead of 3D modeling. Very minimal editing with tools for drawing walls and automatic breakable wall patterns.
 
 ## New in this fork
 - Street creation tool that uses displacements instead of brushes.
@@ -19,6 +19,7 @@ New Source Engine map editor designed for Lambda Wars. Replaces individual prop 
 - Ability to convert top down map images to a usable layout.
 - Intuitive layout and mission designer.
 - Simpler 3D skybox creation and editing, seamless with rest of map.
+- Automatic minimap creation.
 
 ## Getting started
 
