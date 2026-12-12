@@ -90,11 +90,10 @@ export function streetToolOptions(editor: Editor, tool: StreetTool, render: () =
   out.push(row('Surface', select(SURFACES.map((p) => [p.id, p.label] as [string, string]), net.surface ?? 'city', (v) => { net.surface = v === 'city' ? undefined : v; tool.touched('ground'); }, 'The road, kerb and pavement textures (all game textures)')));
   out.push(...textureRows(editor, tool, net));
   out.push(row('Lawn bank', num(net.verge ?? 0, (v) => { net.verge = v; tool.touched('ground'); }, { step: 16, min: 0, title: 'The grass strip between the pavement and the lots' })));
-  out.push(row('Lot depth', num(net.lotDepth ?? 840, (v) => { net.lotDepth = v; tool.touched('ground'); }, { step: 40, min: 120 })));
   out.push(row('Lot rise', num(net.lotRise ?? 0, (v) => { net.lotRise = v; tool.touched('ground'); }, { step: 4, min: 0, title: 'How much higher the lots are than the pavement, reached gradually' })));
   out.push(row('Corner radius', num(net.cornerRadius ?? 400, (v) => { net.cornerRadius = v; tool.touched('ground'); }, { step: 40, min: 80 })));
   out.push(row('Bend radius', num(net.bendRadius ?? 0, (v) => { net.bendRadius = v || undefined; tool.touched('ground'); }, { step: 40, min: 0, title: 'The tightest bend a street may have (0: automatic, from its width): sharper bends are rounded to it' })));
-  out.push(row('Driveways', toggle(!!net.driveways, ground(() => { net.driveways = net.driveways ? undefined : { lotWidth: 1100, width: 144, wing: 36 }; }), 'A driveway and dropped kerb for each lot'), net.driveways ? num(net.driveways.lotWidth ?? 1100, (v) => { net.driveways = { ...net.driveways, lotWidth: v }; tool.touched('ground'); }, { step: 100, min: 400, title: 'Lot width: the spacing of the driveways' }) : null));
+  out.push(row('Driveways', toggle(!!net.driveways, ground(() => { net.driveways = net.driveways ? undefined : { lotWidth: 1100, width: 144, wing: 36 }; }), 'A driveway and dropped kerb for each lot (lot size is in the Lots tab)')));
 
   // --- Road paint and wear (overlays with the game's own textures)
   const dt = net.detail ?? {};
@@ -188,6 +187,11 @@ function lotRows(editor: Editor, tool: StreetTool, render: () => void): HTMLElem
     }
   }
   if (picked.length) {
+    // Size. (The squares on the picked lot's sides and back can be dragged instead.)
+    if (p && !many && p.kind === 'frontage') out.push(row('Width', num(Math.round(p.width), (v) => tool.setLotWidth(p, v), { step: 64, min: 240, title: 'Moves the boundary with the next lot along the street; or drag the squares on the lot' })));
+    out.push(row('Depth', num(tool.settingsOf(picked[0].id)?.depth ?? 0, (v) => tool.setLotDepth(picked, v), { step: 64, min: 0, max: 1600, title: 'Back from the pavement; 0: as deep as the lot ground goes' })));
+    if (p && !many) out.push(h('button', { title: 'Two lots, half as wide each', onclick: () => tool.splitLot(p) }, 'Split in two'));
+    if (many) out.push(h('button', { disabled: !tool.mergeable.length, title: 'Neighbours in a row on one side of a street; the first lot\'s settings are kept', onclick: () => tool.mergeLots() }, 'Merge picked lots'));
     // What stands on each side (a choice builds at once; the sides in cyan on the outlines have a wall).
     const w0 = wallsOf(tool.settingsOf(picked[0].id));
     const same = (k: Side) => picked.every((q) => (wallsOf(tool.settingsOf(q.id))[k] ?? '') === (w0[k] ?? ''));
@@ -211,6 +215,8 @@ function lotRows(editor: Editor, tool: StreetTool, render: () => void): HTMLElem
 
   // Everything here acts on every lot along a street.
   out.push(h('h4', {}, 'All lots'));
+  out.push(row('Lot width', num(tool.net.lotWidth ?? tool.net.driveways?.lotWidth ?? 1100, (v) => tool.setLotSize(v), { step: 100, min: 400, title: 'Every lot\'s width; boundaries moved by hand, merges and splits are reset' })));
+  out.push(row('Lot depth', num(tool.net.lotDepth ?? 480, (v) => tool.setLotSize(undefined, v), { step: 40, min: 160, title: 'How far the lot ground reaches back from the pavement' })));
   out.push(row('Wall style', select([['mixed', 'Mixed walls (varies by lot)'], ...BOUNDARIES.filter(([id]) => id)], allWalls.style, (v) => { allWalls.style = v; }, 'The style "Wall every lot" builds')));
   out.push(row('Height', heightInput(allWalls.height, (v) => { allWalls.height = v; }, 'The height of the brush walls "Wall every lot" builds; 0: each style\'s own')));
   out.push(h('div.row', {},

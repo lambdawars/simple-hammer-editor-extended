@@ -6,6 +6,7 @@ import { MODEL_BOUNDS } from '../gen/poi/models.ts';
 import { VmfDocument, type MapEntity } from '../vmf/map.ts';
 import { toast } from '../ui/dom.ts';
 import { commitPlan, planBrush, planLine, planStamp, propsNear, scatteredCount, selectScatter, removeScatterNear, wallAlign, type ScatterPlan } from './props.ts';
+import { nudgeProps, propsUnder, settleProps } from './seating.ts';
 import { propPreset, MAX_LINE } from '../gen/propScatter.ts';
 import { composition } from '../gen/propCover.ts';
 import { rerollScatter, scatterFilter, scatterSettings, scatterState, scatterPreview } from '../ui/propPanel.ts';
@@ -58,6 +59,8 @@ export class ScatterTool implements Tool {
   private stamp = { anchor: null as Vector3 | null, yaw: 0, manual: false, alignAt: null as Vector3 | null };
   /** Line: the points of the stroke so far, whether the pointer is down, and a click-set start waiting for its end. */
   private line = { pts: [] as Vector3[], down: false, start: null as Vector3 | null, pending: false, moved: 0 };
+  /** A Settle or Nudge stroke: the props it has had, and its work queued in order. */
+  private adjust = { active: false, depth: 0, done: new Set<MapEntity>(), moved: 0, work: Promise.resolve() };
   /** Props from the most recent dab/stroke, so they can be selected as a group. */
   private lastMade: MapEntity[] = [];
   /** The line in the tool options that says what the brush would do here; kept up to date without redrawing the panel. */
@@ -119,6 +122,29 @@ export class ScatterTool implements Tool {
   }
 
   private get mode() { return scatterState.mode; }
+  private get adjusting() { return this.mode === 'seat' || this.mode === 'nudge'; }
+
+  /** Settles or nudges the props under the brush that this stroke has not had yet. */
+  private adjustDab(): void {
+    const s = this.adjust, mode = this.mode;
+    const ents = propsUnder(this.editor, this.point!, scatterState.radius).filter((e) => !s.done.has(e));
+    if (!ents.length) return;
+    for (const e of ents) s.done.add(e);
+    s.work = s.work.then(async () => {
+      const r = mode === 'seat' ? await settleProps(this.editor, ents, scatterState.sink) : await nudgeProps(this.editor, ents, scatterState.nudge);
+      s.moved += r.moved;
+    }).catch((e) => console.warn('[seating]', e));
+  }
+
+  private adjustEnd(): void {
+    const s = this.adjust, label = this.mode === 'seat' ? 'Settle props brush' : 'Nudge props brush', verb = this.mode === 'seat' ? 'Settled' : 'Nudged';
+    s.active = false;
+    void s.work.then(() => {
+      this.editor.history.squash(s.depth, label);
+      toast(this.editor.container, s.moved ? `${verb} ${s.moved} prop${s.moved === 1 ? '' : 's'}` : s.done.size ? 'Nothing needed to move' : 'No props under the brush', 1800);
+      this.editor.emit('selection');
+    });
+  }
 
   /** The point under the cursor on the world, if any. */
   private aim(ndc: Vector2): boolean {
@@ -234,6 +260,7 @@ export class ScatterTool implements Tool {
       this.arrow.rotation.set(0, 0, (this.stampYaw(at) * Math.PI) / 180);
       this.arrow.scale.setScalar(96);
     }
+    if (this.adjusting) { this.ring.scale.setScalar(scatterState.radius); this.tint(true); this.clearGhosts(); return; }
     const path = mode === 'line' ? this.linePath() : [];
     if (path.length >= 2) {
       this.pathLine.visible = true;
@@ -267,6 +294,7 @@ export class ScatterTool implements Tool {
   /** What the brush would do here, in words, for the tool options. */
   summary(): string {
     const mode = this.mode;
+    if (this.adjusting) return '';
     if (mode === 'line') {
       if (this.line.down) { const p = this.current(); return p ? this.describe(p) : 'Keep dragging…'; }
       if (this.line.pending) { const p = this.current(); return p ? this.describe(p) : 'Click the end of the line (Esc cancels).'; }
@@ -320,6 +348,12 @@ export class ScatterTool implements Tool {
   down(_e: PointerEvent, ndc: Vector2): void {
     if (!this.aim(ndc)) return;
     const p = this.point!;
+    if (this.adjusting) {
+      this.adjust = { active: true, depth: this.editor.history.depth, done: new Set(), moved: 0, work: Promise.resolve() };
+      this.adjustDab();
+      this.refresh();
+      return;
+    }
     if (this.mode === 'stamp') {
       this.stamp.anchor = p.clone();
       this.refresh();
@@ -338,6 +372,10 @@ export class ScatterTool implements Tool {
   }
 
   move(_e: PointerEvent, ndc: Vector2): void {
+    if (this.adjusting) {
+      if (this.adjust.active && this.aim(ndc)) { this.adjustDab(); this.refresh(); }
+      return;
+    }
     if (this.mode === 'stamp' && this.stamp.anchor) {
       if (!this.aim(ndc)) return;
       const a = this.stamp.anchor, p = this.point!;
@@ -365,6 +403,7 @@ export class ScatterTool implements Tool {
   }
 
   up(): void {
+    if (this.adjusting) { if (this.adjust.active) this.adjustEnd(); return; }
     if (this.mode === 'stamp' && this.stamp.anchor) {
       this.commitOne(`Scatter props stamp (${propPreset(scatterState.preset).label})`);
       this.stamp.anchor = null;
@@ -414,6 +453,7 @@ export class ScatterTool implements Tool {
 
   key(e: KeyboardEvent): boolean {
     const mode = this.mode;
+    if (this.adjusting) return false;
     if (e.key === 'Escape' && (this.line.pending || this.line.down)) { this.cancelLine(); this.refresh(); return true; }
     if (mode !== 'scatter') {
       if (e.key === 'm' || e.key === 'M') { scatterState.mirror = !scatterState.mirror; this.dirty = true; this.editor.emit('scatterhover'); this.refresh(); return true; }

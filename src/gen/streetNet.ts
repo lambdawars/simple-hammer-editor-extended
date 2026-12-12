@@ -73,6 +73,9 @@ function splitEdge(net: GroundNetwork, edge: number, seg: number, at: XY): numbe
   e.via = before.length ? before : undefined;
   delete e.repaves;
   delete second.repaves;
+  // (Lot boundaries are distances along the whole street: they do not carry over to its halves.)
+  delete e.lotCuts;
+  delete second.lotCuts;
   net.edges.push(second);
   return node;
 }

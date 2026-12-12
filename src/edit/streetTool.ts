@@ -1,8 +1,8 @@
 import { BufferAttribute, BufferGeometry, Group, LineBasicMaterial, LineSegments, Vector2, Vector3 } from 'three';
 import { buildGroundBudget, type GroundResult, type LotSettings } from '../gen/groundMesh.ts';
 import { groundAt } from '../gen/streetDress.ts';
-import { LOT_TYPES, inPolygon, lotTypeOf, parcelsOf, type Parcel } from '../gen/lotParcels.ts';
-import { buildHouse, buildWalls, fencesOf, hasWalls, isolateLot, lotCorners, removeHouse, sideMids, standingWalls, wallSig, wallsOf, driveGaps, mixedStyle, type Side, type Walls } from '../gen/lotWork.ts';
+import { LOT_TYPES, cutIndex, inPolygon, lotTypeOf, mergeCuts, moveCut, parcelsOf, sideCuts, splitCut, streetLength, type Parcel } from '../gen/lotParcels.ts';
+import { buildHouse, buildWalls, fencesOf, hasWalls, isolateLot, lotCorners, removeHouse, sideMids, standingWalls, wallSig, wallsOf, removeFence, driveGaps, mixedStyle, type Side, type Walls } from '../gen/lotWork.ts';
 import { fitToLots, fixZone, nextZoneId, trimApart, zonesFromLots } from '../gen/zoneShapes.ts';
 import type { CaptureTool } from './captureTool.ts';
 import type { Editor } from '../editor.ts';
@@ -53,6 +53,8 @@ export class StreetTool implements Tool {
   /** The document the working copy was taken from. */
   private doc: unknown = null;
   /** A pin being dragged: where it was, and whether it has moved. */
+  /** A lot handle being dragged, and where it would put the boundary (null until moved). */
+  private lotDrag: { kind: 'a0' | 'a1' | 'back'; value: number | null; at?: XY } | null = null;
   private drag: { pin: Pin; from: XY; moved: boolean } | null = null;
   /** The click that removed a bend is not a click on the ground too. */
   private spent = false;
@@ -112,6 +114,8 @@ export class StreetTool implements Tool {
       toast(this.editor.container, `Dressed the streets: ${n} props`);
     } else this.editor.history.group(label, () => {
       // (One undo step: the ground, and the walls refitted to it.)
+      const walled = () => new Set(Object.values(this.net.lots ?? {}).flatMap(fencesOf));
+      const had = walled();
       const t0 = performance.now();
       const r = applyStreets(this.editor, this.net, label);
       if (this.net.edges.length) {
@@ -121,6 +125,9 @@ export class StreetTool implements Tool {
         else toast(this.editor.container, `Built ${r.brushes} displacements and ${r.props} props in ${Math.round((performance.now() - t0) / 100) / 10} s${eased.length ? ` · to stay under the engine's displacement limit: ${eased.join(', ')}` : ''}`, eased.length ? 7000 : 4500);
       }
       this.reload();
+      // Walls whose lot is gone go with it.
+      const have = walled();
+      for (const u of had) if (!have.has(u)) removeFence(this.editor, u);
       this.syncWalls();
     });
     this.reload();
@@ -145,7 +152,7 @@ export class StreetTool implements Tool {
   /** The built ground and its lots for the working network, worked out when first wanted and kept until the streets change. */
   lotData(): { result: GroundResult; parcels: Parcel[] } {
     const n = this.net;
-    const key = JSON.stringify({ ...n, lots: Object.entries(n.lots ?? {}).filter(([, q]) => q.driveway === false || q.type).map(([id, q]) => [id, q.driveway, q.type]), dress: undefined, detail: undefined, surface: undefined, textures: undefined, texScale: undefined });
+    const key = JSON.stringify({ ...n, lots: Object.entries(n.lots ?? {}).filter(([, q]) => q.driveway === false || q.type || q.depth).map(([id, q]) => [id, q.driveway, q.type, q.depth]), dress: undefined, detail: undefined, surface: undefined, textures: undefined, texScale: undefined });
     if (this.lotCache?.key !== key) {
       const result = buildGroundBudget(n);
       this.lotCache = { key, result, parcels: parcelsOf(n, result) };
@@ -333,6 +340,114 @@ export class StreetTool implements Tool {
     toast(this.editor.container, `Rebuilt the walls of ${stale.length} lot${stale.length === 1 ? '' : 's'} to fit`);
   }
 
+  // --- Lot size and shape -----------------------------------------------------------------------------------
+
+  /** The width and depth every lot starts with. Changing the width drops the boundaries set by hand. */
+  setLotSize(width?: number, depth?: number): void {
+    if (width) { this.net.lotWidth = width; for (const e of this.net.edges) delete e.lotCuts; }
+    if (depth) this.net.lotDepth = depth;
+    this.lotsChanged('Lot size');
+  }
+
+  /** These lots' own depth (0: as deep as the lot ground goes). */
+  setLotDepth(parcels: Parcel[], depth: number): void {
+    const lots = (this.net.lots ??= {});
+    for (const p of parcels) {
+      const t = (lots[p.id] ??= { at: [Math.round(p.centre.x), Math.round(p.centre.y)] });
+      if (depth) t.depth = Math.max(160, depth); else delete t.depth;
+      if (Object.keys(t).length === 1) delete lots[p.id];
+    }
+    // (The ground stays as it is: only the lots' outlines, and so their walls, change.)
+    this.editor.history.group('Lot depth', () => { this.keep('Lot depth'); this.syncWalls(); });
+    this.redraw();
+    this.editor.emit('streets');
+  }
+
+  /** This lot's own width: the boundary it shares with the next lot along the street moves (the last lot's end). */
+  setLotWidth(p: Parcel, width: number): void {
+    const g = this.lotData().result, n = cutIndex(this.net, g, p), cuts = sideCuts(this.net, g, p.edge, p.side!);
+    moveCut(cuts, n + 1, cuts[n] + width, streetLength(g, p.edge));
+    this.lotsChanged('Lot width', `${p.edge}:${p.side}:${n}`);
+  }
+
+  /** The picked lots that can be merged: neighbours in a row on one side of a street (else empty). */
+  get mergeable(): Parcel[] {
+    const l = this.picked.filter((p) => p.kind === 'frontage').sort((a, b) => a.slot - b.slot);
+    const ok = l.length > 1 && l.length === this.lotIds.size && l.every((p, i) => p.edge === l[0].edge && p.side === l[0].side && p.slot === l[0].slot + i);
+    return ok ? l : [];
+  }
+
+  mergeLots(): void {
+    const l = this.mergeable;
+    if (!l.length) { toast(this.editor.container, 'Only neighbours along one side of a street can be merged'); return; }
+    const g = this.lotData().result, { edge, side } = l[0];
+    const from = cutIndex(this.net, g, l[0]), to = cutIndex(this.net, g, l[l.length - 1]);
+    sideCuts(this.net, g, edge, side!);
+    const gone = mergeCuts(this.net, edge, side!, from, to);
+    this.groundDirty = true;
+    this.lotsChanged('Merge lots', `${edge}:${side}:${from}`, gone.flatMap(fencesOf));
+  }
+
+  splitLot(p: Parcel): void {
+    const g = this.lotData().result, n = cutIndex(this.net, g, p);
+    sideCuts(this.net, g, p.edge, p.side!);
+    if (!splitCut(this.net, p.edge, p.side!, n)) { toast(this.editor.container, 'This lot is too narrow to split'); return; }
+    this.lotsChanged('Split lot', `${p.edge}:${p.side}:${n}`);
+  }
+
+  /** Rebuilds the streets after lot boundaries changed, keeping `pick` picked; `remove` are fences of lots that went. */
+  private lotsChanged(label: string, pick?: string, remove: string[] = []): void {
+    // (Marked before anything changes the map, so the working copy is not read back over the change.)
+    this.groundDirty = true;
+    this.editor.history.group(label, () => {
+      for (const u of remove) removeFence(this.editor, u);
+      this.build(label);
+    });
+    if (pick) { this.lotId = pick; this.lotIds = new Set([pick]); }
+    this.redraw();
+    this.editor.emit('streets');
+  }
+
+  /** The drag handles of the picked lot: its two side boundaries and its back. */
+  private lotHandles(): { kind: 'a0' | 'a1' | 'back'; at: Vector2 }[] {
+    const p = this.mode === 'lots' && this.lotIds.size === 1 ? this.lot : null;
+    if (!p?.front || !p.back) return [];
+    const mid = (a: Vector2, b: Vector2) => a.clone().add(b).multiplyScalar(0.5);
+    return [{ kind: 'a0', at: mid(p.front[0], p.back[0]) }, { kind: 'a1', at: mid(p.front[1], p.back[1]) }, { kind: 'back', at: mid(p.back[0], p.back[1]) }];
+  }
+
+  /** The distance along a street of the point on it nearest `q`. */
+  private arcAt(edge: number, q: XY): number {
+    const rows = this.lotData().result.streets.find((s) => s.edge === edge)?.rows ?? [];
+    let best = 0, bd = Infinity, along = 0;
+    for (let k = 0; k + 1 < rows.length; k++) {
+      const a = rows[k].C, b = rows[k + 1].C, len = a.distanceTo(b) || 1;
+      const t = Math.max(0, Math.min(1, ((q[0] - a.x) * (b.x - a.x) + (q[1] - a.y) * (b.y - a.y)) / (len * len)));
+      const d = Math.hypot(a.x + (b.x - a.x) * t - q[0], a.y + (b.y - a.y) * t - q[1]);
+      if (d < bd) { bd = d; best = along + t * len; }
+      along += len;
+    }
+    return best;
+  }
+
+  /** Where the dragged handle would put the boundary: a distance along the street, or a depth. */
+  private lotDragValue(q: XY): number {
+    const p = this.lot!;
+    if (this.lotDrag!.kind !== 'back') return Math.round(this.arcAt(p.edge, q));
+    const front = p.front![0].clone().add(p.front![1]).multiplyScalar(0.5);
+    return Math.max(160, Math.min(1600, Math.round(((q[0] - front.x) * p.out.x + (q[1] - front.y) * p.out.y) / 16) * 16));
+  }
+
+  private dropLot(): void {
+    const d = this.lotDrag!, p = this.lot;
+    this.lotDrag = null;
+    if (!p || d.value === null) { this.redraw(); return; }
+    if (d.kind === 'back') { this.setLotDepth([p], d.value); return; }
+    const g = this.lotData().result, n = cutIndex(this.net, g, p), cuts = sideCuts(this.net, g, p.edge, p.side!);
+    moveCut(cuts, d.kind === 'a0' ? n : n + 1, d.value, streetLength(g, p.edge));
+    this.lotsChanged('Move lot boundary', `${p.edge}:${p.side}:${n}`);
+  }
+
   isolate(p: Parcel): void { isolateLot(this.editor, p); }
 
   /** Puts the example neighbourhood in as the working copy and builds it. */
@@ -386,7 +501,14 @@ export class StreetTool implements Tool {
   }
 
   down(e: PointerEvent, ndc: Vector2): void {
-    if (this.mode !== 'streets' || this.pts.length || e.button !== 0) return;
+    if (e.button !== 0) return;
+    if (this.mode === 'lots') {
+      const ray = this.editor.raycaster(ndc).ray;
+      const hit = this.lotHandles().find((h) => { const p = new Vector3(h.at.x, h.at.y, 72); return ray.distanceToPoint(p) < Math.max(36, ray.origin.distanceTo(p) * 0.022); });
+      if (hit) this.lotDrag = { kind: hit.kind, value: null };
+      return;
+    }
+    if (this.mode !== 'streets' || this.pts.length) return;
     const pin = this.pinAt(ndc);
     if (!pin) return;
     if (pin.kind === 'via' && e.altKey) {
@@ -400,6 +522,11 @@ export class StreetTool implements Tool {
   }
 
   move(_e: PointerEvent, ndc: Vector2): void {
+    if (this.lotDrag) {
+      const q = this.pointAt(ndc);
+      if (q) { this.lotDrag.value = this.lotDragValue(q); this.lotDrag.at = q; this.redraw(); }
+      return;
+    }
     if (!this.drag) { this.hoverAt(ndc); return; }
     const p = this.pointAt(ndc);
     if (!p) return;
@@ -443,6 +570,7 @@ export class StreetTool implements Tool {
   }
 
   up(e: PointerEvent, ndc: Vector2): void {
+    if (this.lotDrag) { this.dropLot(); return; }
     if (this.mode !== 'streets') { this.pickLot(ndc, e); return; }
     if (this.drag) { this.drop(); return; }
     if (this.spent) { this.spent = false; return; }
@@ -543,6 +671,12 @@ export class StreetTool implements Tool {
       g.setAttribute('color', new BufferAttribute(new Float32Array(cols), 3));
       this.outline.geometry.dispose();
       this.outline.geometry = g;
+    }
+    if (active) {
+      for (const h of this.lotHandles()) { const r = 24, { x, y } = h.at; mark.push(x - r, y - r, 72, x + r, y - r, 72, x + r, y - r, 72, x + r, y + r, 72, x + r, y + r, 72, x - r, y + r, 72, x - r, y + r, 72, x - r, y - r, 72); }
+      // While dragging: a line from the lot's middle to where the boundary will go.
+      const p = this.lotDrag?.at ? this.lot : null;
+      if (p && this.lotDrag?.at) mark.push(p.centre.x, p.centre.y, 72, this.lotDrag.at[0], this.lotDrag.at[1], 72);
     }
     for (const [obj, arr] of [[this.lines, seg], [this.marks, mark]] as const) {
       const g = new BufferGeometry();

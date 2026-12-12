@@ -2,13 +2,21 @@ import type { Editor } from '../editor.ts';
 import { h, toast } from './dom.ts';
 import { faceKind } from '../gen/dressing.ts';
 import { MAX_AMOUNT, MAX_PROPS, PROP_PRESETS, coverChoices, propPreset, type CoverFilter } from '../gen/propScatter.ts';
+import { Box3, Vector3 } from 'three';
+import type { NudgeAmounts } from '../gen/seat.ts';
+import { findPropFaults, isProp, lockProps, nudgeProps, settleProps, type PropFault } from '../edit/seating.ts';
 import { PROPS_KEY, propsOn, removeScatter, scatterNow, scatteredCount, type PropResult, type PropSettings } from '../edit/props.ts';
 import type { DressTarget } from '../edit/dress.ts';
 
 /** Settings kept while the selection changes, shared by the tool options, the inspector and fences. */
 /** How the Scatter props tool works: a circle over an area, one group stamped and turned, or a line along a stroke. */
-export type ScatterMode = 'scatter' | 'stamp' | 'line';
-const state = { preset: 'alley', amount: 2, cover: 2, seed: 1, radius: 384, lock: false, preview: true, synced: '', mode: 'scatter' as ScatterMode, shape: 'any' as 'any' | 'linear' | 'round', comp: '', mirror: false };
+export type ScatterMode = 'scatter' | 'stamp' | 'line' | 'seat' | 'nudge';
+const state = { preset: 'alley', amount: 2, cover: 2, seed: 1, radius: 384, lock: false, preview: true, synced: '', mode: 'scatter' as ScatterMode, shape: 'any' as 'any' | 'linear' | 'round', comp: '', mirror: false,
+  /** Settle: how much further than touching props are pushed into the ground. */
+  sink: 0,
+  nudge: { turn: 25, move: 8, tilt: 3, sink: 2, skin: false } as NudgeAmounts,
+  /** What the last check of the whole map found (null: not checked). */
+  faults: null as PropFault[] | null };
 export const scatterState = state;
 export const scatterSettings = (): PropSettings => ({ preset: state.preset, seed: state.seed, amount: state.amount, cover: state.cover });
 /** Which compositions the tool may lay (a line is always linear). */
@@ -43,6 +51,59 @@ export function rerollScatter(editor: Editor, targets: DressTarget[] = []): Prop
   return null;
 }
 
+/** The controls of the two modes that change props already there. */
+function adjustControls(editor: Editor, mode: 'seat' | 'nudge', changed: () => void): HTMLElement[] {
+  const rows: HTMLElement[] = [];
+  const slider = (label: string, value: number, max: number, step: number, unit: string, title: string, set: (v: number) => void) => {
+    const input = h('input', { type: 'range', min: '0', max: String(max), step: String(step), value: String(value) }) as HTMLInputElement;
+    const shown = h('span.muted', {}, `${value}${unit}`);
+    input.oninput = () => { set(Number(input.value)); shown.textContent = `${input.value}${unit}`; };
+    return h('div.row', { title }, h('span', {}, label), input, shown);
+  };
+  const selected = () => [...editor.selection.entities].filter(isProp);
+  const count = (n: number) => `${n} prop${n === 1 ? '' : 's'}`;
+  rows.push(h('p.hint', {}, mode === 'seat'
+    ? 'Drag over props to seat them: trees, stumps and posts stand upright and sink in; crates and debris lie along the slope. Props on a wall stay.'
+    : 'Drag over props: each turns and shifts a little once per stroke, stays out of walls and other props, and is seated again.'));
+  rows.push(slider('Radius', state.radius, 1024, 32, '', 'Brush radius in Hammer units', (v) => { state.radius = Math.max(64, v); editor.emit('scatterpreview'); }));
+  if (mode === 'seat') rows.push(slider('Extra sink', state.sink, 16, 1, '', 'Push props this much further into the ground', (v) => { state.sink = v; }));
+  else {
+    const n = state.nudge;
+    rows.push(slider('Turn', n.turn, 180, 5, '°', 'Most a prop turns, either way', (v) => { n.turn = v; }));
+    rows.push(slider('Move', n.move, 48, 1, '', 'Most a prop shifts, in units', (v) => { n.move = v; }));
+    rows.push(slider('Lean', n.tilt, 12, 1, '°', 'Most a prop leans off the ground\'s own angle', (v) => { n.tilt = v; }));
+    rows.push(slider('Sink', n.sink, 8, 1, '', 'Most a prop is pushed into the ground', (v) => { n.sink = v; }));
+    const skin = h('input', { type: 'checkbox', checked: n.skin }) as HTMLInputElement;
+    skin.onchange = () => { n.skin = skin.checked; };
+    rows.push(h('label.row', { title: 'Pick a random skin on models that have several' }, h('span', {}, 'Vary skins'), skin));
+  }
+  const apply = () => {
+    const ents = selected();
+    if (!ents.length) { toast(editor.container, 'Select some props first'); return; }
+    if (mode === 'seat') void settleProps(editor, ents, state.sink).then((r) => toast(editor.container, `Settled ${count(r.moved)}${r.hung ? `; ${r.hung} on walls left` : ''}${r.locked ? `; ${r.locked} locked` : ''}`));
+    else void nudgeProps(editor, ents, state.nudge).then((r) => toast(editor.container, `Nudged ${count(r.moved)}${r.skipped ? `; ${r.skipped} left as they are` : ''}`));
+  };
+  const lock = (on: boolean) => { const n = lockProps(editor, selected(), on); toast(editor.container, n ? `${on ? 'Locked' : 'Unlocked'} ${count(n)}` : 'Select some props first'); };
+  rows.push(h('div.row', {}, h('button', { title: 'The same, on the selected props', onclick: apply }, mode === 'seat' ? 'Settle selection' : 'Nudge selection')));
+  rows.push(h('div.row', {}, h('button', { title: 'Settle and Nudge leave locked props alone', onclick: () => lock(true) }, 'Lock selection'), h('button', { onclick: () => lock(false) }, 'Unlock')));
+  if (mode === 'seat') {
+    const check = () => void findPropFaults(editor).then((f) => { state.faults = f; changed(); });
+    rows.push(h('div.row', {}, h('button.primary', { title: 'Find every prop with part of its base in the air, or sunk far in', onclick: check }, 'Check all props')));
+    const f = state.faults?.filter((x) => editor.doc.entities.includes(x.entity));
+    if (f) {
+      rows.push(h('p.hint', {}, f.length ? `${count(f.length)} floating or buried${f.length > 12 ? ' (the worst 12 are listed)' : ''}. Click one to go to it.` : 'No floating or buried props.'));
+      for (const x of f.slice(0, 12)) rows.push(h('button.prop-fault', { onclick: () => {
+        editor.selection.set([], [x.entity]);
+        const o = x.entity.origin!;
+        editor.frameBox(new Box3().setFromCenterAndSize(o, new Vector3(192, 192, 128)));
+        editor.emit('selection');
+      } }, `${x.model.slice(x.model.lastIndexOf('/') + 1)}: ${x.kind} ${x.by}`));
+      if (f.length) rows.push(h('div.row', {}, h('button', { onclick: () => void settleProps(editor, f.map((x) => x.entity), state.sink).then((r) => { toast(editor.container, `Settled ${count(r.moved)}`); check(); }) }, 'Settle all of these')));
+    }
+  }
+  return rows;
+}
+
 /** Preset cards, amount, layout and preview: the controls shared by the tool options and the inspector. */
 export function scatterControls(editor: Editor, targets: DressTarget[], run: () => void, changed: () => void, opts: { compact?: boolean; modes?: boolean; noCover?: boolean; summaryEl?: HTMLElement; live?: boolean; has?: boolean; count?: number; onSelect?: () => number; reroll?: () => void } = {}): HTMLElement[] {
   const preset = propPreset(state.preset);
@@ -56,6 +117,8 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
       ['scatter', '◌ Scatter', 'Drag a circle over an area: groups are laid inside it (Space rerolls under it)'],
       ['stamp', '✚ Stamp', 'Click to place one group; drag to turn it; , and . turn it 15°; M mirrors it'],
       ['line', '╱ Line', 'Drag a stroke, or click a start and an end: a line of cover along it; M puts it on the other side'],
+      ['seat', '⤓ Settle', 'Brush over props (yours or scattered) to seat them on the ground'],
+      ['nudge', '✥ Nudge', 'Brush over props to turn and shift each a little'],
     ];
     rows.push(h('div.seg.prop-modes', {}, ...MODES.map(([id, label, title]) => {
       const b = h('button', { title, onclick: () => { state.mode = id; if (id === 'line' && state.shape === 'round') state.shape = 'any'; state.comp = ''; editor.emit('scatterpreview'); changed(); } }, label);
@@ -64,6 +127,7 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
       return b;
     })));
   }
+  if (mode === 'seat' || mode === 'nudge') return [...rows, ...adjustControls(editor, mode, changed)];
   const presets = h('div.prop-presets', {}, ...PROP_PRESETS.map((p) => {
     const b = h('button.prop-preset', {
       title: p.hint, 'aria-pressed': String(p.id === state.preset),

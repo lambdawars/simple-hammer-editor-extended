@@ -5,7 +5,7 @@
  * be selected, edited in isolation, built on, and grouped into capture zones.
  */
 import { Vector2 } from 'three';
-import { defaultProfile, lotSlot, type GroundNetwork, type GroundResult, type LotSettings, type LotType } from './groundMesh.ts';
+import { defaultProfile, lotStretches, type GroundNetwork, type GroundResult, type LotSettings, type LotType } from './groundMesh.ts';
 import { groundAt } from './streetDress.ts';
 
 export interface Parcel {
@@ -88,21 +88,21 @@ export function parcelsOf(net: GroundNetwork, g: GroundResult): Parcel[] {
         const outDir = edge.clone().sub(c).normalize();
         return { p: edge.addScaledVector(outDir, kerb + pave), out: outDir, tangent: rows[k + 1].C.clone().sub(rows[k].C).normalize() };
       };
-      for (let n = 0; ; n++) {
-        // The slots the driveways use: a slot is there while its middle is 450 from the street's end; its ends stay clear of the junctions.
-        const sc = lotSlot(n, side, lotW), a0 = Math.max(300, sc - lotW / 2), a1 = Math.min(sc + lotW / 2, total - 300);
-        if (sc > total - 450) break;
-        if (a1 - a0 < lotW * 0.4) continue;
+      // The same stretches the driveways use.
+      for (const { n, a0, a1, mid: sc } of lotStretches(net.edges[s.edge].lotCuts?.[side], side, lotW, total)) {
+        const own = net.lots?.[`${s.edge}:${side}:${n}`]?.depth;
         const f0 = frontAt(a0), f1 = frontAt(a1), fm = frontAt(sc);
         // How deep the lot ground goes: probe in from three places along the front while it is lawn or lot.
         let depth = Infinity;
         for (const t of [0.15, 0.5, 0.85]) {
           const p = f0.p.clone().lerp(f1.p, t), o = f0.out.clone().lerp(f1.out, t).normalize();
           let d = 0;
-          for (let r = 14; r <= lotDepth + 60; r += 30) {
+          // (A lot given its own depth may reach into the open ground in the block's middle.)
+          const limit = own ?? lotDepth + 60;
+          for (let r = 14; r <= limit; r += 30) {
             const hit = groundAt(g.patches, p.x + o.x * r, p.y + o.y * r);
-            if (!hit || (hit.patch.kind !== 'verge' && hit.patch.kind !== 'lot')) break;
-            d = r;
+            if (!hit || (hit.patch.kind !== 'verge' && hit.patch.kind !== 'lot' && !(own && hit.patch.kind === 'core'))) break;
+            d = own && r + 30 > limit ? limit : r;
           }
           depth = Math.min(depth, d);
         }
@@ -138,6 +138,72 @@ export function parcelsOf(net: GroundNetwork, g: GroundResult): Parcel[] {
   return out;
 }
 
+// --- Changing lot boundaries --------------------------------------------------------------------------------
+
+type Side = 'L' | 'R';
+/** A street's length, as built. */
+export function streetLength(g: GroundResult, edge: number): number {
+  const rows = g.streets.find((s) => s.edge === edge)?.rows ?? [];
+  let t = 0;
+  for (let k = 1; k < rows.length; k++) t += rows[k].C.distanceTo(rows[k - 1].C);
+  return t;
+}
+
+/** Renumbers the settings of one street side's lots (`to` gives the new number, or null to drop); returns the dropped ones. */
+function renumber(net: GroundNetwork, edge: number, side: Side, to: (n: number) => number | null): LotSettings[] {
+  const out: Record<string, LotSettings> = {}, dropped: LotSettings[] = [];
+  for (const [id, s] of Object.entries(net.lots ?? {})) {
+    const [e, d, n] = id.split(':');
+    if (e !== String(edge) || d !== side) { out[id] = s; continue; }
+    const m = to(Number(n));
+    if (m === null) dropped.push(s); else out[`${edge}:${side}:${m}`] = s;
+  }
+  if (net.lots) net.lots = Object.keys(out).length ? out : undefined;
+  return dropped;
+}
+
+/** A side's lot boundaries, set from its even slots the first time one is changed (lot `n` is then between cuts n and n+1). */
+export function sideCuts(net: GroundNetwork, g: GroundResult, edge: number, side: Side): number[] {
+  const e = net.edges[edge], have = e.lotCuts?.[side];
+  if (have) return have;
+  const slots = lotStretches(undefined, side, net.lotWidth ?? net.driveways?.lotWidth ?? 1100, streetLength(g, edge));
+  if (!slots.length) return [];
+  const cuts = [Math.round(slots[0].a0), ...slots.map((q) => Math.round(q.a1))];
+  renumber(net, edge, side, (n) => (n >= slots[0].n ? n - slots[0].n : null));
+  e.lotCuts = { ...e.lotCuts, [side]: cuts };
+  return cuts;
+}
+
+/** The number a lot has once its side has boundaries of its own (see `sideCuts`). */
+export function cutIndex(net: GroundNetwork, g: GroundResult, p: Parcel): number {
+  if (net.edges[p.edge].lotCuts?.[p.side!]) return p.slot;
+  const first = lotStretches(undefined, p.side!, net.lotWidth ?? net.driveways?.lotWidth ?? 1100, streetLength(g, p.edge))[0];
+  return p.slot - (first?.n ?? 0);
+}
+
+export const MIN_LOT_WIDTH = 240;
+
+/** Moves boundary `k` of a side, keeping the lots beside it at least `MIN_LOT_WIDTH` wide and off the junctions. */
+export function moveCut(cuts: number[], k: number, to: number, total: number): void {
+  const lo = k > 0 ? cuts[k - 1] + MIN_LOT_WIDTH : 300, hi = k + 1 < cuts.length ? cuts[k + 1] - MIN_LOT_WIDTH : total - 300;
+  if (hi >= lo) cuts[k] = Math.round(Math.max(lo, Math.min(hi, to)));
+}
+
+/** Joins lots `from`..`to` of a side into one, which keeps the first one's settings; returns the settings the others had. */
+export function mergeCuts(net: GroundNetwork, edge: number, side: Side, from: number, to: number): LotSettings[] {
+  net.edges[edge].lotCuts![side]!.splice(from + 1, to - from);
+  return renumber(net, edge, side, (n) => (n <= from ? n : n <= to ? null : n - (to - from)));
+}
+
+/** Halves lot `n` of a side; false when it is too narrow. */
+export function splitCut(net: GroundNetwork, edge: number, side: Side, n: number): boolean {
+  const cuts = net.edges[edge].lotCuts![side]!;
+  if (cuts[n + 1] - cuts[n] < MIN_LOT_WIDTH * 2) return false;
+  cuts.splice(n + 1, 0, Math.round((cuts[n] + cuts[n + 1]) / 2));
+  renumber(net, edge, side, (m) => (m <= n ? m : m + 1));
+  return true;
+}
+
 /**
  * Moves the settings given to lots over to the lots of a rebuilt network: by id when the lot is still about where it was, else to
  * the nearest lot of the same kind within 350 units. Settings with no lot left to hold them are dropped (their count is returned).
@@ -150,7 +216,7 @@ export function reconcileLots(lots: Record<string, LotSettings> | undefined, par
   const left: [string, LotSettings][] = [];
   for (const [id, s] of Object.entries(lots)) {
     const p = byId.get(id);
-    if (p && Math.hypot(p.centre.x - s.at[0], p.centre.y - s.at[1]) < 500) out[id] = { ...s, at: [Math.round(p.centre.x), Math.round(p.centre.y)] };
+    if (p && (Math.hypot(p.centre.x - s.at[0], p.centre.y - s.at[1]) < 500 || inPolygon(p.poly, s.at[0], s.at[1]))) out[id] = { ...s, at: [Math.round(p.centre.x), Math.round(p.centre.y)] };
     else left.push([id, s]);
   }
   const kind = (id: string) => (id.startsWith('core:') ? 'core' : 'frontage');

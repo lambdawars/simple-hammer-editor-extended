@@ -86,6 +86,8 @@ export interface LotSettings {
   wallSig?: string;
   /** The height of the lot's brush walls (none: each style's own). */
   wallHeight?: number;
+  /** This lot's own depth, back from the pavement (none: as deep as the lot ground goes). */
+  depth?: number;
   /** Older maps: one style for the sides and back, and one fence. */
   boundary?: string;
   fence?: string;
@@ -95,6 +97,27 @@ export interface LotSettings {
 
 /** The distance along a street, from its first end, of the middle of lot slot `n` on a side (the right side's lots are offset half a lot). */
 export const lotSlot = (n: number, side: 'L' | 'R', lotW: number): number => 450 + (n + 0.5) * lotW + (side === 'R' ? lotW * 0.5 : 0);
+
+/** A lot's stretch of a street side: its number, where it starts and ends along the street, and its middle. */
+export interface LotStretch { n: number; a0: number; a1: number; mid: number }
+
+/** The lots' stretches along one side of a street `total` long: between the boundaries set by hand, else even slots of `lotW`. */
+export function lotStretches(cuts: number[] | undefined, side: 'L' | 'R', lotW: number, total: number): LotStretch[] {
+  const out: LotStretch[] = [];
+  if (cuts) {
+    for (let n = 0; n + 1 < cuts.length; n++) {
+      const a0 = Math.max(300, cuts[n]), a1 = Math.min(cuts[n + 1], total - 300);
+      if (a1 - a0 >= 160) out.push({ n, a0, a1, mid: (a0 + a1) / 2 });
+    }
+    return out;
+  }
+  for (let n = 0; ; n++) {
+    // A slot is there while its middle is 450 from the street's end; its ends stay clear of the junctions.
+    const mid = lotSlot(n, side, lotW), a0 = Math.max(300, mid - lotW / 2), a1 = Math.min(mid + lotW / 2, total - 300);
+    if (mid > total - 450) return out;
+    if (a1 - a0 >= lotW * 0.4) out.push({ n, a0, a1, mid });
+  }
+}
 
 /** What the street dressing lays (see streetDress.ts). A street's own settings override the network's. */
 export type DressKind = 'lamp' | 'tree' | 'bush' | 'car' | 'bin' | 'bench';
@@ -109,6 +132,8 @@ export interface DressConfig {
 }
 
 export interface GroundEdge {
+  /** Lot boundaries set by hand, per side, as distances along the street (none: even slots of the lot width). */
+  lotCuts?: { L?: number[]; R?: number[] };
   /** Street dressing for this street, over the network's. */
   dress?: DressConfig;
   /** The standard size it was made from (`streetWidths.ts`), for the panel. */
@@ -763,9 +788,16 @@ export function buildGround(net: GroundNetwork): GroundResult {
         if (!blockSides.has(`${i}:${side}`)) continue;
         const list: Drive[] = [];
         const jitter = (n: number) => ((Math.imul(i * 31 + n * 17 + (side === 'L' ? 0 : 7), 2654435761) >>> 8) % 1000) / 1000 - 0.5;
-        for (let n = 0; ; n++) {
+        const cuts = net.edges[i].lotCuts?.[side];
+        const places: [number, number][] = [];
+        if (cuts) for (const q of lotStretches(cuts, side, lotW, total)) {
+          if (q.a1 - q.a0 >= dw + wing * 2 + 48) places.push([q.n, q.mid + jitter(q.n) * (q.a1 - q.a0) * 0.3]);
+        } else for (let n = 0; ; n++) {
           const s = lotSlot(n, side, lotW) + jitter(n) * lotW * 0.3;
           if (s > total - 450) break;
+          places.push([n, s]);
+        }
+        for (const [n, s] of places) {
           if (n % every) continue;
           // A lot without a driveway (set on the lot, or a park, plaza or parking lot).
           const lot = net.lots?.[`${i}:${side}:${n}`];

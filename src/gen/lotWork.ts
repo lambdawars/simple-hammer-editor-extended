@@ -37,6 +37,11 @@ export const hasFence = (editor: Editor, uid: string | undefined) => !!fenceWith
 /** Whether any of the lot's fences is still in the map. */
 export const standingWalls = (editor: Editor, s: LotSettings | undefined) => fencesOf(s).some((u) => !!fenceWith(editor, u));
 
+export function removeFence(editor: Editor, uid: string): void {
+  const e = fenceWith(editor, uid);
+  if (e) deleteFence(editor, e);
+}
+
 /** Builds a house on a frontage lot, set back from the pavement and turned to face the street; returns its uid (or null when the lot has no frontage). */
 export function buildHouse(editor: Editor, p: Parcel, previous?: string, seed = Date.now() % 100000): string | null {
   if (!p.front) return null;

@@ -133,3 +133,21 @@ lays at the cursor, Shift+A selects, Delete removes under the brush.
 
 - Corners (props that fill the angle where two walls meet) and doorways kept clear.
 - Keeping paths clear for units: props check brushes and props, not the navigation.
+
+## Settle and Nudge
+
+Two more modes of the Scatter props tool (7), for any prop in the map, placed by hand or scattered
+(`src/gen/seat.ts`, `src/edit/seating.ts`). Drag the radius brush over props, or use the buttons on a selection.
+
+- **Settle** seats each prop by the base of its model, not its middle. Trees, stumps, posts, lamps and signs (told by
+  the model's name) stay upright and sink until the downhill edge is in the ground; other things lie along the slope. A
+  prop already tipped or leaning only moves up or down. *Extra sink* pushes them further in.
+- **Nudge** turns, shifts, leans and sinks each prop a little, once per stroke, keeps it out of walls and other props,
+  and seats it again. *Vary skins* picks a random skin where a model has several.
+- **Left alone:** props hung on a wall, and props locked with **Lock selection**. A prop stacked on another goes where
+  that one goes.
+- **Check all props** lists those with part of their base in the air or sunk far in; click one to go to it.
+
+Ground means brushes and displacements: a prop is not seated onto a rock or slab that is itself a prop, unless it was
+already resting on it. Upright or lying is judged from the model's name, so look over unusual models.
+

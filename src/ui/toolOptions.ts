@@ -30,7 +30,7 @@ const HINTS = {
   entity: 'Click a surface to place · Alt+click an entity to copy its class',
   kit: 'Click a surface to place · settings in the Mission tab',
   decal: 'Click a wall or floor to place · Tab next recent decal',
-  scatter: 'Scatter: drag a circle over an area · Stamp: click a group, drag to turn it · Line: drag a stroke, or click start then end · Space gives a new layout · Shift+A selects, Delete removes (Scatter)',
+  scatter: 'Scatter: drag a circle over an area · Stamp: click a group, drag to turn it · Line: drag a stroke, or click start then end · Space gives a new layout · Shift+A selects, Delete removes (Scatter) · Settle and Nudge: drag over props',
   road: 'Click points · snaps onto roads to join them · Enter or double-click builds · Backspace removes a point',
   powerline: 'Click points along the route · Enter or double-click places poles and wires',
   sound: 'Click to place · turn on Audio in the top bar to hear the map',
