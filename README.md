@@ -1,28 +1,9 @@
-# simple-hammer-editor
-
-Mapping for **Lambda Wars** (Source Engine) with far less Hammer work: draw what you want, and the editor builds the
-geometry and places the detail. It runs in the browser and saves ordinary `.vmf` files, so Hammer can still open them.
+# Simple Hamer Editor...simpler
 
 This is a fork of [LuukKnippenberg/simple-hammer-editor](https://github.com/LuukKnippenberg/simple-hammer-editor).
-See the original for the full description of the base editor. This page covers where the fork is heading.
+See the original for the full description.
 
-## How it changes mapping
-
-| Instead of | You | Status |
-|---|---|---|
-| Rebuilding a plan brush by brush | Draw the layout and generate the map | Working |
-| Tracing a plan or map image by hand | Turn the image into a map automatically | **Planned** |
-| Modelling every street | Click out streets and drag them into shape: curves, kerbs, pavements, junctions, driveways | Working |
-| Splitting and walling land by hand | Resize, merge, split and wall the lots along the streets | Working |
-| Placing props and decals one at a time | Brush groups of props and decals over surfaces | Working |
-| Rotating props and fixing floating ones by eye | Brush to settle them on the ground, or nudge them for variety | Working, new |
-| Building fences from brushes and models | Draw a line | Working |
-| Carving damaged walls | Break a wall the way its material breaks | Working |
-| Wiring missions entity by entity | Plan objectives and flow visually | **In development** |
-
-The goal is little or no brush editing. It's still there when you need it.
-
-The street, lot and prop settling tools are new: tested in the editor, not yet in a compiled map.
+New Source Engine map editor designed for Lambda Wars. Replaces individual prop and decal placement with larger paintbrush style tools. Creating streets involves placing lines instead of 3D modeling. Minimal or no brush editing with tools for drawing walls and automatic breakable wall patterns.
 
 ## Getting started
 
