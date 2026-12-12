@@ -1,4 +1,4 @@
-# Simple Hamer Editor...simpler
+# Simple Hammer Editor...simpler
 
 This is a fork of [LuukKnippenberg/simple-hammer-editor](https://github.com/LuukKnippenberg/simple-hammer-editor).
 See the original for the full description.
