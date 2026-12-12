@@ -18,6 +18,7 @@ New Source Engine map editor designed for Lambda Wars. Replaces individual prop 
 ## In Progress
 - Ability to convert top down map images to a usable layout.
 - Intuitive layout and mission designer.
+- Simpler 3D skybox creation and editing, seamless with rest of map.
 
 ## Getting started
 
