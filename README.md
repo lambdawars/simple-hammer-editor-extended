@@ -7,6 +7,49 @@ navmesh builder, and launches the game on the result. Maps stay plain VMF, so Ha
 
 ![The editor with a generated City 17 district: tool rail, 3D view with the lighting preview, and a selected block of buildings in the Selection panel](docs/screenshots/readme-editor.png)
 
+## Changes from the original
+
+This is a fork of [LuukKnippenberg/simple-hammer-editor](https://github.com/LuukKnippenberg/simple-hammer-editor)
+(MIT, original code © Luuk Knippenberg), starting from its 0.4.0 release. What it adds:
+
+**Streets and lots** ([reference](docs/generators/roads-powerlines.md))
+
+- **Streets tool** (Y): click points to lay a network of curved streets, built as displacements with kerbs, pavements,
+  grass verges, junctions and driveways. Widths can differ per side, and sharp bends are handled.
+- **Street dressing:** lamp posts, trees, bushes, parked cars, bins and benches along the streets.
+- **Surfaces:** presets, road paint and wear, a texture browser with a size setting per surface, and worn dirt along
+  the grass edge.
+- **Lots:** the ground round each block is split into lots with a type, a name, a driveway and a house. Settings for the
+  picked lots and for all lots are separate.
+- **Lot walls:** a style for each side, built once where two lots share a side, open where a driveway comes in, with a
+  wall height, mixed styles across lots, and refitting when the streets move.
+- **Capture tool** (V): shape the capture areas of Annihilation maps by hand or from lots.
+
+**Props and surfaces**
+
+- **Scatter props** (7, or from the Selection panel): groups of props laid by what each surface is
+  ([reference](docs/generators/props.md)).
+- **Dress surfaces:** decals and overlays on walls and floors by preset ([reference](docs/generators/dressing.md)).
+- **Break brush:** cuts brushes the way their material breaks ([reference](docs/generators/breaking.md)).
+- **Fences and walls:** concrete block walls, ruined wall ends and the models and materials they use
+  ([reference](docs/generators/fences.md)).
+
+**Maps and missions**
+
+- **Battlefield layout:** staged planning of capture-point maps, and a singleplayer mode that plans a mission
+  ([reference](docs/generators/maps.md)).
+- **Mission Studio** (prototype): a goal-based mission designer ([reference](docs/mission.md)).
+- **Scenes:** scripted camera and dialogue beats, previewed in the viewport and built into the map
+  ([reference](docs/cinematics.md)).
+
+**Also**
+
+- The key to start a road from anywhere is now **O** (7 is Scatter props).
+- [Image prompts](docs/art-prompts.md) for making new props and walls.
+
+The street, lot and capture tools are tested in the editor and by unit tests, but maps made with them have not been
+compiled in the engine yet.
+
 ## Requirements
 
 - **Windows.** The compile tools, the navmesh builder and the game are Windows programs.
@@ -23,7 +66,7 @@ navmesh builder, and launches the game on the result. Maps stay plain VMF, so Ha
 ## Setup
 
 ```bash
-git clone https://github.com/LuukKnippenberg/simple-hammer-editor.git
+git clone https://github.com/minkyan/simple-hammer-editor.git
 cd simple-hammer-editor
 npm ci
 npm run dev        # then open http://localhost:5190
@@ -126,6 +169,8 @@ screenshots of the game and the editor in `docs/screenshots/`.
 | Decal | 6 | place decals and overlays |
 | Scatter props | 7 | drag a radius brush over surfaces to dress them with prop groups; Space: reroll under brush, Shift+A: select group, Delete: remove under brush |
 | Ground | 8 | hold to raise, lower, smooth or flatten terrain, place hills, paint height levels with rock cliffs, drag ramps, paint textures, mirrored if you like; Ctrl: opposite, Shift: smooth, Shift+wheel: radius |
+| Streets | Y | lay a street network with its lots, walls and street props |
+| Capture areas | V | shape the areas that are captured by a flag |
 | Sound | 0 | soundscape zones and local sounds |
 | Cinema | C | camera paths, particles and screens |
 
