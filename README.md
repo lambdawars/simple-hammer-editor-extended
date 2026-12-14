@@ -14,12 +14,16 @@ New Source Engine map editor designed for Lambda Wars. Replaces individual prop 
   - Tools for placing large groups of props and decals.
   - Nudge tool automatically adds slight rotation variety to groups of props.
   - Sink tool automatically lowers props, so they touch the ground and are correctly rotated.
- 
+  - Props are laid as composed groups: barricade lines, firing positions, crate stacks, furnished corners.
+- Layout creator: sketch areas of a map and generate it.
+- Simpler 3D skybox creation and editing: edit it at full size, it is shrunk when compiling.
+- Automatic minimap creation, with a 3D hologram overview.
+
+The newer tools are tested in the editor, not yet in the game.
+
 ## In Progress
 - Ability to convert top down map images to a usable layout.
-- Intuitive layout and mission designer.
-- Simpler 3D skybox creation and editing, seamless with rest of map.
-- Automatic minimap creation.
+- Intuitive mission designer.
 
 ## Getting started
 
@@ -41,6 +45,8 @@ The start screen checks your setup. Press **?** in the editor for keys. Main too
 - [Documentation](docs/README.md)
 - [Streets and lots](docs/generators/roads-powerlines.md) · [props](docs/generators/props.md) ·
   [fences](docs/generators/fences.md) · [breaking walls](docs/generators/breaking.md) · [missions](docs/mission.md)
+- [Layout creator](docs/layout.md) · [building workshop](docs/workshop.md) · [3D skybox](docs/skybox.md) ·
+  [minimap](docs/minimap.md)
 
 ## License
 
