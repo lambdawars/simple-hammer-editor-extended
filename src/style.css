@@ -1100,3 +1100,54 @@ body.rail-labels .tool-label, body.rail-labels .rail-label { display: block; }
 .prop-quick { display: flex; gap: 4px; margin: 3px 0 5px; }
 .prop-quick button { flex: 1; padding: 2px 0; font-size: 11px; }
 
+
+/* Minimap & 3D overview */
+.modal.minimap { width: min(1000px, 94vw); max-height: 94vh; overflow: auto; }
+.mm-tabs { margin-bottom: 8px; }
+.mm-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0; }
+.mm-check { display: flex; gap: 6px; align-items: center; }
+.mm-preview { display: block; margin: 0 auto; width: min(100%, 62vh); height: auto; border: 1px solid #333; }
+.modal.minimap canvas.mm-holo { display: block; width: 100% !important; height: auto !important; aspect-ratio: 16 / 9; border: 1px solid #333; cursor: grab; }
+.mm-bar input[type=text] { width: 150px; }
+.mm-bar input[type=color] { width: 34px; height: 22px; padding: 0; background: none; border: 1px solid #444; }
+.modal.minimap summary { cursor: pointer; }
+
+/* Layout creator */
+/* It takes the whole window, at a fixed size: the tools must not move from under the pointer. */
+.modal.layout { width: 98vw; max-width: 98vw; height: 96vh; max-height: 96vh; overflow: hidden; display: flex; flex-direction: column; }
+.modal.layout .modal-head .hint { flex: 1; margin: 0 16px; }
+.modal.layout .layout-bar { display: flex; gap: 8px; align-items: center; position: relative; margin-bottom: 8px; min-height: 32px; }
+.modal.layout .layout-group { display: flex; gap: 2px; }
+.modal.layout .layout-hint { margin: 0 0 8px; color: #b9bdc4; }
+.modal.layout .layout-body { display: flex; gap: 10px; flex: 1; min-height: 0; justify-content: center; }
+.modal.layout .layout-side { flex: none; width: 236px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+.modal.layout .layout-section { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid #44474d; border-radius: 8px; }
+.modal.layout .layout-plan { position: relative; flex: none; width: min(calc(96vh - 128px), calc(98vw - 290px)); aspect-ratio: 1; align-self: flex-start; }
+.modal.layout.with-3d .layout-plan { width: min(calc(96vh - 128px), calc(70vw - 250px)); }
+.modal.layout .plan-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.modal.layout .layout-row { display: flex; gap: 6px; align-items: center; }
+.modal.layout .layout-row button { padding: 2px 6px; }
+.modal.layout .layout-fills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.modal.layout .layout-fill { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px; font-size: 11px; }
+.modal.layout .layout-fill canvas { width: 100%; aspect-ratio: 1; border-radius: 3px; filter: contrast(1.35) saturate(1.3); }
+.modal.layout .layout-fill.active { outline: 2px solid #e8802a; }
+.modal.layout .layout-row { flex-wrap: wrap; }
+.modal.layout .layout-slider { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.modal.layout .layout-slider input[type=range] { width: 116px; }
+.modal.layout .layout-slider input[type=number] { width: 60px; }
+.modal.layout .layout-holo { flex: 1; min-width: 0; min-height: 0; position: relative; border: 1px solid #333; }
+.modal.layout .layout-holo canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
+
+/* Building workshop */
+.modal.wide.workshop { width: min(1180px, 96vw); height: min(860px, 94vh); display: flex; flex-direction: column; }
+.workshop-body { flex: 1; min-height: 0; display: flex; gap: 10px; }
+.workshop-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.workshop-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); gap: 8px; }
+.workshop-card { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; min-height: 0; overflow: hidden; }
+.workshop-card canvas { flex: 1; min-height: 0; max-width: 100%; aspect-ratio: 1; object-fit: contain; }
+.workshop-card span { font-size: 11px; white-space: nowrap; }
+.workshop-card.active { outline: 2px solid var(--accent, #e8a030); }
+.workshop-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* 3D skybox */
+.modal.skybox { width: min(440px, 94vw); max-height: 92vh; overflow: auto; }

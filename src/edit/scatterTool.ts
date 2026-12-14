@@ -5,7 +5,7 @@ import { EntityRenderer } from '../render/entityRenderer.ts';
 import { MODEL_BOUNDS } from '../gen/poi/models.ts';
 import { VmfDocument, type MapEntity } from '../vmf/map.ts';
 import { toast } from '../ui/dom.ts';
-import { commitPlan, planBrush, planLine, planStamp, propsNear, scatteredCount, selectScatter, removeScatterNear, wallAlign, type ScatterPlan } from './props.ts';
+import { commitPlan, planBrush, planLine, planStamp, propsNear, scatteredCount, selectScatter, removeScatterNear, wallAlign, wallUnder, type ScatterPlan } from './props.ts';
 import { nudgeProps, propsUnder, settleProps } from './seating.ts';
 import { propPreset, MAX_LINE } from '../gen/propScatter.ts';
 import { composition } from '../gen/propCover.ts';
@@ -152,6 +152,9 @@ export class ScatterTool implements Tool {
     if (!hit) { this.point = null; return false; }
     this.point = hit.point.clone();
     this.normal = (hit.normal ?? UP).clone().normalize();
+    // (Pointing at the top of a wall means the wall.)
+    const wall = this.mode === 'scatter' && this.normal.z > 0.9 ? wallUnder(hit.solid, hit.point, this.editor.raycaster(ndc).ray.origin) : null;
+    if (wall) { this.point = wall.point; this.normal = wall.normal; }
     return true;
   }
 
@@ -189,7 +192,9 @@ export class ScatterTool implements Tool {
     if (this.mode === 'scatter' && this.point) {
       const p = this.point;
       key = `S${r(p.x)},${r(p.y)},${r(p.z)}|${scatterState.radius}|${f}`;
-      make = () => planBrush(this.editor, p, scatterState.radius, s, this.stroke.made, only);
+      const n = this.normal.clone();
+      key += `|${r(n.x * 10)},${r(n.y * 10)},${r(n.z * 10)}`;
+      make = () => planBrush(this.editor, p, scatterState.radius, s, this.stroke.made, only, n);
     } else if (this.mode === 'stamp' && (this.stamp.anchor ?? this.point)) {
       const p = this.stamp.anchor ?? this.point!;
       const yaw = this.stampYaw(p);

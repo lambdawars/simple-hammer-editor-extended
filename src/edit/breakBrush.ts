@@ -22,7 +22,7 @@ export const breakable = (solid: MapSolid): boolean => !solid.isDisplacement && 
  * faces with the material and texture axes of the side facing most nearly the same way (so the texture runs on), hidden
  * seams as nodraw, small broken faces at a coarser lightmap scale.
  */
-function pieceNode(editor: Editor, piece: Piece, solid: MapSolid): KVNode {
+export function pieceNode(editor: Pick<Editor, 'doc'>, piece: Piece, solid: MapSolid): KVNode {
   const node = new KVNode('solid');
   node.items.push(new KVPair('id', String(editor.doc.nextId())));
   const faces = pieceFaces(piece);
@@ -63,7 +63,7 @@ function pieceNode(editor: Editor, piece: Piece, solid: MapSolid): KVNode {
 }
 
 /** Rubble: the wall's material, world-aligned, coarse lightmaps. */
-function rubbleNode(editor: Editor, piece: Piece, material: string): KVNode {
+export function rubbleNode(editor: Pick<Editor, 'doc'>, piece: Piece, material: string): KVNode {
   const node = new KVNode('solid');
   node.items.push(new KVPair('id', String(editor.doc.nextId())));
   for (const { face } of pieceFaces(piece)) {

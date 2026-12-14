@@ -29,6 +29,10 @@ export interface TopBarHooks {
   compile(): void;
   /** The mission designer and the capture-point layout planner. */
   missionStudio(): void;
+  minimap(): void;
+  layoutCreator(): void;
+  workshop(): void;
+  skybox(): void;
   battlefield(): void;
 }
 
@@ -160,10 +164,14 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
     { label: 'Download .vmf', run: download },
     'sep',
     { head: 'Whole map' },
+    { label: 'Layout creator…', run: () => hooks.layoutCreator(), title: 'Find the shape of a map: paint areas, push them about, reroll until it feels right' },
+    { label: 'Building workshop…', run: () => hooks.workshop(), title: 'Pick a building from a set of variations and put it in the map' },
+    { label: '3D skybox…', run: () => hooks.skybox(), title: 'Scenery past the edge of the map, edited at full size and shrunk when compiled' },
     { label: 'Mission Studio…', run: () => hooks.missionStudio(), title: 'Minimal mission designer: place a start, objectives and an exit (prototype)' },
     { label: 'Battlefield…', run: () => hooks.battlefield(), title: 'Plan an organic capture-point layout: flags and spawns first' },
     { label: 'Sketch…', run: () => hooks.sketch(), title: 'Draw the map in 2D with height levels, then generate it' },
     { label: 'Generate map…', run: () => hooks.generateMap(), title: 'Generate a complete map from a painted layout' },
+    { label: 'Minimap & 3D overview…', run: () => hooks.minimap(), title: 'Draw the minimap and write it into the game, or see the map as a hologram' },
     'sep',
     { label: 'Game', note: installName, title: 'The Lambda Wars install: assets, compile and launch. Switching reloads the page.', submenu: async () => {
       const cfg = await fetchInstalls();

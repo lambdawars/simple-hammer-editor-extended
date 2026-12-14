@@ -1,7 +1,12 @@
+import { VmfDocument } from '../src/vmf/map.ts';
+import { solidNode, boxFaces } from '../src/edit/brushes.ts';
+import { solidTargets } from '../src/edit/dress.ts';
+import { propSurfaces } from '../src/edit/props.ts';
 import { describe, expect, it } from 'vitest';
 import { Box3, Vector3 } from 'three';
-import { MAX_PROPS, PROP_PRESETS, isMeasured, layLine, layStamp, presetModels, propPreset, scatterProps, type CoverFilter, type GroundProbe, type PropPlacement, type ScatterEnv, type SurfaceFace } from '../src/gen/propScatter.ts';
+import { MAX_PROPS, PROP_PRESETS, isMeasured, layLine, layStamp, presetModels, propPreset, sameSide, scatterProps, type CoverFilter, type GroundProbe, type PropPlacement, type ScatterEnv, type SurfaceFace } from '../src/gen/propScatter.ts';
 import { composition } from '../src/gen/propCover.ts';
+import { SETS } from '../src/gen/propSets.ts';
 import { decodeFence, encodeFence } from '../src/gen/fences.ts';
 import { DEFAULT_FENCE, type FenceSpec } from '../src/gen/fences.ts';
 
@@ -26,8 +31,10 @@ const realOverlaps = (ps: PropPlacement[]) => {
   for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) if (ps[i].cover?.n === ps[j].cover?.n && ps[i].box.clone().expandByScalar(-10).intersectsBox(ps[j].box.clone().expandByScalar(-10))) return [i, j];
   return null;
 };
-const overlaps = (ps: PropPlacement[]) => {
-  for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) if (ps[i].box.clone().expandByScalar(-1.4).intersectsBox(ps[j].box.clone().expandByScalar(-1.4))) return [i, j];
+/** Props inside one another. A set turned off square reads wider than it is, so its own pieces are only compared with
+ * `within` (for sets along a wall, which stand square). */
+const overlaps = (ps: PropPlacement[], within = false) => {
+  for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) if ((within || ps[i].set !== ps[j].set || ps[i].set === undefined) && ps[i].box.clone().expandByScalar(-1.4).intersectsBox(ps[j].box.clone().expandByScalar(-1.4))) return [i, j];
   return null;
 };
 
@@ -37,11 +44,37 @@ describe('prop presets', () => {
     expect(missing).toEqual([]);
   });
 
-  it('have a rule for every site they promise', () => {
+  it('have sets for a wall and for open ground', () => {
     for (const p of PROP_PRESETS) {
-      expect(p.rules.some((r) => r.site === 'base')).toBe(true);
-      expect(p.rules.some((r) => r.site === 'floor')).toBe(true);
+      expect(p.sets.some(([id]) => SETS[id].place !== 'open'), p.id).toBe(true);
+      expect(p.sets.some(([id]) => SETS[id].place !== 'wall'), p.id).toBe(true);
     }
+  });
+
+  it('lay every set, several pieces, none inside another', () => {
+    const flat: GroundProbe = () => ({ z: 0, normal: new Vector3(0, 0, 1), owner: 5, id: 5 });
+    for (const preset of PROP_PRESETS) {
+      for (const [id] of preset.sets) {
+        const only = { ...preset, sets: [[id, 1]] as typeof preset.sets, mounts: undefined, cover: undefined };
+        const onWall = SETS[id].place !== 'open';
+        for (let seed = 1; seed <= 20; seed++) {
+          const r = scatterProps(onWall ? [wall(1, 512)] : [], only, { seed, amount: 4, region: { center: new Vector3(256, -60, 30), radius: 400 }, ...(onWall ? {} : { probe: flat }) }, open);
+          expect(r.placements.length, `${preset.id} ${id} #${seed}`).toBeGreaterThanOrEqual(2);
+          // (a mattress lies in its bed, a bush grows out of its pot, a pipe or a log rests between two, shrubs mingle)
+          if (onWall && !['beds', 'planters', 'pipes', 'cart', 'shrubs'].includes(id)) expect(overlaps(r.placements, true), `${preset.id} ${id} #${seed}`).toBeNull();
+        }
+      }
+    }
+  });
+
+  it('lays a few sets with clear ground between them, not props all over', () => {
+    const r = run([floor(1, 1536, 1536)], 'quarters', 3, 1);
+    const sets = new Map<number, Box3>();
+    for (const p of r.placements) sets.set(p.set!, (sets.get(p.set!) ?? new Box3()).union(p.box));
+    const boxes = [...sets.values()];
+    expect(boxes.length).toBeGreaterThan(4);
+    expect(boxes.length).toBeLessThan(24);
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) expect(boxes[i].clone().expandByScalar(36).intersectsBox(boxes[j])).toBe(false);
   });
 });
 
@@ -189,7 +222,7 @@ describe('the brush: a fixed layout seen through a circle', () => {
     expect(r.placements.length).toBeGreaterThan(2);
     for (const p of r.placements) {
       expect(p.site).toBe('floor');
-      expect(p.box.min.z).toBeCloseTo(0, 3);
+      if (!p.onTop) expect(p.box.min.z).toBeCloseTo(0, 3);
       expect(Math.hypot(p.origin.x, p.origin.y)).toBeLessThan(340);
     }
   });
@@ -465,5 +498,44 @@ describe('stamp and line: cover where the user says', () => {
     const a = lineOf('warzone', 3, along(800), false, { comp: 'barricadeLine' }), b = lineOf('warzone', 3, along(800), true, { comp: 'barricadeLine' });
     expect(a.placements.map(key)).toEqual(lineOf('warzone', 3, along(800), false, { comp: 'barricadeLine' }).placements.map(key));
     expect(a.placements.map(key)).not.toEqual(b.placements.map(key));
+  });
+});
+
+describe('a brush on a wall', () => {
+  it('lays its props against that wall, not out on the ground', () => {
+    // A wall as generators cut it round two windows, its face looking -y at y = 0.
+    const doc = VmfDocument.empty();
+    for (const [x0, x1, z0, z1] of [[-600, -300, 0, 112], [-300, -200, 0, 40], [-300, -200, 88, 112], [-200, -64, 0, 112], [-64, 64, 96, 112], [64, 200, 0, 112], [200, 300, 0, 40], [200, 300, 88, 112], [300, 600, 0, 112]]) {
+      doc.addSolid(solidNode(doc, boxFaces(new Vector3(x0, 0, z0), new Vector3(x1, 16, z1), 'CONCRETE/CONCRETEWALL001A')));
+    }
+    // The building's floor slab ends just behind the wall's face: it is no part of the wall.
+    doc.addSolid(solidNode(doc, boxFaces(new Vector3(-600, 8, -4), new Vector3(600, 300, 4), 'CONCRETE/CONCRETEFLOOR001A')));
+    const faces = propSurfaces(solidTargets(doc.allSolids()), { visible: () => true, ground: () => 0 }, null as never);
+    const probe = () => ({ z: 0, normal: new Vector3(0, 0, 1), owner: -1, id: -1 });
+    for (let seed = 1; seed <= 8; seed++) {
+      const region = { center: new Vector3(0, 0, 60), radius: 288, wall: new Vector3(0, -1, 0) };
+      const { placements } = scatterProps(faces, propPreset('warzone'), { seed, amount: 2, cover: 2, region, probe }, { blocked: () => false });
+      // A wall this long is properly dressed, not given one thing.
+      expect(placements.length).toBeGreaterThan(2);
+      for (const p of placements) {
+        // In front of the wall, its back within a few units of it, and within the circle along it.
+        expect(p.box.max.y).toBeLessThanOrEqual(0);
+        expect(p.box.max.y).toBeGreaterThan(-60);
+        // (A group anchored in the circle may run a little past it, never past the wall.)
+        expect(Math.abs(p.origin.x)).toBeLessThan(600);
+        // Nothing across the doorway.
+        if (p.box.min.z < 64) expect(p.box.max.x <= -60 || p.box.min.x >= 60).toBe(true);
+      }
+    }
+  });
+});
+
+describe('a brush on the ground beside a wall', () => {
+  it('lays nothing on the far side of it', () => {
+    const at = (x: number, y: number, n?: number) => ({ face: 0, model: 'm', origin: new Vector3(x, y, 0), angles: [0, 0, 0], site: 'floor', box: new Box3(new Vector3(x - 8, y - 8, 0), new Vector3(x + 8, y + 8, 16)), pts: [], ...(n === undefined ? {} : { cover: { id: 'c', n } }) }) as unknown as PropPlacement;
+    // A wall along y = 0, the brush south of it.
+    const walled = (from: Vector3, to: Vector3) => from.y < 0 !== to.y < 0;
+    const near = at(0, -80), far = at(0, 80), mine = at(40, -40, 1), theirs = at(40, 40, 1), other = at(-40, -40, 2);
+    expect(sameSide([near, far, mine, theirs, other], new Vector3(0, -100, 0), walled)).toEqual([near, other]);
   });
 });

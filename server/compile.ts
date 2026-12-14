@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { dirname, join } from 'node:path';
 import type { EditorConfig } from './config.ts';
 import { contentFile, insideGame } from './assets.ts';
+import { compiledSkybox } from '../src/gen/skybox3d.ts';
 
 export interface CompileOptions {
   /** fast: vvis -fast, vrad -fast. final: full vvis, vrad -final. */
@@ -171,6 +172,9 @@ export async function compileMap(cfg: EditorConfig, name: string, vmf: string, o
   mkdirSync(work, { recursive: true });
   const vmfPath = join(work, `${name}.vmf`);
   const bspPath = join(work, `${name}.bsp`);
+  // A skybox kept at full size in the editor is shrunk for the compile.
+  const sky = compiledSkybox(vmf);
+  if (sky) { vmf = sky.vmf; log('step', sky.note); }
   writeFileSync(vmfPath, vmf, 'latin1');
   rmSync(bspPath, { force: true });
 

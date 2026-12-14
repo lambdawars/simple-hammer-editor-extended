@@ -37,6 +37,10 @@ import { mountSketchDialog } from './ui/sketchDialog.ts';
 import { mountBattlefieldDialog } from './ui/battlefieldDialog.ts';
 import { mountMissionLayoutDialog } from './ui/missionLayoutDialog.ts';
 import { mountMissionStudio } from './ui/missionStudio.ts';
+import { mountMinimapDialog } from './ui/minimapDialog.ts';
+import { mountLayoutDialog } from './ui/layoutDialog.ts';
+import { mountWorkshopDialog } from './workshop/dialog.ts';
+import { mountSkyboxDialog } from './ui/skyboxDialog.ts';
 import { mountPlayNow } from './ui/playNow.ts';
 import { mountInstallPicker } from './ui/installPicker.ts';
 import { mountStartScreen, skipsStartScreen } from './ui/startScreen.ts';
@@ -64,6 +68,10 @@ const topBar = mountTopBar(editor, document.getElementById('topbar')!, loading, 
   generateMap: () => generatorDialog.open(),
   compile: () => compileDialog.open(),
   missionStudio: () => missionStudio.open(),
+  minimap: () => minimapDialog.open(),
+  layoutCreator: () => layoutDialog.open(),
+  workshop: () => workshopDialog.open(),
+  skybox: () => skyboxDialog.open(),
   battlefield: () => battlefieldDialog.open(),
 });
 const recover = mountRecover(editor, topBar);
@@ -83,6 +91,10 @@ const playNow = mountPlayNow(editor, () => sketchDialog.generate());
 const missionLayoutDialog = mountMissionLayoutDialog(editor, () => sketchDialog.open(), () => battlefieldDialog.open(), (stageId) => missionFlow.open(stageId), (o) => void playNow.run(o));
 const battlefieldDialog = mountBattlefieldDialog(editor, () => sketchDialog.open(), () => missionLayoutDialog.open());
 // Minimal place-based mission designer: a prototype of the two-layer, sketch-like workflow.
+const minimapDialog = mountMinimapDialog(editor);
+const layoutDialog = mountLayoutDialog(editor);
+const workshopDialog = mountWorkshopDialog(editor);
+const skyboxDialog = mountSkyboxDialog(editor);
 const missionStudio = mountMissionStudio(editor, { play: (skipGenerate) => void playNow.run({ skipGenerate }) });
 // F9 compiles and tests, as Run Map in Hammer.
 window.addEventListener('keydown', (e) => {

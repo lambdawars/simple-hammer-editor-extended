@@ -3,6 +3,7 @@ import { compileChecks } from '../edit/preflight.ts';
 import { h, toast } from './dom.ts';
 import { checkRows, checklistStatus, checklistSubtitle, currentChecklist } from './checklist.ts';
 import { missionRes } from './missionPanel.ts';
+import { gameMapName, installMinimap, minimapSettings } from './minimapDialog.ts';
 import { VmfDocument } from '../vmf/map.ts';
 import { applyMapSettings } from '../lw/mapSettings.ts';
 import { buildMissionInto } from '../lw/missionBuild.ts';
@@ -28,6 +29,12 @@ export async function compileCurrent(
   if (opts.name.toLowerCase().startsWith('sp_')) {
     await apiPost(`/api/mapres?name=${encodeURIComponent(opts.name)}`, missionRes(editor, opts.name.toLowerCase()));
     onLine('step', `Wrote maps/${opts.name.toLowerCase()}.res (mission list entry)`);
+  }
+  // The minimap, when asked for in its dialog (after the .res above: it is added to, not replaced).
+  if (minimapSettings().onCompile) {
+    const map = gameMapName(opts.name);
+    const r = await installMinimap(editor, map).catch((e) => ({ ok: false as const, reason: String((e as Error).message) }));
+    onLine(r.ok ? 'step' : 'warn', r.ok ? `Wrote the minimap of ${map}` : r.reason === 'exists' ? `Minimap left as it is: ${map} has one the editor did not make` : `Minimap not written: ${r.reason}`);
   }
   // Map settings the map lacks are added to the compiled copy only.
   const copy = VmfDocument.parse(editor.doc.serialize());

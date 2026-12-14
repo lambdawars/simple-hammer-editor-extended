@@ -11,7 +11,7 @@ import type { DressTarget } from '../edit/dress.ts';
 /** Settings kept while the selection changes, shared by the tool options, the inspector and fences. */
 /** How the Scatter props tool works: a circle over an area, one group stamped and turned, or a line along a stroke. */
 export type ScatterMode = 'scatter' | 'stamp' | 'line' | 'seat' | 'nudge';
-const state = { preset: 'alley', amount: 2, cover: 2, seed: 1, radius: 384, lock: false, preview: true, synced: '', mode: 'scatter' as ScatterMode, shape: 'any' as 'any' | 'linear' | 'round', comp: '', mirror: false,
+const state = { preset: 'alley', amount: 1, cover: 2, seed: 1, radius: 384, lock: false, preview: true, synced: '', mode: 'scatter' as ScatterMode, shape: 'any' as 'any' | 'linear' | 'round', comp: '', mirror: false,
   /** Settle: how much further than touching props are pushed into the ground. */
   sink: 0,
   nudge: { turn: 25, move: 8, tilt: 3, sink: 2, skin: false } as NudgeAmounts,
@@ -163,7 +163,7 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
   };
   amount.oninput = () => setAmount(Number(amount.value));
   amountNum.addEventListener('change', () => { setAmount(Number(amountNum.value) || 1); amountNum.blur(); changed(); });
-  rows.push(h('div.row', { title: 'Small props: at the foot of walls and on the ground, and the debris round cover' }, h('span', {}, 'Dressing'), amount, amountNum, amountLabel));
+  rows.push(h('div.row', { title: 'Sets of props against walls and on the ground (more amount, more sets)' }, h('span', {}, 'Dressing'), amount, amountNum, amountLabel));
   rows.push(h('div.prop-quick', {}, ...[0.5, 1, 2, 3, 4].map((v) => h('button', {
     title: `Amount ${v}×`, onclick: () => { setAmount(v); changed(); },
   }, `${v}×`))));

@@ -11,6 +11,10 @@ Start with the [project README](../README.md) for setup, the main workflow and t
 - [mission.md](mission.md): Lambda Wars kits, the unit catalogue, the mission flowchart, how it is built into
   entities, checking and playing it through.
 - [audio.md](audio.md): soundscapes, zones, local sounds and presets, the audio preview.
+- [layout.md](layout.md): the layout creator, for roughing out a map.
+- [workshop.md](workshop.md): the building workshop, for picking a building and placing it.
+- [skybox.md](skybox.md): the 3D skybox, edited at full size.
+- [minimap.md](minimap.md): the minimap made from the map, and the 3D hologram overview.
 - [cinematics.md](cinematics.md): camera shots, unit routes, flybys, particles, screens and atmosphere presets.
 - [art-prompts.md](art-prompts.md): image prompts and scale rules for making RTS-sized cover, walls and props with an image generator and Tripo.
 

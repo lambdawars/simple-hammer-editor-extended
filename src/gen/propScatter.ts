@@ -1,42 +1,37 @@
 /**
- * Prop scatter: groups of props laid on the surfaces of brushes by rule. A surface is judged for what it is — the
- * floor, the foot of a building wall, a freestanding fence, a wall above head height — and each kind takes the props
- * that belong there: clutter on the ground, things that stand against a wall, things that lean on it, fittings
+ * Prop scatter: a few composed sets of props (propSets.ts) laid on the surfaces of brushes, with clear ground between
+ * them. A surface is judged for what it is — the floor, the foot of a building wall, a freestanding fence, a wall above
+ * head height — and takes what belongs there: sets that stand against a wall, sets out in the open, a few fittings
  * mounted on it.
  *
  * Pure (no editor): the edit layer (src/edit/props.ts) hands in faces and a way to ask whether a box is taken, and
  * adds the entities. The layout depends only on the seed and where the faces are, never on side ids or the order
- * they were given in, so a rebuilt fence lays its props the same way again; and a bigger amount only adds props.
+ * they were given in, so a rebuilt fence lays its props the same way again; and a bigger amount only adds sets.
  */
 import { Box3, Matrix4, Vector3 } from 'three';
 import { MODEL_BOUNDS } from './poi/models.ts';
 import { faceKey, hash01 } from './dressing.ts';
 import { composition, dims, type Composition, type CoverHeight, type CoverShape, type Member } from './propCover.ts';
+import { SETS, type PropSet, type SetId, type SetPiece } from './propSets.ts';
 
 // --- Catalog --------------------------------------------------------------------------------------------------
 
-/** Where a rule lays its props: the open floor, the foot of a wall, or up on a wall. */
+/** Where a prop was laid: the open floor, the foot of a wall, or up on a wall. */
 export type PropSite = 'floor' | 'base' | 'mount';
-
-/**
- * How a rule lays a group. `single`: one prop. `stack`: a second on top of the first. `row`: two or three along the
- * wall (or any way on the floor). `pile`: several of the (small) models heaped. `lean`: stood up against the wall.
- */
-export type PropKind = 'single' | 'stack' | 'row' | 'pile' | 'lean';
-
-export interface PropRule {
-  site: PropSite;
-  kind: PropKind;
-  /** Models with their weights. */
-  models: [string, number][];
-  weight: number;
-  /** Mounted props: the height range of their middle above the foot of the wall. */
-  height?: [number, number];
-}
 
 /** The larger arrangements a theme lays as cover: which models play which role, and which compositions it uses. */
 export interface PropCover { roles: Record<string, [string, number][]>; comps: [string, number][] }
-export interface PropPreset { id: string; label: string; icon: string; hint: string; rules: PropRule[]; cover?: PropCover }
+export interface PropPreset {
+  id: string;
+  label: string;
+  icon: string;
+  hint: string;
+  /** The sets it dresses with, and their weights. */
+  sets: [SetId, number][];
+  /** Fittings mounted on walls, and the height range of their middle above the foot of the wall. */
+  mounts?: { models: [string, number][]; height: [number, number] };
+  cover?: PropCover;
+}
 
 /**
  * Which way a model faces (the side that should be seen), where it is not +x; and how far it stands up when it leans
@@ -52,117 +47,73 @@ export const MODEL_NOTES: Record<string, ModelNote> = {
   'pg_props/pg_obj/pg_corrugated_metal': { lean: 12 },
 };
 
-const crates: [string, number][] = [['props_junk/wood_crate001a_static', 3], ['props_junk/wood_crate002a_static', 2], ['pg_props/pg_obj/pg_crate', 1]];
-const barrels: [string, number][] = [['props_c17/oildrum001_static', 3], ['props_borealis/bluebarrel001_static', 2], ['pg_props/pg_obj/pg_barrel', 1]];
-const bins: [string, number][] = [['props_junk/trashdumpster01a_static', 1], ['props_junk/trashbin01a', 3], ['props_trainstation/trashcan_indoor001a', 1]];
-const litter: [string, number][] = [['props_junk/cardboard_box001a_static', 3], ['props_junk/plasticcrate01a', 2], ['props_junk/garbage_takeoutcarton001a', 2], ['props_junk/garbage_glassbottle001a', 1], ['props_junk/garbage_glassbottle003a', 1]];
-const tires: [string, number][] = [['props_vehicles/apc_tire001_static', 2], ['props_vehicles/tire001b_truck_static', 2], ['props_silo/tirestack3', 1]];
-const barriers: [string, number][] = [['props_c17/concrete_barrier001a', 3], ['props_wasteland/barricade002a', 2], ['props_combine/combine_barricade_short01a', 1]];
-
 export const PROP_PRESETS: PropPreset[] = [
   {
-    id: 'alley', label: 'Back alley', icon: '🗑', hint: 'Bins, crates and cardboard against the walls, a pallet or ladder leaned on them, a sign or light up on the wall, litter on the ground.',
+    id: 'alley', label: 'Back alley', icon: '🗑', hint: 'Bins, crate stacks, boxes, leaned pallets and a dumped couch against the walls, a sign or light above.',
     cover: { roles: {'barrier':[['props_junk/trashdumpster02',2],['props_c17/concrete_barrier001a',1]], 'low':[['props_junk/trashdumpster01a_static',2],['props_junk/wood_crate002a_static',1]], 'crate':[['props_junk/wood_crate001a_static',3],['props_junk/wood_crate002a_static',2]], 'rubbleBig':[['pg_props/pg_buildings/pg_scrap_pile_small',2],['props_pipes/concrete_pipe001a',1]], 'chunk':[['props_junk/cinderblock01a_large',2],['props_junk/plasticcrate01a',1],['props_junk/cardboard_box001a_static',2]], 'accent':[['props_c17/oildrum001_static',2],['props_junk/trashbin01a',1]]}, comps: [['crates',4],['barricadeLine',2],['nest',2],['rubble',2]] },
-    rules: [
-      { site: 'base', kind: 'stack', models: crates, weight: 4 },
-      { site: 'base', kind: 'single', models: bins, weight: 4 },
-      { site: 'base', kind: 'row', models: [['props_junk/cardboard_box001a_static', 1]], weight: 2 },
-      { site: 'base', kind: 'single', models: barrels, weight: 2 },
-      { site: 'base', kind: 'lean', models: [['props_junk/wood_pallet001a_static', 2], ['props_forest/ladderwood', 1]], weight: 1.5 },
-      { site: 'mount', kind: 'single', models: [['props_forest/light_outdoor', 2], ['props_junk/ravenholmsign', 1], ['props_trainstation/payphone001a', 1]], weight: 1, height: [70, 190] },
-      { site: 'floor', kind: 'pile', models: litter, weight: 4 },
-      { site: 'floor', kind: 'single', models: bins, weight: 1 },
-      { site: 'floor', kind: 'single', models: barrels, weight: 1 },
-    ],
+    sets: [['bins', 4], ['parkedCar', 1], ['crateMix', 3], ['boxes', 3], ['leanPallets', 2], ['drumTrio', 2], ['couchDump', 1], ['crateStack', 2]],
+    mounts: { models: [['props_forest/light_outdoor', 2], ['props_junk/ravenholmsign', 1], ['props_trainstation/payphone001a', 1]], height: [70, 190] },
   },
   {
-    id: 'warzone', label: 'Barricades & debris', icon: '🚧', hint: 'Concrete barriers, furniture and sheet metal dragged against walls, tyres, pipes, cinder blocks and rubble on the ground, a warning sign.',
+    id: 'warzone', label: 'Barricades & debris', icon: '🚧', hint: 'Barrier lines, tyre piles, drums, sheet metal and rubble, a warning sign.',
     cover: { roles: {'barrier':[['props_c17/concrete_barrier001a',3],['brush/barricade_concrete_256',2],['pg_props/pg_buildings/rebels/pg_rebel_barricade',1],['props_combine/combine_barricade_short01a',1]], 'low':[['props_outland/haybale_large',3],['props_silo/tirestack',1],['props_c17/concrete_barrier001a',2]], 'container':[['props_wasteland/cargo_container01',2],['props_wasteland/cargo_container01b',1],['props_wasteland/cargo_container01c',1]], 'vehicle':[['props_vehicles/car002a',2],['props_vehicles/car003a',2],['props_vehicles/car004a',1],['props_vehicles/van001a',2],['props_vehicles/truck001a',1],['props_vehicles/trailer002a',1]], 'wall':[['brush/barricade_concrete_256',2],['pg_props/pg_buildings/other/pg_old_wall_barrikade',2],['pg_props/pg_buildings/rebels/pg_rebel_barricade',1]], 'rubbleBig':[['cliffs/rocks_medium01',2],['cliffs/rocks_large01',1],['pg_props/pg_buildings/pg_scrap_pile02',2],['props_pipes/concrete_pipe001a',1]], 'chunk':[['props_junk/cinderblock01a_large',3],['props_wasteland/rockgranite03a',2],['props_junk/wood_crate001a_static',1],['props_junk/plasticcrate01a',1]], 'crate':[['props_junk/wood_crate001a_static',3],['props_junk/wood_crate002a_static',2],['pg_props/pg_obj/pg_crate',1]], 'accent':[['props_junk/trafficcone001a',2],['props_c17/oildrum001_static',2],['props_vehicles/apc_tire001_static',1],['props_silo/tirestack3',1]]}, comps: [['barricadeLine',4],['nest',3],['containers',2],['wreck',2],['rubble',3],['crates',2],['ruin',2],['checkpoint',1]] },
-    rules: [
-      { site: 'base', kind: 'row', models: barriers, weight: 4 },
-      { site: 'base', kind: 'row', models: [['props_combine/combine_barricade_med01a', 2], ['props_combine/combine_barricade_med02a', 1], ['props_combine/combine_barricade_tall01a', 1]], weight: 2.5 },
-      { site: 'base', kind: 'row', models: [['props_outland/haybale_large', 1]], weight: 1.5 },
-      { site: 'base', kind: 'row', models: [['props_c17/furniturecouch001a_static', 2], ['props_c17/furnituremattress001a_static', 1], ['props_c17/furniturebed001a_static', 1]], weight: 1.5 },
-      { site: 'base', kind: 'stack', models: crates, weight: 2 },
-      { site: 'base', kind: 'single', models: [['props_silo/tirestack', 1], ['props_silo/tirestack3', 1], ['props_junk/trafficcone001a', 2]], weight: 2 },
-      { site: 'base', kind: 'single', models: [['props_wasteland/dockplank01a', 1], ['props_junk/ibeam01a', 1], ['props_pipes/concrete_pipe001a', 1]], weight: 1 },
-      { site: 'base', kind: 'lean', models: [['pg_props/pg_obj/pg_corrugated_metal', 1], ['props_junk/wood_pallet001a_static', 1], ['props_wasteland/dockplank01a', 1]], weight: 1 },
-      { site: 'mount', kind: 'single', models: [['pg_props/pg_obj/pg_danger_sign_death_static', 1], ['props_junk/ravenholmsign', 1]], weight: 1, height: [90, 170] },
-      { site: 'floor', kind: 'pile', models: [['props_junk/cinderblock01a_large', 3], ...tires, ['props_junk/trafficcone001a', 2], ['props_wasteland/barricade001a', 1], ['props_foliage/rock_forest03', 1]], weight: 4 },
-      { site: 'floor', kind: 'row', models: barriers, weight: 2 },
-      { site: 'floor', kind: 'row', models: [['props_junk/ibeam01a_cluster01', 1], ['props_pipes/concrete_pipe001a', 1], ['props_wasteland/dockplank01a', 1]], weight: 1.5 },
-      { site: 'floor', kind: 'single', models: [['pg_props/pg_buildings/other/pg_rock_barricade', 1], ['pg_props/pg_buildings/rebels/pg_rebel_barricade', 1], ['brush/barricade_concrete_256', 1]], weight: 2 },
-      { site: 'floor', kind: 'pile', models: [['props_junk/cardboard_box001a_static', 1], ['props_junk/plasticcrate01a', 1], ['props_junk/garbage_takeoutcarton001a', 1]], weight: 1 },
-    ],
+    sets: [['barriers', 4], ['parkedCar', 2], ['barrierBend', 3], ['tires', 2], ['drumTrio', 2], ['crateMix', 2], ['junk', 2], ['rubble', 2], ['palletStack', 1]],
+    mounts: { models: [['pg_props/pg_obj/pg_danger_sign_death_static', 1], ['props_junk/ravenholmsign', 1]], height: [90, 170] },
   },
   {
-    id: 'roadblock', label: 'Roadblock', icon: '⛔', hint: 'A deliberate line of concrete and Combine barriers, cones at the ends, a warning sign above.',
+    id: 'roadblock', label: 'Roadblock', icon: '⛔', hint: 'Lines of concrete barriers with cones, cars parked along the walls, a warning sign above.',
     cover: { roles: {'barrier':[['props_c17/concrete_barrier001a',3],['brush/barricade_concrete_256',2],['props_combine/combine_barricade_med01a',2],['props_combine/combine_barricade_med02a',1]], 'low':[['props_c17/concrete_barrier001a',1]], 'vehicle':[['props_vehicles/car002a',2],['props_vehicles/car003a',2],['props_vehicles/van001a',2],['props_vehicles/truck001a',1]], 'debris':[['props_vehicles/apc_tire001_static',1],['props_junk/cinderblock01a_large',1]], 'accent':[['props_junk/trafficcone001a',3],['props_c17/oildrum001_static',1]]}, comps: [['checkpoint',4],['barricadeLine',4],['wreck',2],['nest',1]] },
-    rules: [
-      { site: 'base', kind: 'row', models: barriers, weight: 6 },
-      { site: 'base', kind: 'row', models: [['props_combine/combine_barricade_med01a', 2], ['props_combine/combine_barricade_med02a', 2]], weight: 3 },
-      { site: 'base', kind: 'single', models: [['props_junk/trafficcone001a', 1]], weight: 2 },
-      { site: 'base', kind: 'lean', models: [['pg_props/pg_obj/pg_corrugated_metal', 1]], weight: 0.8 },
-      { site: 'mount', kind: 'single', models: [['pg_props/pg_obj/pg_danger_sign_death_static', 1]], weight: 1, height: [90, 180] },
-      { site: 'floor', kind: 'row', models: barriers, weight: 4 },
-      { site: 'floor', kind: 'row', models: [['props_junk/trafficcone001a', 1], ['props_wasteland/barricade001a', 1]], weight: 3 },
-      { site: 'floor', kind: 'pile', models: [['props_junk/cinderblock01a_large', 2], ['props_vehicles/tire001b_truck_static', 1], ['props_junk/trafficcone001a', 1]], weight: 1 },
-    ],
+    sets: [['barriers', 4], ['parkedCar', 3], ['barrierBend', 4], ['cones', 3], ['tires', 1]],
+    mounts: { models: [['pg_props/pg_obj/pg_danger_sign_death_static', 1]], height: [90, 180] },
   },
   {
-    id: 'industrial', label: 'Industrial yard', icon: '🏭', hint: 'Drums, crate stacks, pallets and pipes at the foot of the walls, floodlights above, drums and crates on the ground.',
+    id: 'industrial', label: 'Industrial yard', icon: '🏭', hint: 'Drums on pallets, pallet and crate stacks, pipes, generators and shelving, floodlights above.',
     cover: { roles: {'barrier':[['props_c17/concrete_barrier001a',2],['brush/barricade_concrete_256',1]], 'container':[['props_wasteland/cargo_container01',2],['props_wasteland/cargo_container01b',1],['props_wasteland/cargo_container01c',1],['props/crates/container01',1]], 'machine':[['props_outland/generator_static01a',2],['props_mining/diesel_generator_static',2],['props_canal/generator01',1],['props_mining/oiltank01',1],['props_wasteland/horizontalcoolingtank04',1]], 'pipe':[['props_pipes/concrete_pipe001a',1],['props_pipes/concrete_pipe001b',1]], 'crate':[['props_junk/wood_crate001a_static',3],['props_junk/wood_crate002a_static',2],['props_forest/footlocker01_closed',1]], 'rubbleBig':[['props_pipes/concrete_pipe001a',2],['pg_props/pg_buildings/pg_scrap_pile02',1]], 'chunk':[['props_junk/wood_pallet001a_static',1],['props_junk/plasticcrate01a',1],['props_silo/tirestack3',1]], 'accent':[['props_c17/oildrum001_static',3],['props_borealis/bluebarrel001_static',2],['props_silo/barrelwarning',1]]}, comps: [['containers',3],['machinery',3],['crates',3],['barricadeLine',2],['rubble',1]] },
-    rules: [
-      { site: 'base', kind: 'row', models: barrels, weight: 4 },
-      { site: 'base', kind: 'stack', models: crates, weight: 3 },
-      { site: 'base', kind: 'single', models: [['props_pipes/concrete_pipe001a', 1], ['props_junk/propane_tank001a', 1], ['props_outland/generator_static01a', 1]], weight: 1.5 },
-      { site: 'base', kind: 'lean', models: [['props_junk/wood_pallet001a_static', 1]], weight: 1.5 },
-      { site: 'mount', kind: 'single', models: [['props_forest/floodlight', 2], ['props_wasteland/light_spotlight01_base', 1]], weight: 1, height: [140, 230] },
-      { site: 'floor', kind: 'row', models: barrels, weight: 2 },
-      { site: 'floor', kind: 'stack', models: crates, weight: 2 },
-      { site: 'floor', kind: 'pile', models: [['props_junk/wood_pallet001a_static', 1], ['props_junk/plasticcrate01a', 1], ['props_silo/tirestack3', 1]], weight: 2 },
-    ],
+    sets: [['drumPallet', 3], ['drumTrio', 2], ['palletStack', 2], ['generator', 2], ['pipes', 2], ['shelf', 2], ['crateStack', 2], ['tires', 1]],
+    mounts: { models: [['props_forest/floodlight', 2], ['props_wasteland/light_spotlight01_base', 1]], height: [140, 230] },
   },
   {
-    id: 'combine', label: 'Combine outpost', icon: '⬡', hint: 'Combine barricades and supply crates against the walls, cameras, lights and monitors on them.',
+    id: 'combine', label: 'Combine outpost', icon: '⬡', hint: 'Stacked Combine supply crates and low barricades, cameras and monitors on the walls.',
     cover: { roles: {'barrier':[['props_combine/combine_barricade_short01a',2],['props_combine/combine_barricade_short02a',2],['props_combine/combine_barricade_med01a',2],['props_combine/combine_barricade_tall01a',1]], 'low':[['props_combine/combine_barricade_short01a',2],['props_combine/combine_barricade_short02a',2]], 'crate':[['pg_props/pg_obj/ja_combine_crate',3],['pg_props/pg_obj/ja_combine_crate_big',1]], 'vehicle':[['combine_apc_static',2],['combine_apc_destroyed_gib01_static',1]], 'wall':[['props_combine/combine_barricade_med02a',2],['props_combine/combine_barricade_tall01a',1]], 'chunk':[['pg_props/pg_obj/ja_combine_crate',1]], 'accent':[['props_junk/trafficcone001a',1]]}, comps: [['barricadeLine',4],['nest',3],['crates',2],['checkpoint',1],['wreck',1]] },
-    rules: [
-      { site: 'base', kind: 'single', models: [['props_combine/combine_barricade_short01a', 2], ['props_combine/combine_barricade_short02a', 2], ['props_combine/combine_barricade_med01a', 1]], weight: 4 },
-      { site: 'base', kind: 'stack', models: [['pg_props/pg_obj/ja_combine_crate', 3], ['pg_props/pg_obj/ja_combine_crate_big', 1]], weight: 3 },
-      { site: 'mount', kind: 'single', models: [['props_combine/combinecamera001', 2], ['props_combine/combine_light002a', 2], ['props_combine/combine_intmonitor001', 1]], weight: 1.2, height: [110, 220] },
-      { site: 'floor', kind: 'single', models: [['props_combine/combine_barricade_short02a', 2], ['pg_props/pg_obj/ja_combine_crate_big', 1]], weight: 2 },
-      { site: 'floor', kind: 'pile', models: [['pg_props/pg_obj/ja_combine_crate', 1]], weight: 2 },
-    ],
+    sets: [['combineStack', 4], ['combineSupply', 3], ['combineCover', 3]],
+    mounts: { models: [['props_combine/combinecamera001', 2], ['props_combine/combine_light002a', 2], ['props_combine/combine_intmonitor001', 1]], height: [110, 220] },
   },
   {
-    id: 'yard', label: 'Yard & farm', icon: '🌾', hint: 'Haybales, troughs, planters and shrubs against walls, carts and logs on the grass.',
+    id: 'quarters', label: 'Sleeping quarters', icon: '🛏', hint: 'Beds side by side, mattresses on the ground, footlockers, a couch and a low table.',
+    sets: [['beds', 4], ['mattresses', 2], ['lockers', 2], ['lounge', 2], ['shelf', 1]],
+  },
+  {
+    id: 'mess', label: 'Mess & kitchen', icon: '🍲', hint: 'Tables with chairs and bottles, a cooking corner, somewhere to sit.',
+    sets: [['mess', 4], ['kitchen', 2], ['lounge', 2], ['crateStack', 1], ['drumTrio', 1]],
+  },
+  {
+    id: 'workshop', label: 'Workshop & stores', icon: '🔧', hint: 'Workbenches, a radio desk, shelving with crates, footlockers, tyres and a generator.',
+    sets: [['workbench', 3], ['desk', 2], ['shelf', 3], ['lockers', 2], ['tires', 2], ['generator', 1], ['crateStack', 1]],
+  },
+  {
+    id: 'yard', label: 'Yard & farm', icon: '🌾', hint: 'Haybales, a trough, a cart with logs, planters and shrubs.',
     cover: { roles: {'hedge':[['props_foliage/hedge_128',2],['props_foliage/hedge_256',2]], 'low':[['props_outland/haybale_large',3],['props_outland/trough_farm01',1]], 'crate':[['props_junk/wood_crate001a_static',2],['props_junk/wood_crate002a_static',1]], 'vehicle':[['props_mining/flatbed_cart01',2],['props_silo/pushcart_static',1]], 'barrier':[['props_foliage/hedge_128',1]], 'rubbleBig':[['cliffs/rocks_medium01',2],['props_foliage/forestrock_cluster01',1],['props_foliage/fallentree01',1]], 'chunk':[['props_foliage/rock_forest01',2],['props_foliage/rock_forest02',2],['props_foliage/shrub_small',1]], 'accent':[['props_foliage/tree_stump01',1],['props_foliage/shrub_small',2]]}, comps: [['hedgerow',3],['nest',3],['rubble',2],['crates',1],['wreck',1]] },
-    rules: [
-      { site: 'base', kind: 'row', models: [['props_outland/haybale_large', 1]], weight: 3 },
-      { site: 'base', kind: 'single', models: [['props_outland/trough_farm01', 1], ['props_foliage/mall_pot_square02', 1], ['props_silo/pushcart_static', 1]], weight: 3 },
-      { site: 'base', kind: 'single', models: [['props_foliage/shrub_small', 2], ['props_foliage/bush2', 2]], weight: 4 },
-      { site: 'base', kind: 'stack', models: crates, weight: 1.5 },
-      { site: 'base', kind: 'lean', models: [['props_forest/ladderwood', 1]], weight: 1 },
-      { site: 'floor', kind: 'single', models: [['props_foliage/shrub_small', 2], ['props_foliage/bush2', 1], ['props_foliage/tree_stump01', 1]], weight: 3 },
-      { site: 'floor', kind: 'pile', models: [['props_foliage/rock_forest01', 1], ['props_foliage/rock_forest02', 1], ['props_forest/log', 1]], weight: 2 },
-    ],
+    sets: [['bales', 4], ['trough', 2], ['cart', 2], ['shrubs', 3], ['crateMix', 1], ['planters', 1]],
   },
   {
-    id: 'fenceline', label: 'Along a fence', icon: '🪵', hint: 'What gathers at a fence: shrubs and weeds at its foot, a pallet or ladder leaned on it, drums, crates and bins beside it.',
-    rules: [
-      { site: 'base', kind: 'single', models: [['props_foliage/shrub_small', 2], ['props_foliage/bush2', 2], ['props_foliage/rock_forest01', 1]], weight: 4 },
-      { site: 'base', kind: 'lean', models: [['props_junk/wood_pallet001a_static', 2], ['props_forest/ladderwood', 1], ['pg_props/pg_obj/pg_corrugated_metal', 1]], weight: 2 },
-      { site: 'base', kind: 'single', models: [...barrels, ...bins], weight: 2 },
-      { site: 'base', kind: 'stack', models: crates, weight: 1.5 },
-      { site: 'floor', kind: 'pile', models: litter, weight: 2 },
-    ],
+    id: 'fenceline', label: 'Along a fence', icon: '🪵', hint: 'What gathers at a fence: clumps of shrubs, leaned pallets, drums and crates.',
+    sets: [['shrubs', 3], ['leanPallets', 2], ['drumTrio', 2], ['crateMix', 1], ['tires', 1], ['boxes', 1]],
   },
 ];
 
 export const propPreset = (id: string): PropPreset => PROP_PRESETS.find((p) => p.id === id) ?? PROP_PRESETS[0];
 
 /** Every model the presets use (for the checks that they are measured, and the packing at compile). */
-export const presetModels = (): string[] => [...new Set(PROP_PRESETS.flatMap((p) => [...p.rules.flatMap((r) => r.models.map(([m]) => m)), ...Object.values(p.cover?.roles ?? {}).flatMap((pool) => pool.map(([m]) => m))]))];
+export const presetModels = (): string[] => {
+  const out = new Set<string>();
+  // (each set is built many times over, so every choice it can make is seen)
+  for (const set of Object.values(SETS)) for (let i = 0; i < 60; i++) { let n = 0; for (const piece of set.build(() => hash01(i, n++))) out.add(piece.model); }
+  for (const p of PROP_PRESETS) {
+    for (const [m] of p.mounts?.models ?? []) out.add(m);
+    for (const pool of Object.values(p.cover?.roles ?? {})) for (const [m] of pool) out.add(m);
+  }
+  return [...out];
+};
 
 // --- Surfaces -------------------------------------------------------------------------------------------------
 
@@ -177,11 +128,16 @@ export interface SurfaceFace {
   owner: number;
   /** Where the ground is at the foot of a wall face, when known. */
   ground?: number;
+  /** The ground is well below its foot (the wall over a window or a door): nothing stands against it. */
+  raised?: boolean;
 }
 
 export interface ScatterEnv {
-  /** Whether a box is taken by a brush or a prop other than `owner`'s. */
-  blocked: (box: Box3, owner: number) => boolean;
+  /**
+   * Whether a box is taken by a brush or a prop other than `owner`'s. `pts` are the eight corners of the prop as it is
+   * turned, for a closer look than the box round them (along a slanted wall that box reaches into the wall).
+   */
+  blocked: (box: Box3, owner: number, pts?: Vector3[]) => boolean;
 }
 
 export interface PropPlacement {
@@ -192,6 +148,8 @@ export interface PropPlacement {
   angles: [number, number, number];
   site: PropSite;
   box: Box3;
+  /** The set it was laid as part of (its number in this run). */
+  set?: number;
   /** The eight corners of the model's bounds as placed. */
   pts: Vector3[];
   /** Stands on the prop before it in its group. */
@@ -201,7 +159,12 @@ export interface PropPlacement {
 }
 
 /** A circle on the map a brush covers: only the groups whose anchor lies inside it are laid. */
-export interface Region { center: Vector3; radius: number }
+export interface Region {
+  center: Vector3;
+  radius: number;
+  /** The way a wall faces when the brush is on one: then only that wall is dressed, along its foot and up it. */
+  wall?: Vector3;
+}
 /** The ground at a point: its height, which way it faces, and the brush (and side) it belongs to. */
 export type GroundProbe = (x: number, y: number) => { z: number; normal: Vector3; owner: number; id: number } | null;
 export interface ScatterOptions {
@@ -226,8 +189,16 @@ export const MAX_PROPS = 400;
 /** A wall at most this thick and this tall is a fence, not a building wall. */
 const FENCE_THICK = 24;
 const FENCE_HIGH = 160;
-/** Groups per 100 units of wall foot, per 100 units of wall for mounts, per 100 × 100 of floor, at amount 1. */
-const DENSITY = { base: 0.6, mount: 0.25, floor: 0.06 };
+/** The share of places that get a set, per 1 of amount. */
+const SHARE = 0.4;
+/** A brush lays more of them: it was pointed at the place. */
+const BRUSH_SHARE = 0.5;
+/** A place for a set every this far along a wall, per this much square of floor, and for a fitting along a wall. */
+const SLOT = 256;
+const FLOOR_CELL = 256;
+const MOUNT_SLOT = 384;
+/** Clear ground kept between two sets. */
+const GAP = 40;
 /** A wall lower than this (the edge of a slab) has nothing stood against it. */
 const MIN_WALL = 32;
 const FENCE_SHARE = 0.6;
@@ -260,13 +231,6 @@ function corners(model: string, m: Matrix4): Vector3[] | null {
   for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) out.push(new Vector3(x, y, z).applyMatrix4(m));
   return out;
 }
-
-const pick = (models: [string, number][], r: number): string => {
-  const total = models.reduce((s, [, w]) => s + w, 0);
-  let at = r * total;
-  for (const [m, w] of models) { if ((at -= w) < 0) return m; }
-  return models[models.length - 1][0];
-};
 
 // --- Layout ---------------------------------------------------------------------------------------------------
 
@@ -316,30 +280,44 @@ function inside(poly: [number, number][], x: number, y: number): boolean {
   return c;
 }
 
+/** A place a set (or a fitting) may be laid at. */
 interface Group {
   p: number;
   face: SurfaceFace;
-  rule: PropRule;
   /** For walls: the view and the position along it; for floors: the position. */
   wall?: WallView;
   u?: number;
   at?: Vector3;
   /** Seed for what the group is made of. */
   k: number;
-  /** Found by the ground probe: no face polygon to stay inside. */
-  terrain?: boolean;
+  /** On the ground near a wall: the way the set faces, away from it (degrees). */
+  facing?: number;
+  /** Which of the theme's sets it starts from: neighbouring places start from different ones. */
+  pick: number;
+  mount?: boolean;
+  /** Found by the ground probe: no face polygon to stay inside, and each piece is stood on what the probe finds. */
+  terrain?: GroundProbe;
 }
 
-const ruleWeights = (rules: PropRule[]) => rules.reduce((s, r) => s + r.weight, 0);
-function pickRule(rules: PropRule[], r: number): PropRule {
-  let at = r * ruleWeights(rules);
-  for (const rule of rules) { if ((at -= rule.weight) < 0) return rule; }
-  return rules[rules.length - 1];
+/** The places along a wall, on a world grid along it, so a longer or shorter piece of the same wall keeps them. */
+function wallSlots(face: SurfaceFace, w: WallView, seed: number, slot: number, mount: boolean): Group[] {
+  const plane = Math.round(w.plane), base = Math.round(w.base), dir = Math.round((Math.atan2(w.n.y, w.n.x) * 180) / Math.PI);
+  const out: Group[] = [];
+  const salt = mount ? 40 : 20;
+  const short = w.u1 - w.u0 <= slot;
+  for (let m = Math.floor(w.u0 / slot); m * slot < w.u1; m++) {
+    const h = (k: number) => hash01(seed, dir, plane, base, m, salt + k);
+    // a short stretch still has its one place, in the middle
+    const u = short ? (w.u0 + w.u1) / 2 : (m + 0.3 + h(1) * 0.4) * slot;
+    if (u < w.u0 + 8 || u > w.u1 - 8) continue;
+    out.push({ p: h(2), face, wall: w, u, mount, k: Math.floor(h(3) * 1e9), pick: m + Math.floor(hash01(seed, dir, plane, base) * 997) });
+    if (short) break;
+  }
+  return out;
 }
 
-/** The groups a face asks for, laid out for the largest amount; each carries the priority that decides when it is let in. */
+/** The places a face offers, whatever the amount; each carries the priority that decides when it is let in. */
 function groupsFor(face: SurfaceFace, preset: PropPreset, seed: number, floors = true): Group[] {
-  const key = faceKey(face);
   const out: Group[] = [];
   const n = face.normal;
   if (n.z > FLAT) {
@@ -347,93 +325,26 @@ function groupsFor(face: SurfaceFace, preset: PropPreset, seed: number, floors =
     const xs = face.verts.map((v) => v.x), ys = face.verts.map((v) => v.y);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     if (x1 - x0 < MIN_FLOOR_SIDE || y1 - y0 < MIN_FLOOR_SIDE) return out;
-    const rules = preset.rules.filter((r) => r.site === 'floor');
-    if (!rules.length) return out;
     const poly = face.verts.map((v): [number, number] => [v.x, v.y]);
-    let area = 0;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) area += poly[j][0] * poly[i][1] - poly[i][0] * poly[j][1];
-    area = Math.abs(area) / 2;
-    const count = Math.ceil((DENSITY.floor * MAX_AMOUNT * area) / 10000);
-    for (let i = 0; i < count; i++) {
-      const x = x0 + hash01(seed, key, i, 1) * (x1 - x0), y = y0 + hash01(seed, key, i, 2) * (y1 - y0);
-      if (!inside(poly, x, y)) continue;
-      const z = (n.dot(face.verts[0]) - n.x * x - n.y * y) / n.z;
-      out.push({ p: hash01(seed, key, i, 3), face, rule: pickRule(rules, hash01(seed, key, i, 4)), at: new Vector3(x, y, z), k: Math.floor(hash01(seed, key, i, 5) * 1e9) });
+    const nx = Math.max(1, Math.round((x1 - x0) / FLOOR_CELL)), ny = Math.max(1, Math.round((y1 - y0) / FLOOR_CELL));
+    const cw = (x1 - x0) / nx, ch = (y1 - y0) / ny;
+    const key = faceKey(face);
+    for (let i = 0; i < nx; i++) {
+      for (let j = 0; j < ny; j++) {
+        const x = x0 + (i + 0.3 + hash01(seed, key, i, j, 1) * 0.4) * cw, y = y0 + (j + 0.3 + hash01(seed, key, i, j, 2) * 0.4) * ch;
+        if (!inside(poly, x, y)) continue;
+        const z = (n.dot(face.verts[0]) - n.x * x - n.y * y) / n.z;
+        out.push({ p: hash01(seed, key, i, j, 3), face, at: new Vector3(x, y, z), k: Math.floor(hash01(seed, key, i, j, 5) * 1e9), pick: i + j * 2 });
+      }
     }
     return out;
   }
   if (Math.abs(n.z) > STEEP) return out;
   const w = wallView(face);
-  if (!w) return out;
-  const length = w.u1 - w.u0;
-  const share = w.fence ? FENCE_SHARE : 1;
-  for (const site of ['base', 'mount'] as const) {
-    if (w.top - w.base < MIN_WALL || (site === 'mount' && (w.fence || w.top - w.base < 96))) continue;
-    // a fence leans things on one side only
-    const rules = preset.rules.filter((r) => r.site === site && !(w.fence && r.kind === 'lean' && !w.leanSide));
-    if (!rules.length || length < 24) continue;
-    const count = Math.ceil((DENSITY[site] * MAX_AMOUNT * share * length) / 100);
-    for (let i = 0; i < count; i++) {
-      const s = site === 'base' ? 10 : 20;
-      const u = w.u0 + ((i + 0.15 + hash01(seed, key, i, s + 1) * 0.7) / count) * length;
-      out.push({ p: hash01(seed, key, i, s + 2), face, rule: pickRule(rules, hash01(seed, key, i, s + 3)), wall: w, u, k: Math.floor(hash01(seed, key, i, s + 4) * 1e9) });
-    }
-  }
+  if (!w || w.top - w.base < MIN_WALL || w.u1 - w.u0 < 24) return out;
+  if (!face.raised) out.push(...wallSlots(face, w, seed, w.fence ? SLOT / FENCE_SHARE : SLOT, false));
+  if (preset.mounts && !w.fence && w.top - w.base >= 96) out.push(...wallSlots(face, w, seed, MOUNT_SLOT, true));
   return out;
-}
-
-/** An item to be laid: a model and how it is turned, relative to the group's anchor. */
-interface Item { model: string; yaw: number; pitch: number; roll: number; along: number; out: number; onTop?: boolean }
-
-/** What a group is made of: the models and how they stand relative to one another. */
-function itemsOf(g: Group, wall: boolean): Item[] {
-  const { rule: r, k } = g;
-  const r01 = (s: number) => hash01(k, s);
-  // A small brush face should pick small props and keep the group compact; a barrier does not fit a 64-unit dab.
-  const small = wall
-    ? (g.wall!.u1 - g.wall!.u0 < 192 || g.wall!.top - g.wall!.base < 96)
-    : (() => {
-      const xs = g.face.verts.map((v) => v.x), ys = g.face.verts.map((v) => v.y);
-      return Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) < 192;
-    })();
-  const fits = ([m]: [string, number]) => {
-    const b = bounds(m);
-    return !!b && Math.max(b.max.x - b.min.x, b.max.y - b.min.y) <= (small ? 140 : Infinity);
-  };
-  const chosen = small ? r.models.filter(fits) : r.models;
-  const models = chosen.length ? chosen : r.models;
-  const m1 = pick(models, r01(1));
-  const compact = small ? 0.45 : 1;
-  const yawJitter = (s: number, spread = 8) => (r01(s) - 0.5) * 2 * spread;
-  // Floors use a few cardinal directions so groups read as deliberate sets, not a random scatter.
-  const floorYaw = Math.round(r01(90) * 4) * 90 + yawJitter(93, 7);
-  const one = (model: string, extra: Partial<Item> = {}): Item => ({ model, yaw: wall ? yawJitter(91) : floorYaw, pitch: 0, roll: 0, along: 0, out: 0, ...extra });
-  switch (g.rule.kind) {
-    case 'single': return [one(m1)];
-    case 'stack': {
-      const top = pick(models, r01(2));
-      return r01(3) < 0.55 ? [one(m1), one(top, { onTop: true, yaw: wall ? yawJitter(92, 14) : floorYaw + yawJitter(92, 6) })] : [one(m1)];
-    }
-    case 'row': {
-      const n = 2 + (r01(5) < 0.4 ? 1 : 0);
-      return Array.from({ length: n }, (_, i) => one(pick(small ? models : r.models, r01(6 + i)), { yaw: wall ? yawJitter(91 + i, 5) : floorYaw + yawJitter(91 + i, 3) }));
-    }
-    case 'pile': {
-      const n = (3 + Math.floor(r01(6) * 3)) - (small ? 1 : 0);
-      return Array.from({ length: n }, (_, i) => one(pick(models, r01(10 + i)), {
-        yaw: Math.round(r01(20 + i) * 4) * 90 + yawJitter(21 + i, 12),
-        along: (r01(30 + i) - 0.5) * 70 * compact,
-        out: (r01(40 + i) - 0.5) * 40 * compact,
-      }));
-    }
-    case 'lean': {
-      const lean = MODEL_NOTES[m1]?.lean ?? 12;
-      // a flat model stood up on its edge, its top on the wall
-      const b = bounds(m1);
-      const thin = b ? b.max.z - b.min.z < Math.min(b.max.x - b.min.x, b.max.y - b.min.y) : false;
-      return [one(m1, { yaw: yawJitter(91, 6), pitch: thin ? 90 - lean : 0 })];
-    }
-  }
 }
 
 /** A placement from the turned corners of the model, once its origin is known. */
@@ -442,31 +353,61 @@ function place(face: number, model: string, cs: Vector3[], origin: Vector3, angl
   return { face, model, origin, angles, site, box: new Box3().setFromPoints(pts), pts };
 }
 
-/** Fits an item to a wall: its back to the wall (a gap clear), the foot on the ground or the middle at a height. */
-function atWall(w: WallView, item: Item, u: number, gap: number, z: { foot: number } | { mid: number }, site: PropSite): PropPlacement | null {
-  const note = MODEL_NOTES[item.model] ?? {};
-  const yaw = (Math.atan2(w.n.y, w.n.x) * 180) / Math.PI - FRONT_ANGLE[note.front ?? 'x'] + item.yaw;
-  const cs = corners(item.model, rotation(item.pitch, yaw, item.roll));
-  if (!cs) return null;
-  // the corner nearest the wall stands `gap` clear of it
-  const minN = Math.min(...cs.map((c) => c.x * w.n.x + c.y * w.n.y));
-  const zs = cs.map((c) => c.z);
-  const minZ = Math.min(...zs), maxZ = Math.max(...zs);
-  const off = w.plane + gap + Math.abs(item.out) - minN;
-  const oz = 'foot' in z ? z.foot - minZ : z.mid - (minZ + maxZ) / 2;
-  return place(w.face.id, item.model, cs, new Vector3(w.t.x * (u + item.along) + w.n.x * off, w.t.y * (u + item.along) + w.n.y * off, oz), [item.pitch, yaw, item.roll], site);
+/** Where a set stands: its back line's middle, the way it faces (degrees), and the ground there. */
+interface SetFrame { x: number; y: number; z: number; facing: number }
+
+/** A model turned as it stands: its corners (from its origin) and the angles it is given. */
+function turned(model: string, facing: number, yaw: number, pitch: number, roll: number): { cs: Vector3[]; angles: [number, number, number] } | null {
+  const note = MODEL_NOTES[model] ?? {};
+  const angle = facing - FRONT_ANGLE[note.front ?? 'x'] + yaw;
+  const cs = corners(model, rotation(pitch, angle, roll));
+  return cs && { cs, angles: [pitch, angle, roll] };
 }
 
-function onFloor(face: SurfaceFace, item: Item, at: Vector3): PropPlacement | null {
-  const cs = corners(item.model, rotation(item.pitch, item.yaw, item.roll));
-  if (!cs) return null;
-  const minZ = Math.min(...cs.map((c) => c.z));
-  return place(face.id, item.model, cs, new Vector3(at.x + item.along, at.y + item.out, at.z - minZ), [item.pitch, item.yaw, item.roll], 'floor');
+/** The lowest and highest of the points along a direction. */
+const span = (cs: Vector3[], dir: Vector3): [number, number] => {
+  const d = cs.map((c) => c.x * dir.x + c.y * dir.y);
+  return [Math.min(...d), Math.max(...d)];
+};
+
+/**
+ * The pieces of a set in the world (null for one that cannot be placed). `ground` gives the floor under a point, or
+ * null where there is none.
+ */
+function standSet(face: number, pieces: SetPiece[], f: SetFrame, mirror: boolean, site: PropSite, ground: (x: number, y: number) => number | null): (PropPlacement | null)[] {
+  const n = new Vector3(Math.cos(rad(f.facing)), Math.sin(rad(f.facing)), 0), t = new Vector3(-n.y, n.x, 0);
+  const side = mirror ? -1 : 1;
+  const out: (PropPlacement | null)[] = [];
+  for (const piece of pieces) {
+    const turn = turned(piece.model, f.facing, side * (piece.yaw ?? 0), piece.pitch ?? 0, side * (piece.roll ?? 0));
+    const below = piece.on === undefined ? undefined : out[piece.on];
+    if (!turn || below === null) { out.push(null); continue; }
+    const { cs, angles } = turn;
+    const [n0, n1] = span(cs, n), [t0, t1] = span(cs, t);
+    let back: number, along: number, z: number | null;
+    if (below) {
+      // over the middle of what it stands on
+      const mid = below.box.getCenter(new Vector3());
+      back = mid.x * n.x + mid.y * n.y + piece.back - (n0 + n1) / 2;
+      along = mid.x * t.x + mid.y * t.y + side * piece.along - (t0 + t1) / 2;
+      z = below.box.max.z + (piece.dz ?? 0);
+    } else {
+      back = f.x * n.x + f.y * n.y + piece.back - n0;
+      along = f.x * t.x + f.y * t.y + side * piece.along - (t0 + t1) / 2;
+      const cb = back + (n0 + n1) / 2, ca = along + (t0 + t1) / 2;
+      z = ground(n.x * cb + t.x * ca, n.y * cb + t.y * ca);
+    }
+    if (z === null) { out.push(null); continue; }
+    const origin = new Vector3(n.x * back + t.x * along, n.y * back + t.y * along, z - Math.min(...cs.map((c) => c.z)));
+    const p = place(face, piece.model, cs, origin, angles, site);
+    if (below) p.onTop = true;
+    out.push(p);
+  }
+  return out;
 }
 
 const move = (p: PropPlacement, v: Vector3): void => { p.origin.add(v); p.box.translate(v); p.pts.forEach((q) => q.add(v)); };
-/** How far a placed prop reaches along a horizontal direction. */
-const reach = (p: PropPlacement, d: Vector3): number => Math.abs(d.x) * (p.box.max.x - p.box.min.x) + Math.abs(d.y) * (p.box.max.y - p.box.min.y);
+const bound = (ps: PropPlacement[]): Box3 => ps.reduce((b, p) => b.union(p.box), new Box3());
 
 /** Whether the prop stays on the face: its ends over the wall (and clear of it), or its corners inside the floor polygon. */
 function onFace(g: Group, p: PropPlacement): boolean {
@@ -485,109 +426,213 @@ function onFace(g: Group, p: PropPlacement): boolean {
 }
 
 const shrink = (b: Box3, by: number) => b.clone().expandByScalar(-by);
+/** Whether a brush or another prop is where this one would stand (a little overlap is let be). */
+const hits = (env: ScatterEnv, p: PropPlacement, owner: number): boolean => {
+  const mid = p.box.getCenter(new Vector3());
+  return env.blocked(shrink(p.box, 1.5), owner, p.pts.map((q) => q.clone().addScaledVector(mid.clone().sub(q).normalize(), 1.5)));
+};
 
-/** The props of one group, each placed against the wall or on the floor and against the one before it. */
-function layGroup(g: Group): PropPlacement[] {
-  const items = itemsOf(g, !!g.wall);
-  const out: PropPlacement[] = [];
-  const dir = g.wall ? g.wall.t : new Vector3(1, 0, 0);
-  const gap = 2 + Math.round(hash01(g.k, 78) * 3);
-  let cursor = 0;
-  for (const item of items) {
-    const below = out[out.length - 1];
-    let p: PropPlacement | null;
-    if (g.wall) {
-      const w = g.wall;
-      if (g.rule.site === 'mount') {
-        const [lo, hi] = g.rule.height ?? [80, 160];
-        p = atWall(w, item, g.u!, 0.5, { mid: w.base + lo + hash01(g.k, 77) * (hi - lo) }, 'mount');
-      } else if (item.onTop && below) {
-        p = atWall(w, item, g.u!, gap, { foot: below.box.max.z }, 'base');
-        // over the one below it, a little off centre
-        if (p) move(p, new Vector3((below.box.min.x + below.box.max.x - p.box.min.x - p.box.max.x) / 2 + (hash01(g.k, 79) - 0.5) * 4, (below.box.min.y + below.box.max.y - p.box.min.y - p.box.max.y) / 2 + (hash01(g.k, 80) - 0.5) * 4, 0));
-      } else {
-        p = atWall(w, item, g.u!, gap, { foot: w.base }, 'base');
-        if (p && p.box.max.z - w.base > w.top - w.base + 24) p = null;
-      }
-    } else {
-      p = onFloor(g.face, item, g.at!);
-      if (p && item.onTop && below) move(p, new Vector3((below.box.min.x + below.box.max.x - p.box.min.x - p.box.max.x) / 2, (below.box.min.y + below.box.max.y - p.box.min.y - p.box.max.y) / 2, below.box.max.z - p.box.min.z));
-    }
-    if (!p) continue;
-    if (item.onTop) p.onTop = true;
-    // a row stands side by side
-    if (g.rule.kind === 'row') { move(p, dir.clone().multiplyScalar(cursor)); cursor += reach(p, dir) + 3; }
-    out.push(p);
-  }
-  return out;
+/** How far the ground may differ under one piece, and from the ground its set is anchored on. */
+const LEVEL = 16;
+const DROP = 24;
+/** Whether the ground holds a piece: level with it at its middle and round it (not a window sill or an edge). */
+function held(probe: GroundProbe, p: PropPlacement): boolean {
+  const { min, max } = p.box;
+  const x = (min.x + max.x) / 2, y = (min.y + max.y) / 2;
+  const hx = Math.max(20, (max.x - min.x) / 2 - 4), hy = Math.max(20, (max.y - min.y) / 2 - 4);
+  return [[0, 0], [-hx, -hy], [-hx, hy], [hx, -hy], [hx, hy]].every(([dx, dy]) => {
+    const hit = probe(x + dx, y + dy);
+    return !!hit && Math.abs(hit.z - min.z) <= LEVEL;
+  });
 }
 
-/** Cell size of the ground grid a brush lays its floor groups on (world-aligned, so the layout never depends on the cursor). */
-const CELL = 96;
+/** A fitting up on a wall. */
+function mountOn(g: Group, preset: PropPreset): PropPlacement[] {
+  const w = g.wall!, m = preset.mounts!;
+  const model = pickModel(m.models, hash01(g.k, 1));
+  const turn = turned(model, (Math.atan2(w.n.y, w.n.x) * 180) / Math.PI, 0, 0, 0);
+  if (!turn) return [];
+  const [n0] = span(turn.cs, w.n), [t0, t1] = span(turn.cs, w.t);
+  const zs = turn.cs.map((c) => c.z);
+  const back = w.plane + 0.5 - n0, along = g.u! - (t0 + t1) / 2;
+  const mid = w.base + m.height[0] + hash01(g.k, 77) * (m.height[1] - m.height[0]);
+  const origin = new Vector3(w.n.x * back + w.t.x * along, w.n.y * back + w.t.y * along, mid - (Math.min(...zs) + Math.max(...zs)) / 2);
+  return [place(g.face.id, model, turn.cs, origin, turn.angles, 'mount')];
+}
 
-/** Floor groups inside a circle, from a world grid and the ground probe: the same cells give the same groups wherever the circle is. */
-function terrainGroups(region: Region, probe: GroundProbe, preset: PropPreset, seed: number): Group[] {
-  const rules = preset.rules.filter((r) => r.site === 'floor');
-  if (!rules.length) return [];
+/** The theme's sets that suit a place, in the order this place tries them (neighbours start from different ones). */
+function setsFor(g: Group, preset: PropPreset): PropSet[] {
+  const fit = preset.sets.map(([id, w]): [PropSet, number] => [SETS[id], w]).filter(([s]) => {
+    if (s.place === 'wall' && !g.wall) return false;
+    if (s.place === 'open' && g.wall) return false;
+    return !(s.lean && g.wall?.fence && !g.wall.leanSide);
+  });
+  // each set as often as its weight, spread through the cycle
+  const cycle: PropSet[] = [];
+  const most = Math.max(0, ...fit.map(([, w]) => w));
+  for (let i = 0; i < most; i++) for (const [s, w] of fit) if (i < w) cycle.push(s);
+  if (!cycle.length) return [];
+  const from = ((g.pick % cycle.length) + cycle.length) % cycle.length;
+  return [...new Set([...cycle.slice(from), ...cycle.slice(0, from)])];
+}
+
+/** The pieces of one set at a place, standing clear of everything; nothing when one it cannot do without does not. */
+function trySet(g: Group, set: PropSet, env: ScatterEnv, taken: Box3[]): PropPlacement[] {
+  let count = 0;
+  const pieces = set.build(() => hash01(g.k, 500 + count++));
+  const mirror = hash01(g.k, 8) < 0.5;
+  const w = g.wall;
+  let frame: SetFrame, ground: (x: number, y: number) => number | null;
+  if (w) {
+    const gap = 2 + Math.round(hash01(g.k, 78) * 3);
+    frame = { x: w.n.x * (w.plane + gap) + w.t.x * g.u!, y: w.n.y * (w.plane + gap) + w.t.y * g.u!, z: w.base, facing: (Math.atan2(w.n.y, w.n.x) * 180) / Math.PI };
+    ground = () => w.base;
+  } else {
+    const at = g.at!, up = g.face.normal;
+    frame = { x: at.x, y: at.y, z: at.z, facing: (g.facing ?? Math.floor(hash01(g.k, 90) * 4) * 90) + (hash01(g.k, 91) - 0.5) * 4 };
+    const probe = g.terrain;
+    ground = probe
+      ? (x, y) => { const h = probe(x, y); return h && Math.abs(h.z - at.z) <= DROP ? h.z : null; }
+      : (x, y) => (!up.z ? at.z : at.z - (up.x * (x - at.x) + up.y * (y - at.y)) / up.z);
+  }
+  const stood = standSet(g.face.id, pieces, frame, mirror, w ? 'base' : 'floor', ground);
+  const made = stood.filter((p): p is PropPlacement => !!p);
+  if (!made.length) return [];
+  // the whole set moves: out in the open so its middle is on the place, along a wall so it does not run past an end
+  const box = bound(made);
+  if (!w) {
+    const d = new Vector3(g.at!.x - (box.min.x + box.max.x) / 2, g.at!.y - (box.min.y + box.max.y) / 2, 0);
+    for (const p of made) move(p, d);
+  } else {
+    const [lo, hi] = span(made.flatMap((p) => p.pts), w.t);
+    const d = hi - lo > w.u1 - w.u0 ? 0 : Math.max(0, w.u0 + 1 - lo) - Math.max(0, hi - w.u1 + 1);
+    if (d) for (const p of made) move(p, w.t.clone().multiplyScalar(d));
+  }
+  const kept: (PropPlacement | null)[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const p = stood[i], on = pieces[i].on;
+    const ok = !!p && (on === undefined || !!kept[on]) && onFace(g, p) && !hits(env, p, g.face.owner) && !taken.some((b) => b.intersectsBox(shrink(p.box, 1.5)))
+      && (!g.terrain || on !== undefined || held(g.terrain, p));
+    if (!ok && !pieces[i].opt) return [];
+    kept.push(ok ? p : null);
+  }
+  return kept.filter((p): p is PropPlacement => !!p);
+}
+
+/** Where else along its wall a place is tried. */
+const SLIDE = [0, 64, -64, 128, -128];
+
+/** What has been laid: the props, and the ground each set keeps to itself. */
+interface Laid { placed: PropPlacement[]; taken: Box3[]; sets: number; capped: number }
+const nothing = (): Laid => ({ placed: [], taken: [], sets: 0, capped: 0 });
+
+/** Lays the set (or fitting) of one place, the first of the theme's that fits; says whether something went down. */
+function layGroup(g: Group, preset: PropPreset, env: ScatterEnv, laid: Laid, sets?: PropSet[]): boolean {
+  let made: PropPlacement[] = [];
+  if (g.mount) {
+    made = mountOn(g, preset).filter((p) => onFace(g, p) && !hits(env, p, g.face.owner) && !laid.placed.some((q) => q.box.intersectsBox(shrink(p.box, 1.5))));
+  } else {
+    // along a wall, a place that is taken moves a little before it is given up
+    const spots = g.wall ? SLIDE.map((d) => ({ ...g, u: g.u! + d })).filter((s) => s.u! > g.wall!.u0 && s.u! < g.wall!.u1) : [g];
+    const order = sets ?? setsFor(g, preset);
+    for (const spot of spots) {
+      for (const set of order) {
+        made = trySet(spot, set, env, laid.taken);
+        if (made.length) break;
+      }
+      if (made.length) break;
+    }
+  }
+  if (!made.length) return false;
+  if (laid.placed.length + made.length > MAX_PROPS) { laid.capped += made.length; return false; }
+  if (!g.mount) {
+    const n = laid.sets++;
+    for (const p of made) p.set = n;
+    laid.taken.push(bound(made).expandByScalar(GAP));
+  } else {
+    laid.taken.push(bound(made));
+  }
+  laid.placed.push(...made);
+  return true;
+}
+
+const layGroups = (groups: Group[], preset: PropPreset, env: ScatterEnv, laid: Laid): void => {
+  for (const g of groups) layGroup(g, preset, env, laid);
+};
+
+/** A place on ground the probe found. */
+const onGround = (probe: GroundProbe, hit: { normal: Vector3; owner: number; id: number }, x: number, y: number, z: number, p: number, k: number, pick: number): Group =>
+  ({ p, face: { id: hit.id, verts: [], normal: hit.normal, thick: 16, owner: hit.owner }, at: new Vector3(x, y, z), k, pick, terrain: probe });
+
+/** Ground wide enough to put things on: a window sill or the top of a wall is not. */
+const broad = (probe: GroundProbe, x: number, y: number, z: number): boolean =>
+  [[-24, 0], [24, 0], [0, -24], [0, 24]].every(([dx, dy]) => { const h = probe(x + dx, y + dy); return !!h && Math.abs(h.z - z) <= LEVEL; });
+
+/** Places inside a circle, from a world grid and the ground probe: the same cells give the same sets wherever the circle is. */
+function terrainGroups(region: Region, probe: GroundProbe, seed: number): Group[] {
   const out: Group[] = [];
   const { center: c, radius: r } = region;
-  const per = (DENSITY.floor * MAX_AMOUNT * CELL * CELL) / 10000;
-  for (let i = Math.floor((c.x - r) / CELL); i <= Math.floor((c.x + r) / CELL); i++) {
-    for (let j = Math.floor((c.y - r) / CELL); j <= Math.floor((c.y + r) / CELL); j++) {
-      const n = Math.floor(per + hash01(seed, i, j, 100));
-      for (let m = 0; m < n; m++) {
-        const x = (i + hash01(seed, i, j, m, 101)) * CELL, y = (j + hash01(seed, i, j, m, 102)) * CELL;
-        if (Math.hypot(x - c.x, y - c.y) > r) continue;
-        const hit = probe(x, y);
-        if (!hit || hit.normal.z < 0.9) continue;
-        const face: SurfaceFace = { id: hit.id, verts: [], normal: hit.normal, thick: 16, owner: hit.owner };
-        out.push({ p: hash01(seed, i, j, m, 103), face, rule: pickRule(rules, hash01(seed, i, j, m, 104)), at: new Vector3(x, y, hit.z), k: Math.floor(hash01(seed, i, j, m, 105) * 1e9), terrain: true });
-      }
+  for (let i = Math.floor((c.x - r) / FLOOR_CELL); i <= Math.floor((c.x + r) / FLOOR_CELL); i++) {
+    for (let j = Math.floor((c.y - r) / FLOOR_CELL); j <= Math.floor((c.y + r) / FLOOR_CELL); j++) {
+      const x = (i + 0.3 + hash01(seed, i, j, 101) * 0.4) * FLOOR_CELL, y = (j + 0.3 + hash01(seed, i, j, 102) * 0.4) * FLOOR_CELL;
+      if (Math.hypot(x - c.x, y - c.y) > r) continue;
+      const hit = probe(x, y);
+      if (!hit || hit.normal.z < 0.9 || !broad(probe, x, y, hit.z)) continue;
+      out.push(onGround(probe, hit, x, y, hit.z, hash01(seed, i, j, 103), Math.floor(hash01(seed, i, j, 105) * 1e9), i + j * 2));
     }
   }
   return out;
 }
 
-/** Spacing of the fine grid a brush falls back on when the layout has nothing under its circle. */
+/** Spacing of the fine grid a brush falls back on when nothing fits at the places under its circle. */
 const FINE = 32;
 
 /**
- * Groups for a circle the layout left empty (a small brush, a thin spot): the same kinds of group on a finer world
- * grid, nearest the middle first, whatever the amount. A click on valid ground or a wall always has something to lay.
+ * For a circle the layout left empty (a small brush, a thin spot): one set, at one of the layout's own places when one
+ * takes it, else at the nearest spot of a finer grid that does. A click on valid ground or a wall always lays something.
  */
-function fallbackGroups(faces: SurfaceFace[], region: Region, probe: GroundProbe | undefined, preset: PropPreset, seed: number): Group[] {
+function fallback(places: Group[], walls: SurfaceFace[], region: Region, probe: GroundProbe | undefined, preset: PropPreset, seed: number, env: ScatterEnv, laid: Laid): void {
   const { center: c, radius: r } = region;
-  const out: Group[] = [];
-  const floorRules = preset.rules.filter((x) => x.site === 'floor');
-  if (probe && floorRules.length) {
+  // a small brush tries the narrowest sets first
+  const width = (s: PropSet) => {
+    let n = 0;
+    const ends = s.build(() => hash01(1, n++)).filter((x) => !x.opt).flatMap((x) => {
+      const b = bounds(x.model);
+      const half = b ? Math.max(b.max.x - b.min.x, b.max.y - b.min.y) / 2 : 0;
+      return [x.along - half, x.along + half];
+    });
+    return Math.max(...ends) - Math.min(...ends);
+  };
+  const order = (g: Group) => (r < 192 ? [...setsFor(g, preset)].sort((a, b) => width(a) - width(b)) : setsFor(g, preset));
+  // (the one the amount would let in first, so a larger amount keeps it)
+  const near = places.filter((g) => !g.mount).sort((a, b) => a.p - b.p);
+  if (r >= 128) for (const g of near) if (layGroup(g, preset, env, laid, order(g))) return;
+  const fine: Group[] = [];
+  if (probe) {
     for (let i = Math.floor((c.x - r) / FINE); i <= Math.floor((c.x + r) / FINE); i++) {
       for (let j = Math.floor((c.y - r) / FINE); j <= Math.floor((c.y + r) / FINE); j++) {
         const x = (i + hash01(seed, i, j, 201)) * FINE, y = (j + hash01(seed, i, j, 202)) * FINE;
         const d = Math.hypot(x - c.x, y - c.y);
         if (d > r) continue;
         const hit = probe(x, y);
-        if (!hit || hit.normal.z < 0.9) continue;
-        const face: SurfaceFace = { id: hit.id, verts: [], normal: hit.normal, thick: 16, owner: hit.owner };
-        out.push({ p: d, face, rule: pickRule(floorRules, hash01(seed, i, j, 204)), at: new Vector3(x, y, hit.z), k: Math.floor(hash01(seed, i, j, 205) * 1e9), terrain: true });
+        if (hit && hit.normal.z >= 0.9 && broad(probe, x, y, hit.z)) fine.push(onGround(probe, hit, x, y, hit.z, d, Math.floor(hash01(seed, i, j, 205) * 1e9), i + j * 3));
       }
     }
   }
-  for (const face of faces) {
-    if (Math.abs(face.normal.z) > STEEP) continue;
+  for (const face of walls) {
+    if (Math.abs(face.normal.z) > STEEP || face.raised) continue;
     const w = wallView(face);
     if (!w || w.top - w.base < MIN_WALL) continue;
-    const rules = preset.rules.filter((x) => x.site === 'base' && !(w.fence && x.kind === 'lean' && !w.leanSide));
-    if (!rules.length) continue;
     const key = faceKey(face);
     const uc = c.x * w.t.x + c.y * w.t.y;
-    for (let m = Math.ceil((Math.max(w.u0, uc - r)) / FINE); m * FINE <= Math.min(w.u1, uc + r); m++) {
-      const u = m * FINE;
-      const g: Group = { p: 0, face, rule: pickRule(rules, hash01(seed, key, m, 206)), wall: w, u, k: Math.floor(hash01(seed, key, m, 207) * 1e9) };
+    for (let m = Math.ceil(Math.max(w.u0, uc - r) / FINE); m * FINE <= Math.min(w.u1, uc + r); m++) {
+      const g: Group = { p: 0, face, wall: w, u: m * FINE, k: Math.floor(hash01(seed, key, m, 207) * 1e9), pick: m };
       const d = anchorOf(g).distanceTo(c);
-      if (d <= r) out.push({ ...g, p: d });
+      if (d <= r) fine.push({ ...g, p: d });
     }
   }
-  return out.sort((a, b) => a.p - b.p);
+  fine.sort((a, b) => a.p - b.p);
+  for (const g of fine.slice(0, 60)) if (layGroup(g, preset, env, laid, order(g))) return;
 }
 
 /** Where a group is anchored, for the brush circle. */
@@ -595,6 +640,79 @@ function anchorOf(g: Group): Vector3 {
   if (g.at) return g.at;
   const w = g.wall!;
   return new Vector3(w.t.x * g.u! + w.n.x * w.plane, w.t.y * g.u! + w.n.y * w.plane, w.base + 30);
+}
+
+/**
+ * Leaves out what a wall stands between: a ground brush lays on its own side only. `walled` says whether a wall is in
+ * the way from one place to another. A set or a cover group goes as a whole.
+ */
+export function sameSide(placed: PropPlacement[], center: Vector3, walled: (from: Vector3, to: Vector3) => boolean): PropPlacement[] {
+  const from = center.clone().setZ(center.z + 24);
+  const behind = new Set(placed.filter((p) => walled(from, new Vector3((p.box.min.x + p.box.max.x) / 2, (p.box.min.y + p.box.max.y) / 2, from.z))));
+  const groups = new Set([...behind].flatMap((p) => (p.cover ? [p.cover.n] : [])));
+  const sets = new Set([...behind].flatMap((p) => (p.set === undefined ? [] : [p.set])));
+  return placed.filter((p) => !behind.has(p) && !(p.cover && groups.has(p.cover.n)) && !(p.set !== undefined && sets.has(p.set)));
+}
+
+// --- A brush on a wall ------------------------------------------------------------------------------------------
+
+/** A wall's face may be this far from the brush's plane and still be the same wall. */
+const SAME_PLANE = 4;
+/** Scattered props this far out from a wall belong to it (a brush on the wall replaces them). */
+const WALL_REACH = 160;
+
+/** Whether a place is one a brush on a wall covers: in front of it, within the radius along it. */
+export function onBrushedWall(at: Vector3, region: Region): boolean {
+  const n = new Vector3(region.wall!.x, region.wall!.y, 0).normalize(), d = at.clone().sub(region.center);
+  const out = d.x * n.x + d.y * n.y, along = d.y * n.x - d.x * n.y;
+  return out > -4 && out <= WALL_REACH && Math.abs(along) <= region.radius;
+}
+
+/**
+ * The wall under a brush: its faces (`facing`), and the stretches of it that reach the ground (`runs`). A wall is often
+ * several brushes (around windows and doors); pieces that follow on are one stretch, so that large things fit, and a
+ * doorway stays a gap.
+ */
+function brushedWall(faces: SurfaceFace[], region: Region): { facing: SurfaceFace[]; runs: SurfaceFace[] } {
+  const n = new Vector3(region.wall!.x, region.wall!.y, 0).normalize(), t = new Vector3(-n.y, n.x, 0);
+  const plane = region.center.dot(n);
+  const facing = faces.filter((f) => Math.abs(f.normal.z) <= STEEP && f.normal.dot(n) > 0.95 && Math.abs(f.verts[0].x * n.x + f.verts[0].y * n.y - plane) < SAME_PLANE
+    // (The edge of a floor slab is no wall.)
+    && Math.max(...f.verts.map((v) => v.z)) - Math.min(...f.verts.map((v) => v.z)) >= MIN_WALL);
+  if (!facing.length) return { facing, runs: [] };
+  const lowest = (f: SurfaceFace) => Math.min(...f.verts.map((v) => v.z));
+  const base = Math.min(...facing.map((f) => f.ground ?? lowest(f)));
+  const pieces = facing.filter((f) => lowest(f) <= base + 8).map((f) => {
+    const us = f.verts.map((v) => v.x * t.x + v.y * t.y);
+    return { f, u0: Math.min(...us), u1: Math.max(...us), top: Math.max(...f.verts.map((v) => v.z)) };
+  }).sort((a, b) => a.u0 - b.u0);
+  const joined: typeof pieces = [];
+  for (const p of pieces) {
+    const last = joined[joined.length - 1];
+    if (last && p.u0 <= last.u1 + 2) { last.u1 = Math.max(last.u1, p.u1); last.top = Math.max(last.top, p.top); }
+    else joined.push({ ...p });
+  }
+  const at = facing[0].verts[0].x * n.x + facing[0].verts[0].y * n.y;
+  const corner = (u: number, z: number) => new Vector3(t.x * u + n.x * at, t.y * u + n.y * at, z);
+  const runs = joined.map(({ f, u0, u1, top }): SurfaceFace => ({ id: f.id, verts: [corner(u0, base), corner(u1, base), corner(u1, top), corner(u0, top)], normal: n, thick: f.thick, owner: f.owner, ground: base }));
+  return { facing, runs };
+}
+
+/** A brush on a wall: the dressing of that wall only, against its foot and up on it; nothing out on open ground. */
+function scatterWall(faces: SurfaceFace[], preset: PropPreset, o: ScatterOptions, env: ScatterEnv): ScatterResult {
+  const region = o.region!, { facing, runs } = brushedWall(faces, region);
+  const share = Math.min(1, Math.max(0, o.amount * BRUSH_SHARE));
+  const places = (of: SurfaceFace[], mount: boolean) => of.flatMap((f) => groupsFor(f, preset, o.seed, false)).filter((g) => !!g.mount === mount && onBrushedWall(anchorOf(g), region)).sort((a, b) => a.p - b.p);
+  const laid = nothing();
+  layGroups(places(facing, true).filter((g) => g.p < share), preset, env, laid);
+  const along = places(runs, false);
+  layGroups(along.filter((g) => g.p < share), preset, env, laid);
+  // A short stretch or a thin spot still gets something.
+  if (!laid.sets && runs.length) {
+    const centre = region.center.clone().setZ(runs[0].ground! + 30);
+    fallback(along, runs, { center: centre, radius: region.radius }, undefined, preset, o.seed, env, laid);
+  }
+  return { placements: laid.placed, capped: laid.capped, groups: laid.sets };
 }
 
 // --- Cover ----------------------------------------------------------------------------------------------------
@@ -687,8 +805,8 @@ export function coverChoices(preset: PropPreset, filter: CoverFilter = {}, need?
   return out;
 }
 
-/** What a composition is made of in a theme: the members, with the halo of debris, and how far it reaches. */
-function buildCover(k: number, preset: PropPreset, detail: number, filter: CoverFilter, length?: number): { id: string; height: CoverHeight; members: Member[]; reach: number } | null {
+/** What a composition is made of in a theme, and how far it reaches. */
+function buildCover(k: number, preset: PropPreset, filter: CoverFilter, length?: number): { id: string; height: CoverHeight; members: Member[]; reach: number } | null {
   const cover = preset.cover;
   const choices = coverChoices(preset, filter, length === undefined ? undefined : 'linear');
   if (!cover || !choices.length) return null;
@@ -701,23 +819,10 @@ function buildCover(k: number, preset: PropPreset, detail: number, filter: Cover
     const pool = cover.roles[role] ?? (role === 'debris' ? (cover.roles.chunk ?? cover.roles.accent) : undefined);
     return pool?.length ? pickModel(pool, r(slot + 500)) : null;
   };
-  const ctx = { r, pick, detail };
+  const ctx = { r, pick };
   const members = length !== undefined ? comp.line?.(ctx, length) : comp.build(ctx);
   if (!members?.length) return null;
   const extent = (m: Member) => Math.hypot(m.x, m.y) + Math.hypot(dims(m.model).len, dims(m.model).dep) / 2;
-  const inner = Math.max(...members.map(extent));
-  // small debris round the group (along a line: beside it), as much as the dressing amount asks for
-  const halo = Math.round(detail * (length === undefined ? 5 : Math.max(2, length / 120)));
-  for (let i = 0; i < halo; i++) {
-    const model = pick('debris', 600 + i);
-    if (!model) break;
-    if (length === undefined) {
-      const a2 = r(700 + i) * Math.PI * 2, d = inner * (0.8 + r(710 + i) * 0.4) + 30;
-      members.push({ model, x: Math.cos(a2) * d, y: Math.sin(a2) * d, yaw: r(720 + i) * 360, optional: true, halo: true });
-    } else {
-      members.push({ model, x: r(700 + i) * length, y: (r(710 + i) < 0.5 ? -1 : 1) * (70 + r(730 + i) * 50), yaw: r(720 + i) * 360, optional: true, halo: true });
-    }
-  }
   return { id: comp.id, height: comp.height, members, reach: Math.max(...members.map(extent)) };
 }
 
@@ -754,6 +859,7 @@ function tryCover(anchorZ: number | null, members: Member[], frame: Frame, groun
     const p = place(g?.id ?? base!.face, m.model, cs, origin, [m.pitch ?? 0, f.yaw, m.roll ?? 0], 'floor');
     p.cover = { id, n };
     if (base) p.onTop = true;
+    if (!base && p.pts.some((q) => { const h = ground(f.x + (q.x - f.x) * 0.85, f.y + (q.y - f.y) * 0.85); return !h || Math.abs(h.z - floorZ) > DROP + 8; })) { if (skip()) continue; return null; }
     // room: clear of brushes by a little over a third of a lane, of props by a little, never inside a neighbour in the group
     const test = p.box.clone();
     test.min.z += 1.5;
@@ -761,9 +867,8 @@ function tryCover(anchorZ: number | null, members: Member[], frame: Frame, groun
     const wide = test.clone();
     wide.min.x -= LANE / 3; wide.min.y -= LANE / 3; wide.max.x += LANE / 3; wide.max.y += LANE / 3;
     const owner = g?.owner ?? owners[m.onTop!] ?? 0;
-    // pieces of one group may touch and slightly overlap (their boxes are of turned pieces): only a real overlap is a clash
-    const inner = p.box.clone().expandByScalar(-10);
-    const hit = env.blocked(wide, owner) || taken.some((q) => q.box.intersectsBox(test)) || mine.some((q) => q && q !== base && q.box.clone().expandByScalar(-10).intersectsBox(inner));
+    // (the pieces of one group are laid out to touch, so they are not tested against each other)
+    const hit = env.blocked(wide, owner) || taken.some((q) => q.box.intersectsBox(test));
     if (hit) { if (skip()) continue; return null; }
     mine.push(p);
     owners.push(owner);
@@ -807,17 +912,17 @@ function pathFrame(path: Vector3[], mirror: boolean): { frame: Frame; length: nu
 
 /** Lays the cover groups the amount lets in (and, for a brush with none, the nearest of a finer grid), keeping a lane between them. */
 function layCover(groups: CoverGroup[], preset: PropPreset, o: ScatterOptions, walls: WallView[], env: ScatterEnv, placed: PropPlacement[], seq: { n: number }, limit: number): number {
-  const detail = Math.min(1, Math.max(0, o.amount / MAX_AMOUNT));
   const sites: { c: Vector3; r: number }[] = [];
   let laid = 0;
   for (const g of groups) {
     if (laid >= limit || placed.length > MAX_PROPS - 24) break;
-    const b = buildCover(g.k, preset, detail, o.only ?? {});
+    const b = buildCover(g.k, preset, o.only ?? {});
     if (!b) continue;
     if (sites.some((s) => s.c.distanceTo(g.at) < s.r + b.reach + LANE)) continue;
     const along = wallYaw(g.at, walls);
-    const free = Math.floor(hash01(g.k, 910) * 24) * 15;
-    const turns = [...(along !== null ? [along, along + 180] : [free, free + 180]), free + 90, free + 270];
+    // away from walls every group of one layout keeps to the same two directions
+    const free = Math.floor(hash01(o.seed, 910) * 2) * 90 + (hash01(g.k, 910) < 0.5 ? 0 : 90);
+    const turns = along !== null ? [along, along + 180, along + 90, along + 270] : [free, free + 180, free + 90, free + 270];
     let made: PropPlacement[] | null = null;
     for (let v = 0; v < turns.length * 2 && !made; v++) {
       const mirror = (v & 1) === 1;
@@ -854,7 +959,7 @@ export interface StampResult { placements: PropPlacement[]; id?: string; reason?
  */
 export function layStamp(preset: PropPreset, o: StampOptions, probe: GroundProbe, env: ScatterEnv): StampResult {
   if (!preset.cover) return { placements: [], reason: 'This theme has no cover.' };
-  const b = buildCover(Math.floor(hash01(o.seed, 7777) * 1e9), preset, Math.min(1, Math.max(0, o.amount / MAX_AMOUNT)), o.only ?? {});
+  const b = buildCover(Math.floor(hash01(o.seed, 7777) * 1e9), preset, o.only ?? {});
   if (!b) return { placements: [], reason: 'This theme has no cover of that kind.' };
   const g = probeGround(probe)(o.at.x, o.at.y);
   if (!g) return { placements: [], reason: 'No flat ground here.' };
@@ -880,7 +985,7 @@ export function layLine(preset: PropPreset, o: LineOptions, probe: GroundProbe, 
   const { frame, length } = pathFrame(o.path, o.mirror);
   if (length < 48) return { placements: [], reason: 'Drag a little further.' };
   const len = Math.min(length, MAX_LINE);
-  const b = buildCover(Math.floor(hash01(o.seed, 8888) * 1e9), preset, Math.min(1, Math.max(0, o.amount / MAX_AMOUNT)), o.only ?? {}, len);
+  const b = buildCover(Math.floor(hash01(o.seed, 8888) * 1e9), preset, o.only ?? {}, len);
   if (!b) return { placements: [], reason: 'This theme has no line cover.' };
   // a blocked stretch leaves a gap in the line rather than stopping it
   const made = tryCover(null, b.members, frame, probeGround(probe), 0, b.id, env, [], true);
@@ -893,64 +998,41 @@ export function alignYaw(at: Vector3, faces: SurfaceFace[]): number | null {
 }
 
 /**
- * Lays props: first the cover compositions (larger arrangements on open ground, a lane between them), then the dressing
- * (the groups each face asks for), those the amount lets in, in priority order (so a bigger amount keeps everything a
- * smaller one placed), each prop only where nothing else is, up to MAX_PROPS. With a region (a brush) only the groups
- * inside the circle are laid, out of a layout that is the same wherever the circle is.
+ * Lays props: first the cover compositions (larger arrangements on open ground, a lane between them), then the
+ * dressing: whole sets at the places the faces offer, those the amount lets in, in priority order (so a bigger amount
+ * keeps what a smaller one placed), clear ground between them, up to MAX_PROPS. With a region (a brush) only the places
+ * inside the circle are used, out of a layout that is the same wherever the circle is.
  */
 export function scatterProps(faces: SurfaceFace[], preset: PropPreset, o: ScatterOptions, env: ScatterEnv): ScatterResult {
-  const share = Math.min(1, Math.max(0, o.amount / MAX_AMOUNT));
-  const placed: PropPlacement[] = [];
+  if (o.region?.wall) return scatterWall(faces, preset, o, env);
+  const share = Math.min(1, Math.max(0, o.amount * (o.region ? BRUSH_SHARE : SHARE)));
+  const laid = nothing();
+  const placed = laid.placed;
   const seq = { n: 0 };
   // cover: the largest pieces go down first, so the dressing works round them
   const coverShare = Math.min(1, Math.max(0, (o.cover ?? 0) / MAX_AMOUNT));
   if (coverShare > 0 && preset.cover) {
     const walls = wallsOf(faces);
     const grid = coverGroups(faces, o.region, o.probe, o.seed, COVER_CELL).filter((g) => g.p < coverShare).sort((a, b) => a.p - b.p);
-    const laid = layCover(grid, preset, o, walls, env, placed, seq, o.region ? 40 : Infinity);
+    const count = layCover(grid, preset, o, walls, env, placed, seq, o.region ? 40 : Infinity);
     // a brush with no cover under it still lays one: the nearest of a finer grid
-    if (!laid && o.region && o.probe) {
+    if (!count && o.region && o.probe) {
       const { center } = o.region;
       const fine = coverGroups(faces, o.region, o.probe, o.seed, COVER_FINE).map((g) => ({ ...g, p: g.at.distanceTo(center) })).sort((a, b) => a.p - b.p).slice(0, 90);
       layCover(fine, preset, o, walls, env, placed, seq, 1);
     }
+    // the sets keep off the cover
+    laid.taken.push(...placed.map((p) => p.box.clone().expandByScalar(GAP)));
   }
   const floorsFromFaces = !o.probe;
   let all = faces.flatMap((f) => groupsFor(f, preset, o.seed, floorsFromFaces));
-  if (o.region && o.probe) all.push(...terrainGroups(o.region, o.probe, preset, o.seed));
+  if (o.region && o.probe) all.push(...terrainGroups(o.region, o.probe, o.seed));
   if (o.region) { const { center, radius } = o.region; all = all.filter((g) => g.terrain || anchorOf(g).distanceTo(center) <= radius); }
-  const groups = all.filter((g) => g.p < share).sort((a, b) => a.p - b.p);
-  let capped = 0;
-  for (const g of groups) {
-    const made: PropPlacement[] = [];
-    let lastOk = true;
-    for (const p of layGroup(g)) {
-      if (p.onTop && !lastOk) continue;
-      lastOk = false;
-      if (placed.length + made.length >= MAX_PROPS) { capped++; continue; }
-      if (!onFace(g, p)) continue;
-      const test = shrink(p.box, 1.5);
-      if (env.blocked(test, g.face.owner) || placed.some((q) => q.box.intersectsBox(test)) || made.some((q) => q.box.intersectsBox(test))) continue;
-      made.push(p);
-      lastOk = true;
-    }
-    placed.push(...made);
-  }
-  // a circle the layout left empty still gets something: the nearest groups of a finer layout, until one fits
-  if (!placed.length && o.region) {
-    for (const g of fallbackGroups(faces, o.region, o.probe, preset, o.seed).slice(0, 40)) {
-      const made: PropPlacement[] = [];
-      let lastOk = true;
-      for (const p of layGroup(g)) {
-        if (p.onTop && !lastOk) continue;
-        lastOk = false;
-        if (!onFace(g, p)) continue;
-        if (env.blocked(shrink(p.box, 1.5), g.face.owner) || made.some((q) => q.box.intersectsBox(shrink(p.box, 1.5)))) continue;
-        made.push(p);
-        lastOk = true;
-      }
-      if (made.length) { placed.push(...made); break; }
-    }
-  }
-  return { placements: placed, capped, groups: groups.length + seq.n };
+  const walls = wallsOf(faces);
+  for (const g of all) { const along = g.at ? wallYaw(g.at, walls) : null; if (along !== null) g.facing = along - 90; }
+  // fittings first: the sets keep clear of them
+  layGroups(all.filter((g) => g.p < share).sort((a, b) => Number(!!b.mount) - Number(!!a.mount) || a.p - b.p), preset, env, laid);
+  // a circle the layout left empty still gets something
+  if (!placed.length && o.region) fallback(all, faces, o.region, o.probe, preset, o.seed, env, laid);
+  return { placements: placed, capped: laid.capped, groups: laid.sets + seq.n };
 }

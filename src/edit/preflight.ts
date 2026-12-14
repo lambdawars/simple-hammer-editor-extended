@@ -1,3 +1,4 @@
+import { isSceneryBrush, isSceneryProp, skyboxLine } from '../gen/skybox3d.ts';
 import { Box3, Vector3 } from 'three';
 import type { Editor } from '../editor.ts';
 import { KVNode, KVPair } from '../vmf/keyvalues.ts';
@@ -34,10 +35,12 @@ const isSky = (s: MapSolid) => s.sides.every((x) => x.material.toUpperCase() ===
 /** Bounds of the playable content: everything except the sky shell and the map boundary. */
 export function contentBounds(editor: Editor): Box3 {
   const box = new Box3();
-  for (const s of editor.doc.worldEntity.solids) if (!isSky(s)) box.union(solidBounds(s));
+  // (3D skybox scenery lies past the map's edge in the editor; compiled, it is elsewhere.)
+  const line = skyboxLine(editor.doc);
+  for (const s of editor.doc.worldEntity.solids) if (!isSky(s) && !(line && isSceneryBrush(line, s))) box.union(solidBounds(s));
   for (const e of editor.doc.entities) {
-    if (e.classname === 'func_map_boundary') continue;
-    for (const s of e.solids) box.union(solidBounds(s));
+    if (e.classname === 'func_map_boundary' || (line && isSceneryProp(line, e))) continue;
+    for (const s of e.solids) if (!(line && isSceneryBrush(line, s))) box.union(solidBounds(s));
     if (!e.solids.length && e.origin) box.expandByPoint(e.origin);
   }
   return box;

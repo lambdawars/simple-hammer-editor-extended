@@ -1,44 +1,48 @@
 # Scatter props
 
-Selection panel › **Scatter props** lays groups of props on brushes by rule, so a wall, a fence and the ground each get
-the props that belong there. It shows for selected brushes, for faces picked in face mode (Shift+2), and for a selected
+Selection panel › **Scatter props** lays a few composed sets of props on brushes, the way the Lambda Wars maps dress
+their walls and yards: a row of crates with one stacked on it, two drums and a third lying, beds side by side, a table
+with its chairs. There is clear ground between the sets. It shows for selected brushes, for faces picked in face mode (Shift+2), and for a selected
 brush fence or wall. Pick a preset, set the amount, press **Scatter on N faces**. Once there are props, dragging
 **Amount** lays them again as the slider moves (more amount only adds props: the ones already there stay), and the
 whole drag is one undo step. **🎲 Reroll** lays the same preset out again with another seed. Applying again replaces what
 an earlier scatter put on those faces; **Remove props** takes them away. Each is one undo step.
 
-Code: `src/gen/propScatter.ts` (presets, classification and placement, pure), `src/edit/props.ts` (faces, obstacles,
+Code: `src/gen/propScatter.ts` (presets and placement, pure), `src/gen/propSets.ts` (the sets), `src/edit/props.ts` (faces, obstacles,
 entities, undo), `src/ui/propPanel.ts`. Tests: `tests/propScatter.test.ts`.
 
 ## What each surface takes
 
 | Surface | How it is told | What goes there |
 |---|---|---|
-| **Floor** | faces up (within about 18°), at least 64 units each way | piles of litter, single bins and drums, rows, stacks |
-| **Foot of a wall** | upright face at least 32 tall, ground found straight down from just outside it | stacks of crates, bins, rows of drums or boxes, barriers, a ladder or pallet leaned on it |
-| **Fence** | a wall at most 24 thick and 160 tall | the same, 40% fewer; things lean on one side of it only; nothing mounted |
-| **On a wall** | an upright face at least 96 tall | lights, signs, cameras and monitors at a height range the preset sets |
+| **Floor** | faces up (within about 18°), at least 64 units each way | sets that stand in the open |
+| **Foot of a wall** | upright face at least 32 tall, ground found straight down from just outside it | sets stood against it |
+| **Fence** | a wall at most 24 thick and 160 tall | the same, fewer of them; things lean on one side of it only; nothing mounted |
+| **On a wall** | an upright face at least 96 tall | a light, sign, camera or monitor here and there |
 
 Faces covered by another brush, faces of tool materials and floors too small are skipped, as in dressing.
 
-## How a group is laid
+## How a set is laid
 
-A preset is a list of rules: where (floor, foot of wall, on wall), how (single, stack, row, pile, lean), which models
-with weights, and how often. The groups a face asks for are laid out for the largest amount, each with a priority; the
-amount lets a share of them in, in priority order, and each prop is placed only where nothing else is. So a bigger
-amount keeps everything a smaller one placed, and the layout depends only on the seed and where the faces are, never on
-side ids: a rebuilt fence gets the same props again.
+A set is a small arrangement put together by hand (`SETS` in `propSets.ts`): which models, where each stands against the
+others, what is stacked on what. Each place picks small variations (how many crates, which drum, the mirror image, a few
+degrees off square). A theme lists the sets it uses and their weights.
 
-- **Against a wall:** the prop faces away from it with its back a few units clear, turned a little off square.
-  Each model's facing is `MODEL_NOTES` (most face +x); the gap is measured from the model's real corners, so a
-  prop turned on a diagonal wall still stands clear of it.
-- **Stacks** put a second crate on the first, a little off centre; if the lower one cannot be placed neither is the upper.
-- **Leaning** stands a flat model (pallet, ladder, sheet of metal) on its edge a few degrees off upright with its top
-  on the wall.
-- **Mounted** props go at a height within the rule's range, their back flat on the wall.
-- **Keeping clear:** props keep out of every brush in the map except their own wall (tool brushes do not count), out of
-  props already in the map (by their measured bounds) and out of each other (boxes shrunk by 1.5 units). A prop must lie
-  inside the face: its ends over the wall, its corners inside a floor.
+- **Places:** one every 256 units along a wall, one per 256 × 256 of ground, on a grid, so the layout depends only on
+  the seed and where the faces are, never on side ids: a rebuilt fence gets the same props again. **Dressing** sets the
+  share of places that get a set (0.4 of them at 1×, all from 2.5×; the brush lays more, 0.5 at 1× and all from 2×), in a fixed order, so more amount keeps what was
+  there.
+- **Variety:** neighbouring places start from different sets; where one does not fit, the next is tried, and along a wall the place moves up to 128 units before it
+  is given up.
+- **Whole or not at all:** a set stands only if every piece it needs has room. Optional pieces drop out.
+- **Clear ground:** sets keep 40 units from one another.
+- **Keeping clear:** props keep out of every brush in the map except their own wall (tool brushes do not count) and out
+  of props already in the map (by their measured bounds). Along a slanted wall the prop is tested as it is turned,
+  not by the box round it. A prop must lie inside the face: its ends over the wall, its
+  corners inside a floor. Along a wall a set is shifted so that it does not run past an end.
+- **Windows and ledges:** nothing is stood against the wall above a window or a door, and on the ground every piece
+  needs level ground under its whole footprint, so window sills and wall tops stay bare.
+- **Cars:** Roadblock, Barricades & debris and Back alley also park cars along walls.
 - **Limits:** at most 400 props a run (the panel says how many were left out); the map's entity limit is yours to watch.
 
 Props are `prop_static` where the model allows it and `prop_dynamic` otherwise, solid (VPhysics). They carry
@@ -47,21 +51,20 @@ Props are `prop_static` where the model allows it and `prop_dynamic` otherwise, 
 ## Cover and dressing
 
 Props come in two layers, each with its own slider. **Cover** lays *compositions*: arrangements of larger pieces, 150–500
-units across, that read from an RTS camera and work as cover. **Dressing** is the small props (wall details, clutter, and
-the debris that gathers round cover). Cover goes down first and the dressing works round it.
+units across, that read from an RTS camera and work as cover. **Dressing** is the sets above. Cover goes down first and the sets keep off it.
 
 | Composition | What it is | Cover |
 |---|---|---|
-| Barricade line | 3–5 barriers staggered along a line, a lane through it, cones or drums at the ends | low |
+| Barricade line | barriers of one kind end to end, a lane through a long one, markers at the ends | low |
 | Hedgerow | the same with hedges (Yard & farm) | low |
-| Low nest | 5–7 low pieces on an arc, open on one side, a crate and drum inside | low |
+| Firing position | a straight front with a wing turned back from one or both ends, crates stacked in the corner | low |
 | Container yard | 2–3 containers side by side with a lane, or in an L; one stacked and turned | high |
-| Wreck | a vehicle (sometimes on its side) with barriers dragged round it and debris | high |
-| Rubble pile | a heap of rocks or scrap with chunks fallen round it | low |
+| Wreck | a vehicle with a short line of barriers drawn up alongside it | high |
+| Rubble pile | a heap of rocks or scrap with what has slid off it to one side | low |
 | Crate stack | a pyramid of crates (3, 2, 1) | low |
-| Machinery | a generator or tank with pipes beside it and drums at its feet | high |
-| Ruined wall | a broken line of wall pieces at different angles, rubble at the foot | high |
-| Checkpoint | two vehicles slewed across the road, barriers behind them | high |
+| Machinery | a generator or tank with pipes beside it and drums in a row at one end | high |
+| Ruined wall | a straight wall broken through, rubble at the gap | high |
+| Checkpoint | barriers either side of a lane, cones at the way in, a vehicle parked behind | high |
 
 A composition is laid out from the real length and depth of the models it is given, so any model of the right role makes
 a coherent group; a theme says which models play which role (`cover.roles` in `propScatter.ts`) and which compositions it
@@ -77,14 +80,18 @@ uses (`cover.comps`). Code: `src/gen/propCover.ts`.
   at right angles until it fits; a required piece that cannot go down fails that try, an optional one is left out.
 - **A click with Cover on always lays one group**, from a finer grid nearest the cursor, when the layout has none under
   the circle. A group is never a single piece.
-- **Debris:** the dressing amount sets how many small props gather round each group.
+- **Built, not strewn:** pieces that make a wall touch, lines are straight, corners square, and no loose debris is
+  scattered round a group. Away from walls the groups keep to the same two directions.
 - Fences keep dressing only (they have no open ground).
 
 ## Modes: scatter, stamp, line
 
 The Scatter props tool has three ways of working (the buttons at the top of its options):
 
-- **◌ Scatter:** the circle brush above, for filling an area.
+- **◌ Scatter:** the circle brush above, for filling an area. With the circle **on a wall** it dresses that wall only:
+  things along its foot and fittings up on it, within the circle's width, and nothing out on the ground (no cover).
+  Painting there again replaces what stands against that stretch. Pointing at the top of a wall means its near face.
+  On the ground the brush does not reach past a wall: nothing is laid on the far side of one.
 - **✚ Stamp:** click to place one group. Drag from the spot to turn it (5° steps, 15° with Shift), or press `,` and `.` to turn
   it 15°; `M` mirrors it. Its content depends only on the layout number, so turning or moving it shows the same group
   (Reroll or Space for another). A stamp near a wall starts out running along it. It is all-or-nothing: if a required
@@ -92,7 +99,7 @@ The Scatter props tool has three ways of working (the buttons at the top of its 
 - **╱ Line:** drag a stroke, or click a start and then an end (the second click lays it). Shift keeps it straight (15° steps),
   Esc cancels, `M` puts the pieces on the other side. Linear groups (barricade line, hedgerow, ruined wall, checkpoint,
   container row) are laid out for the length of the stroke: as many pieces as it takes, following bends, a lane through
-  the line now and then, cones or drums at the ends, debris beside it. A stretch that is blocked leaves a gap; the rest
+  the line now and then, cones or drums at its ends. A stretch that is blocked leaves a gap; the rest
   is laid. Lines are limited to 4000 units.
 
 **Shape** (Any / Linear / Round) and **Group** (one by name) filter which compositions Scatter and Stamp may lay; a line is
@@ -101,15 +108,20 @@ undo step.
 
 ## Presets
 
-| Preset | Foot of walls | On walls | Ground |
-|---|---|---|---|
-| 🗑 Back alley | crates (stacked), bins, cardboard rows, drums, a pallet or ladder leaned | outdoor lights, signs, a payphone | litter piles, bins, drums |
-| 🚧 Barricades & debris | concrete barriers in rows, haybales, crates, tyre stacks, leaned metal | warning signs | cinder blocks, tyres, cones, barricades, scrap |
-| 🏭 Industrial yard | drums in rows, crate stacks, pipes, propane, generators, pallets leaned | floodlights, spotlights | drums, crates, pallets, tyres |
-| ⬡ Combine outpost | Combine barricades, Combine crates | cameras, lights, monitors | barricades, crates |
-| 🌾 Yard & farm | haybales, troughs, planters, carts, shrubs, a ladder | none | shrubs, stumps, rocks, logs |
-| 🪵 Along a fence | shrubs and weeds, a pallet or ladder leaned, drums, bins, crates | none | litter |
+| Preset | Sets |
+|---|---|
+| 🗑 Back alley | dumpster and bins, crate stacks, boxes, leaned pallets, drums, a dumped couch; lights and signs |
+| 🚧 Barricades & debris | barrier lines, tyre piles, drums, crates, sheet metal and tyres, rubble; warning signs |
+| ⛔ Roadblock | barrier lines, straight or bent, with cones; warning signs |
+| 🏭 Industrial yard | drums on a pallet, pallet and crate stacks, pipes, a generator, shelving; floodlights |
+| ⬡ Combine outpost | stacked Combine crates, low barricades; cameras, lights, monitors |
+| 🛏 Sleeping quarters | beds side by side, mattresses, footlockers, a couch and low table |
+| 🍲 Mess & kitchen | a table with chairs and bottles, a cooking corner, a couch |
+| 🔧 Workshop & stores | workbench, radio desk, shelving, footlockers, tyres, a generator |
+| 🌾 Yard & farm | haybales, a trough, a cart with logs, planters, shrubs |
+| 🪵 Along a fence | shrub clumps, leaned pallets, drums, crates, boxes |
 
+The indoor themes (quarters, mess, workshop) have no cover.
 Every model is one the editor has measured (`MODEL_BOUNDS`); a test checks that every model in every preset is.
 
 ## Fences

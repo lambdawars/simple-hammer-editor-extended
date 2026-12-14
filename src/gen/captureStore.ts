@@ -29,7 +29,8 @@ export function decodeAreas(chunks: string[]): ZoneDef[] | null {
 
 export const captureEntity = (doc: VmfDocument): MapEntity | null => doc.entities.find((e) => e.classname === 'info_target' && e.get(CAPTURE_KEY) !== undefined) ?? null;
 
-function node(doc: VmfDocument, zones: ZoneDef[]): KVNode {
+/** The `info_target` that keeps the areas. */
+export function captureNode(doc: VmfDocument, zones: ZoneDef[]): KVNode {
   const chunks = encodeAreas(zones);
   const e = new KVNode('entity');
   e.items.push(new KVPair('id', String(doc.nextId())), new KVPair('classname', 'info_target'), new KVPair('targetname', 'she_capture'),
@@ -56,7 +57,7 @@ export function saveCaptureAreas(editor: Editor, zones: ZoneDef[], label = 'Edit
   editor.history.group(label, () => {
     const old = captureEntity(doc);
     if (old) editor.history.remove('Remove capture store', [], [old]);
-    if (zones.length) editor.history.added('Add capture store', [], [doc.addEntity(node(doc, zones))]);
+    if (zones.length) editor.history.added('Add capture store', [], [doc.addEntity(captureNode(doc, zones))]);
     // Areas an older network kept in itself are now these ones.
     const net = readStreets(doc);
     if (net?.zones) { net.zones = undefined; saveStreets(editor, net, label); }

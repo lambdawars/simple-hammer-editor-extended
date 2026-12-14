@@ -1,6 +1,7 @@
 /**
- * Cover compositions: arrangements of larger props that read from an RTS camera and work as cover — a staggered line of
- * barriers, a nest of low pieces round a point, a container yard, a wrecked vehicle with debris, a rubble pile. Each is
+ * Cover compositions: arrangements of larger props that read from an RTS camera and work as cover — a line of barriers
+ * end to end, a firing position with its supplies, a container yard, a wrecked vehicle, a rubble pile. Pieces that make
+ * a wall touch, lines are straight and corners square, so a group looks built rather than strewn. Each is
  * laid out in terms of the real size of the models it is given (their length and depth), so any model of the right role
  * makes a coherent group; a theme (propScatter.ts) says which models play which role.
  *
@@ -25,8 +26,6 @@ export interface Member {
   onTop?: number;
   /** Left out when there is no room, without the group failing. */
   optional?: boolean;
-  /** Small debris round the group; how many are laid follows the dressing amount. */
-  halo?: boolean;
 }
 
 export interface CoverCtx {
@@ -34,8 +33,6 @@ export interface CoverCtx {
   r: (slot: number) => number;
   /** A model for a role, or null when the theme has none. */
   pick: (role: string, slot: number) => string | null;
-  /** The dressing amount as a share of its largest (0..1): how much debris gathers round the group. */
-  detail: number;
 }
 
 /** The shape a composition suits: laid along a line (a barricade line) or round a point (a heap). */
@@ -58,7 +55,8 @@ export function dims(model: string): { len: number; dep: number; h: number; lenY
   const b = MODEL_BOUNDS[model];
   if (!b) return { len: 32, dep: 32, h: 32, lenYaw: 0 };
   const ex = b[3] - b[0], ey = b[4] - b[1];
-  return ex >= ey ? { len: ex, dep: ey, h: b[5] - b[2], lenYaw: 0 } : { len: ey, dep: ex, h: b[5] - b[2], lenYaw: 90 };
+  // (A Combine barricade's wall runs along y even where the feet make it deeper than wide.)
+  return ex >= ey && !model.startsWith('props_combine/combine_barricade') ? { len: ex, dep: ey, h: b[5] - b[2], lenYaw: 0 } : { len: ey, dep: ex, h: b[5] - b[2], lenYaw: 90 };
 }
 
 /** A member whose long side runs along x (turned `yaw` more). */
@@ -70,76 +68,91 @@ const centre = (ms: Member[], from: number, to: number): Member[] => {
   return ms.map((m) => ({ ...m, x: m.x + shift }));
 };
 
-/** Most of a group is one model, a few another of the same role. */
-const mostly = (c: CoverCtx, role: string, slot: number): string | null => {
-  const main = c.pick(role, slot);
-  return main ? (c.r(slot + 50) < 0.75 ? main : (c.pick(role, slot + 1) ?? main)) : null;
+/** How many pieces of this length make up a stretch of about `want`. */
+const count = (want: number, len: number, min: number, max: number): number => Math.min(max, Math.max(min, Math.round(want / len)));
+
+/** Pieces end to end from `x`, along x at `y`. */
+const run = (model: string, n: number, x: number, y = 0): Member[] => {
+  const { len } = dims(model);
+  return Array.from({ length: n }, (_, i) => mem(model, x + len / 2 + i * (len + 1), y));
 };
 
-/** A staggered line of 3–5 barriers with a lane through it, cones or drums at the ends. */
+/** A line of one kind of barrier, end to end, with a lane through a long one and a marker at each end. */
 const line = (id: string, label: string, role: string, height: CoverHeight): Composition => ({
   id, label, height, shape: 'linear', roles: [role, 'accent'],
   line: (c, length) => {
+    const model = c.pick(role, 10);
+    if (!model) return null;
+    const { len } = dims(model);
+    const each = count(400, len, 2, 6);
     const out: Member[] = [];
-    let x = 0, i = 0, run = 0, nextLane = 3 + Math.floor(c.r(4) * 4);
-    const staggered = c.r(3) < 0.55;
-    while (x < length && i < 60) {
-      const model = mostly(c, role, 10 + i);
-      if (!model) return null;
-      const d = dims(model);
-      if (x > 0 && x + d.len * 0.5 > length) break;
-      if (run === nextLane && x > 0) { x += 104; run = 0; nextLane = 3 + Math.floor(c.r(100 + i) * 4); if (x + d.len * 0.5 > length) break; }
-      out.push(mem(model, x + d.len / 2, staggered ? (i % 2 ? 1 : -1) * d.dep * 0.7 : 0, (c.r(200 + i) - 0.5) * 12));
-      x += d.len + (c.r(300 + i) < 0.4 ? 8 : 0);
-      run++;
-      i++;
+    let x = 0;
+    for (let i = 0; i < 60; i++) {
+      if (i && i % each === 0) x += 104;
+      if (x > 0 && x + len * 0.5 > length) break;
+      out.push(mem(model, x + len / 2, 0));
+      x += len + 1;
     }
-    if (!out.length) return null;
     const ms = out.map((m) => ({ ...m, x: m.x + (length - x) / 2 }));
     const accent = c.pick('accent', 40);
-    if (accent) for (const side of [0, 1]) ms.push(mem(accent, side ? length + 36 : -36, 0, c.r(41 + side) * 360, { optional: true }));
+    // tucked in behind its two ends
+    if (accent) {
+      const back = -(dims(model).dep / 2 + dims(accent).dep / 2 + 8), from = (length - x) / 2;
+      for (const end of [Math.max(0, from) + 24, Math.min(length, from + x) - 24]) ms.push(mem(accent, end, back, 0, { optional: true }));
+    }
     return ms;
   },
   build: (c) => {
-    const n = 3 + Math.floor(c.r(2) * 3);
-    const staggered = c.r(3) < 0.55;
-    const lane = c.r(4) < 0.6 ? 1 + Math.floor(c.r(5) * (n - 1)) : -1;
-    const out: Member[] = [];
-    let x = 0;
-    for (let i = 0; i < n; i++) {
-      const model = mostly(c, role, 10 + i);
-      if (!model) return null;
-      const d = dims(model);
-      if (i === lane) x += 104;
-      out.push(mem(model, x + d.len / 2, staggered ? (i % 2 ? 1 : -1) * d.dep * 0.7 : 0, (c.r(20 + i) - 0.5) * 12));
-      x += d.len + (c.r(30 + i) < 0.4 ? 8 : 0);
-    }
+    const model = c.pick(role, 10);
+    if (!model) return null;
+    const { len } = dims(model);
+    const n = count(400 + c.r(2) * 120, len, 2, 5);
+    // a long one has a lane in the middle
+    const lane = n >= 4 && c.r(4) < 0.7 ? Math.floor(n / 2) : n;
+    const first = run(model, lane, 0);
+    const second = run(model, n - lane, lane * (len + 1) + 104);
+    const end = n * (len + 1) + (n > lane ? 104 : 0);
+    const ms = centre([...first, ...second], 0, end);
     const accent = c.pick('accent', 40);
-    const ms = centre(out, 0, x);
-    if (accent) for (const side of [-1, 1]) ms.push(mem(accent, side * (x / 2 + 36), 0, c.r(41 + side) * 360, { optional: true }));
+    if (accent) {
+      const side = c.r(41) < 0.5 ? -1 : 1, a = dims(accent);
+      for (let i = 0; i < 2; i++) ms.push(mem(accent, side * (end / 2 + a.len / 2 + 6 + i * (a.len + 14)), 0, 0, { optional: true }));
+    }
     return ms;
   },
 });
 
-/** Low pieces round a point on an arc, open on one side: a firing position. */
+/** A firing position: a straight front, a wing turned back from one end (or both), supplies stacked in the corner. */
 const nest = (id: string, label: string, role: string): Composition => ({
   id, label, height: 'low', shape: 'round', roles: [role, 'crate', 'accent'],
   build: (c) => {
-    const n = 5 + Math.floor(c.r(2) * 3);
     const model = c.pick(role, 3);
     if (!model) return null;
     const d = dims(model);
-    const arc = 280;
-    const R = Math.max(90, (n * (d.len + 6)) / ((arc * Math.PI) / 180));
-    const out: Member[] = [];
-    for (let i = 0; i < n; i++) {
-      const th = 40 + (i * arc) / (n - 1);
-      const a = (th * Math.PI) / 180;
-      out.push(mem(i % 4 === 3 ? (c.pick(role, 8 + i) ?? model) : model, R * Math.cos(a), R * Math.sin(a), th + 90));
+    const n = count(220, d.len, 1, 4), wn = count(110, d.len, 1, 3);
+    const wide = n * (d.len + 1) - 1;
+    const side = c.r(4) < 0.5 ? 1 : -1;
+    const wings = c.r(5) < 0.35 ? [side, -side] : [side];
+    const out = run(model, n, -wide / 2);
+    for (const w of wings) for (let i = 0; i < wn; i++) out.push(mem(model, w * (wide / 2 - d.dep / 2), -(d.dep / 2 + 1 + d.len / 2 + i * (d.len + 1)), w > 0 ? -90 : 90));
+    const inner = wide / 2 - d.dep - 4;
+    // supplies only where the corner has room for them
+    let free = wide - wings.length * d.dep - 8;
+    const crate = c.pick('crate', 20);
+    if (crate && dims(crate).len <= free) {
+      const k = dims(crate);
+      const x = side * (inner - k.len / 2), y = -(d.dep / 2 + k.dep / 2 + 4);
+      const at = out.length;
+      out.push(mem(crate, x, y, 0, { optional: true }));
+      if (2 * k.len + 2 <= free) { out.push(mem(crate, x - side * (k.len + 2), y, 0, { optional: true })); free -= k.len + 2; }
+      free -= k.len;
+      out.push(mem(crate, x, y, (c.r(23) - 0.5) * 10, { onTop: at, optional: true }));
     }
-    const crate = c.pick('crate', 20), accent = c.pick('accent', 21);
-    if (crate) out.push(mem(crate, -R * 0.35, (c.r(22) - 0.5) * R * 0.5, c.r(23) * 360, { optional: true }));
-    if (accent) out.push(mem(accent, -R * 0.1, (c.r(24) - 0.5) * R * 0.6, c.r(25) * 360, { optional: true }));
+    const accent = c.pick('accent', 21);
+    if (accent && wings.length === 1 && dims(accent).len + 6 <= free) {
+      const a = dims(accent);
+      out.push(mem(accent, -side * (wide / 2 - a.len / 2 - 2), -(d.dep / 2 + a.dep / 2 + 6), 0, { optional: true }));
+    }
     return out;
   },
 });
@@ -183,43 +196,51 @@ const containers: Composition = {
   },
 };
 
-/** A wrecked vehicle (sometimes on its side) with barriers dragged round it and debris. */
+/** A wrecked vehicle with a short line of barriers drawn up alongside it. */
 const wreck: Composition = {
   id: 'wreck', label: 'Wreck', height: 'high', shape: 'round', roles: ['vehicle', 'barrier', 'debris', 'accent'],
   build: (c) => {
     const v = c.pick('vehicle', 1);
     if (!v) return null;
     const d = dims(v);
-    const out = [mem(v, 0, 0, (c.r(2) - 0.5) * 24, d.lenYaw === 0 && c.r(3) < 0.3 ? { roll: 90 } : {})];
+    const out = [mem(v, 0, 0, (c.r(2) - 0.5) * 8)];
     const barrier = c.pick('barrier', 4);
     if (barrier) {
-      const db = dims(barrier);
-      out.push(mem(barrier, d.len * 0.7, d.dep * 0.9 + db.dep, 30 + c.r(5) * 30, { optional: true }));
-      out.push(mem(barrier, -d.len * 0.6, -(d.dep * 0.9 + db.dep), -(30 + c.r(6) * 30), { optional: true }));
+      const b = dims(barrier);
+      const n = count(d.len, b.len, 1, 3), wide = n * (b.len + 1) - 1;
+      out.push(...run(barrier, n, -wide / 2, d.dep / 2 + b.dep / 2 + 44).map((m) => ({ ...m, optional: true })));
     }
     const accent = c.pick('accent', 7);
-    if (accent) out.push(mem(accent, d.len * 0.6, -d.dep * 1.1, c.r(8) * 360, { optional: true }));
+    if (accent) {
+      const a = dims(accent);
+      for (let i = 0; i < 2; i++) out.push(mem(accent, (c.r(8) < 0.5 ? -1 : 1) * (d.len / 2 + a.len / 2 + 16), d.dep / 4 - i * (a.dep + 6), 0, { optional: true }));
+    }
     return out;
   },
 };
 
-/** A heap of rocks or scrap with chunks fallen round it: low cover. */
+/** A heap of rocks or scrap with what has slid off it, to one side: low cover. */
 const rubble: Composition = {
   id: 'rubble', label: 'Rubble pile', height: 'low', shape: 'round', roles: ['rubbleBig', 'chunk'],
   build: (c) => {
     const big = c.pick('rubbleBig', 1);
     if (!big) return null;
-    const out = [mem(big, 0, 0, c.r(2) * 360)];
+    const d = dims(big);
+    const out = [mem(big, 0, 0, (c.r(2) - 0.5) * 40)];
+    const reach = d.len / 2 + 22;
     if (c.r(3) < 0.5) {
-      const d = dims(big);
-      out.push(mem(c.pick('rubbleBig', 4) ?? big, d.len * 0.55, (c.r(5) - 0.5) * d.dep, c.r(6) * 360));
+      const second = c.pick('rubbleBig', 4) ?? big, e = dims(second);
+      // the two lie against each other
+      out.push(mem(second, (d.len + e.len) / 2 + 2, (c.r(5) - 0.5) * d.dep * 0.5, (c.r(6) - 0.5) * 40, { optional: true }));
     }
-    const n = 4 + Math.floor(c.r(7) * 4);
-    for (let i = 0; i < n; i++) {
-      const chunk = c.pick('chunk', 10 + i);
-      if (!chunk) break;
-      const a = c.r(20 + i) * Math.PI * 2, r = 70 + c.r(30 + i) * 70;
-      out.push(mem(chunk, Math.cos(a) * r, Math.sin(a) * r, c.r(40 + i) * 360, { optional: true }));
+    const chunk = c.pick('chunk', 10);
+    if (chunk) {
+      const k = dims(chunk);
+      const n = 3 + Math.floor(c.r(7) * 3), from = Math.PI * (0.6 + c.r(8) * 0.4);
+      for (let i = 0; i < n; i++) {
+        const a = from + i * 0.6, r = reach + k.len / 2 + 4 + c.r(30 + i) * 16;
+        out.push(mem(chunk, Math.cos(a) * r, Math.sin(a) * r, c.r(40 + i) * 360, { optional: true }));
+      }
     }
     return out;
   },
@@ -234,116 +255,114 @@ const crates: Composition = {
     const d = dims(model);
     const base = c.r(2) < 0.5 ? 3 : 2;
     const out: Member[] = [];
-    for (let i = 0; i < base; i++) out.push(mem(model, (i - (base - 1) / 2) * (d.len + 4), (c.r(10 + i) - 0.5) * 6, (c.r(20 + i) - 0.5) * 8));
+    for (let i = 0; i < base; i++) out.push(mem(model, (i - (base - 1) / 2) * (d.len + 2), 0, (c.r(20 + i) - 0.5) * 4));
     if (c.r(3) < 0.75) {
-      for (let i = 0; i < base - 1; i++) out.push(mem(model, (i - (base - 2) / 2) * (d.len + 4), 0, (c.r(30 + i) - 0.5) * 10, { onTop: i, optional: i > 0 }));
-      if (base === 3 && c.r(4) < 0.6) out.push(mem(model, 0, 0, (c.r(40) - 0.5) * 14, { onTop: 3, optional: true }));
+      for (let i = 0; i < base - 1; i++) out.push(mem(model, (i - (base - 2) / 2) * (d.len + 2), 0, (c.r(30 + i) - 0.5) * 6, { onTop: i, optional: i > 0 }));
+      if (base === 3 && c.r(4) < 0.6) out.push(mem(model, 0, 0, (c.r(40) - 0.5) * 8, { onTop: 3, optional: true }));
     }
     return out;
   },
 };
 
-/** A generator or tank with pipes laid beside it and drums at its feet. */
+/** A generator or tank with pipes laid beside it and drums in a row at one end. */
 const machinery: Composition = {
   id: 'machinery', label: 'Machinery', height: 'high', shape: 'round', roles: ['machine', 'pipe', 'accent'],
   build: (c) => {
     const m = c.pick('machine', 1);
     if (!m) return null;
     const d = dims(m);
-    const out = [mem(m, 0, 0, (c.r(2) - 0.5) * 6)];
+    const out = [mem(m, 0, 0)];
     const pipe = c.pick('pipe', 3);
     if (pipe) {
-      const dp = dims(pipe);
-      const n = 1 + Math.floor(c.r(4) * 2);
-      for (let i = 0; i < n; i++) out.push(mem(pipe, (c.r(5 + i) - 0.5) * d.len * 0.4, (d.dep / 2 + dp.dep / 2 + 14 + i * (dp.dep + 8)) * (c.r(8) < 0.5 ? 1 : -1), (c.r(9 + i) - 0.5) * 8, { optional: true }));
+      const p = dims(pipe);
+      const n = 1 + Math.floor(c.r(4) * 2), side = c.r(8) < 0.5 ? 1 : -1;
+      for (let i = 0; i < n; i++) out.push(mem(pipe, 0, side * (d.dep / 2 + p.dep / 2 + 14 + i * (p.dep + 4)), 0, { optional: true }));
     }
     const accent = c.pick('accent', 12);
-    if (accent) for (let i = 0; i < 2; i++) out.push(mem(accent, (i ? 1 : -1) * (d.len / 2 + 30), (c.r(13 + i) - 0.5) * d.dep, c.r(15 + i) * 360, { optional: true }));
+    if (accent) {
+      const a = dims(accent), end = c.r(13) < 0.5 ? 1 : -1;
+      for (let i = 0; i < 3; i++) out.push(mem(accent, end * (d.len / 2 + a.len / 2 + 12), (i - 1) * (a.dep + 3), 0, { optional: true }));
+    }
     return out;
   },
 };
 
-/** A broken line of wall pieces at different angles with rubble at their feet. */
+/** A wall broken through in one place, what fell out of it lying at the gap. */
 const ruin: Composition = {
   id: 'ruin', label: 'Ruined wall', height: 'high', shape: 'linear', roles: ['wall', 'chunk'],
   line: (c, length) => {
-    const out: Member[] = [];
-    let x = 0, i = 0;
-    while (x < length && i < 40) {
-      const model = c.pick('wall', 1 + i);
-      if (!model) return null;
-      const d = dims(model);
-      if (x > 0 && x + d.len * 0.5 > length) break;
-      out.push(mem(model, x + d.len / 2, (c.r(100 + i) - 0.5) * 36, (c.r(200 + i) - 0.5) * 22));
-      x += d.len + c.r(300 + i) * 56;
-      i++;
+    const model = c.pick('wall', 1);
+    if (!model) return null;
+    const { len } = dims(model);
+    const out: Member[] = [], gaps: number[] = [];
+    let x = 0;
+    for (let i = 0; i < 40; i++) {
+      if (i && i % 3 === 2) { gaps.push(x + 40); x += 80; }
+      if (x > 0 && x + len * 0.5 > length) break;
+      out.push(mem(model, x + len / 2, 0));
+      x += len + 1;
     }
-    if (!out.length) return null;
-    const ms = out.map((m) => ({ ...m, x: m.x + (length - x) / 2 }));
-    const n = Math.max(2, Math.round(length / 150));
-    for (let j = 0; j < n; j++) {
-      const chunk = c.pick('chunk', 400 + j);
-      if (chunk) ms.push(mem(chunk, c.r(500 + j) * length, (c.r(550 + j) < 0.5 ? -1 : 1) * (40 + c.r(600 + j) * 40), c.r(650 + j) * 360, { optional: true }));
-    }
+    const shift = (length - x) / 2;
+    const ms = out.map((m) => ({ ...m, x: m.x + shift }));
+    const chunk = c.pick('chunk', 400);
+    if (chunk) gaps.forEach((g, i) => { for (const y of [-1, 1]) ms.push(mem(chunk, g + shift + y * 14, y * 34, c.r(650 + i + y) * 360, { optional: true })); });
     return ms;
   },
   build: (c) => {
-    const out: Member[] = [];
-    let x = 0;
-    for (let i = 0; i < 3; i++) {
-      const model = c.pick('wall', 1 + i);
-      if (!model) return null;
-      const d = dims(model);
-      out.push(mem(model, x + d.len / 2, (c.r(10 + i) - 0.5) * 36, (c.r(20 + i) - 0.5) * 22));
-      x += d.len + c.r(30 + i) * 56;
-    }
-    const ms = centre(out, 0, x);
-    for (let i = 0; i < 4; i++) {
-      const chunk = c.pick('chunk', 40 + i);
-      if (chunk) ms.push(mem(chunk, (c.r(50 + i) - 0.5) * x, (c.r(55 + i) < 0.5 ? -1 : 1) * (40 + c.r(60 + i) * 40), c.r(65 + i) * 360, { optional: true }));
-    }
+    const model = c.pick('wall', 1);
+    if (!model) return null;
+    const { len } = dims(model);
+    const out = [...run(model, 2, 0), ...run(model, 1, 2 * (len + 1) + 80)];
+    const gap = 2 * (len + 1) + 40;
+    const ms = centre(out, 0, 3 * (len + 1) + 80);
+    const shift = -(3 * (len + 1) + 80) / 2;
+    const chunk = c.pick('chunk', 40);
+    if (chunk) for (const [x, y] of [[-14, -34], [16, 30], [2, -70]]) ms.push(mem(chunk, gap + shift + x, y, c.r(65 + y) * 360, { optional: true }));
     return ms;
   },
 };
 
-/** Two vehicles slewed across the road, barriers behind them: a checkpoint. */
+/** A checkpoint: barriers either side of a lane, cones marking the way in, a vehicle parked behind one side. */
 const checkpoint: Composition = {
   id: 'checkpoint', label: 'Checkpoint', height: 'high', shape: 'linear', roles: ['vehicle', 'barrier', 'accent'],
   line: (c, length) => {
+    const barrier = c.pick('barrier', 100), vehicle = c.pick('vehicle', 1);
+    if (!barrier || !vehicle) return null;
+    const b = dims(barrier), v = dims(vehicle);
+    const each = count(260, b.len, 1, 4);
     const out: Member[] = [];
-    let x = 0, i = 0, side = 1;
-    while (x < length && i < 40) {
-      const vehicle = i % 3 === 0;
-      const model = vehicle ? c.pick('vehicle', 1 + i) : c.pick('barrier', 100 + i);
-      if (!model) return null;
-      const d = dims(model);
-      if (x > 0 && x + d.len * 0.5 > length) break;
-      if (vehicle) { side = -side; out.push(mem(model, x + d.len / 2, side * (d.dep * 0.6 + 14), side * (16 + c.r(200 + i) * 14))); }
-      else out.push(mem(model, x + d.len / 2, (c.r(300 + i) - 0.5) * 10, (c.r(400 + i) - 0.5) * 8));
-      x += d.len + 20;
-      i++;
+    let x = 0, start = 0, section = 0;
+    const park = (): void => {
+      // behind every other stretch, parallel to it
+      if (section % 2 === 0 && x - start > v.len * 0.7) out.push(mem(vehicle, (start + x) / 2, -(b.dep / 2 + v.dep / 2 + 28)));
+    };
+    for (let i = 0; i < 60; i++) {
+      if (i && i % each === 0) { park(); section++; x += 112; start = x; }
+      if (x > 0 && x + b.len * 0.5 > length) break;
+      out.push(mem(barrier, x + b.len / 2, 0));
+      x += b.len + 1;
     }
-    if (!out.length) return null;
-    const accent = c.pick('accent', 6);
+    park();
     const ms = out.map((m) => ({ ...m, x: m.x + (length - x) / 2 }));
-    if (accent) for (const e of [-40, length + 40]) ms.push(mem(accent, e, 0, c.r(7) * 360, { optional: true }));
+    const accent = c.pick('accent', 6);
+    // cones in front of its two ends (a path has nothing beyond them)
+    if (accent) {
+      const front = b.dep / 2 + dims(accent).dep / 2 + 10;
+      for (const end of [Math.max(0, (length - x) / 2) + 24, Math.min(length, (length + x) / 2) - 24]) ms.push(mem(accent, end, front, 0, { optional: true }));
+    }
     return ms;
   },
   build: (c) => {
-    const a = c.pick('vehicle', 1), b = c.pick('vehicle', 2) ?? a;
-    if (!a || !b) return null;
-    const da = dims(a), db = dims(b);
-    const out = [
-      mem(a, -da.len * 0.35, -(da.dep * 0.9 + 20), -(20 + c.r(3) * 14)),
-      mem(b, db.len * 0.35, db.dep * 0.9 + 20, 20 + c.r(4) * 14),
-    ];
-    const barrier = c.pick('barrier', 5);
-    if (barrier) {
-      const dd = dims(barrier);
-      for (const side of [-1, 1]) out.push(mem(barrier, (da.len + db.len) * 0.55, side * (dd.len / 2 + 60), 90, { optional: true }));
-    }
+    const barrier = c.pick('barrier', 5), v = c.pick('vehicle', 1);
+    if (!barrier || !v) return null;
+    const b = dims(barrier), d = dims(v);
+    const n = count(230, b.len, 1, 3), wide = n * (b.len + 1) - 1;
+    const half = 72;
+    const out = [...run(barrier, n, -half - wide), ...run(barrier, n, half)];
+    const side = c.r(3) < 0.5 ? 1 : -1;
+    out.push(mem(v, side * (half + wide / 2), -(b.dep / 2 + d.dep / 2 + 30), 0, { optional: true }));
     const accent = c.pick('accent', 6);
-    if (accent) for (const side of [-1, 1]) out.push(mem(accent, side * (da.len * 0.9), side * 20, c.r(7 + side) * 360, { optional: true }));
+    if (accent) for (const x of [-half + 18, half - 18]) for (const y of [0, 64]) out.push(mem(accent, x, b.dep / 2 + 24 + y, 0, { optional: true }));
     return out;
   },
 };
@@ -351,7 +370,7 @@ const checkpoint: Composition = {
 export const COMPOSITIONS: Composition[] = [
   line('barricadeLine', 'Barricade line', 'barrier', 'low'),
   line('hedgerow', 'Hedgerow', 'hedge', 'low'),
-  nest('nest', 'Low nest', 'low'),
+  nest('nest', 'Firing position', 'low'),
   containers, wreck, rubble, crates, machinery, ruin, checkpoint,
 ];
 

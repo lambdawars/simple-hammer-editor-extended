@@ -5,7 +5,7 @@ import { buildBrushFaces } from '../geom/brush.ts';
 import { entityNode } from './actions.ts';
 import { groundUnder, solidTargets, visible, type DressContext, type DressTarget } from './dress.ts';
 import { MODEL_BOUNDS } from '../gen/poi/models.ts';
-import { alignYaw, layLine, layStamp, propPreset, scatterProps, type CoverFilter, type GroundProbe, type PropPlacement, type ScatterEnv, type SurfaceFace } from '../gen/propScatter.ts';
+import { alignYaw, layLine, onBrushedWall, sameSide, layStamp, propPreset, scatterProps, type CoverFilter, type GroundProbe, type PropPlacement, type ScatterEnv, type SurfaceFace } from '../gen/propScatter.ts';
 
 /** The keys that mark what the scatter made: its preset and seed, and the side it was laid for. Compiles strip them. */
 export const PROPS_KEY = 'she_props';
@@ -33,6 +33,14 @@ function thickness(solid: MapSolid, normal: Vector3): number {
   return hi - lo;
 }
 
+/** Whether the ground is well below a wall face's foot (the wall over a window or a door). */
+function hangs(editor: Editor, t: DressTarget): boolean {
+  const low = Math.min(...t.verts.map((v) => v.z));
+  const from = t.verts.reduce((s, v) => s.add(v), new Vector3()).divideScalar(t.verts.length).addScaledVector(t.normal, 12).setZ(low + 8);
+  const hit = editor.world.raycast(new Raycaster(from, new Vector3(0, 0, -1), 0, 4096));
+  return !!hit && hit.point.z < low - 8;
+}
+
 /** The faces of the targets props can stand on or against, judged for what the editor's world shows. */
 export function propSurfaces(targets: DressTarget[], ctx: DressContext, editor: Editor): SurfaceFace[] {
   const isVisible = ctx.visible ?? ((t: DressTarget) => visible(editor, t));
@@ -46,7 +54,7 @@ export function propSurfaces(targets: DressTarget[], ctx: DressContext, editor: 
     const per = thick.get(t.solid) ?? new Map<string, number>();
     thick.set(t.solid, per);
     if (!per.has(k)) per.set(k, thickness(t.solid, t.normal));
-    out.push({ id: t.side.id, verts: t.verts, normal: t.normal, thick: per.get(k)!, owner: t.solid.id, ...(wall ? { ground: groundOf(t) } : {}) });
+    out.push({ id: t.side.id, verts: t.verts, normal: t.normal, thick: per.get(k)!, owner: t.solid.id, ...(wall ? { ground: groundOf(t), ...(!ctx.ground && hangs(editor, t) ? { raised: true } : {}) } : {}) });
   }
   return out;
 }
@@ -55,7 +63,7 @@ export function propSurfaces(targets: DressTarget[], ctx: DressContext, editor: 
 const RESERVED = /^(info_player|info_start|control_point|info_target_wars|scrap_marker)/;
 
 /** A brush as the obstacle test sees it: its box, and its planes for a closer look. */
-interface Hull { box: Box3; owner: number; planes: { n: Vector3; d: number }[] }
+interface Hull { box: Box3; owner: number; planes: { n: Vector3; d: number }[]; verts: Vector3[] }
 
 /** The hulls of the map's solid brushes, kept until the map changes (so moving a brush cursor does not rebuild them). */
 const hullCache = new WeakMap<Editor, { hulls: Hull[] | null; listening: boolean }>();
@@ -79,15 +87,27 @@ function hullsOf(editor: Editor): Hull[] {
     const faces = buildBrushFaces(solid);
     const verts = faces.flatMap((f) => f.verts);
     if (!verts.length) continue;
-    out.push({ box: new Box3().setFromPoints(verts), owner: solid.id, planes: faces.map((f) => ({ n: f.plane.normal.clone(), d: f.plane.normal.dot(f.verts[0]) })) });
+    out.push({ box: new Box3().setFromPoints(verts), owner: solid.id, planes: faces.map((f) => ({ n: f.plane.normal.clone(), d: f.plane.normal.dot(f.verts[0]) })), verts });
   }
   c.hulls = out;
   return out;
 }
 
-/** Whether a box reaches into a convex brush: every plane of the brush must leave some of it inside. */
-function touches(h: Hull, box: Box3): boolean {
+/**
+ * Whether a box reaches into a convex brush: every plane of the brush must leave some of it inside. With `pts` (the
+ * corners of a turned box, in x/y/z order of its ends) the turned box is what is tested.
+ */
+function touches(h: Hull, box: Box3, pts?: Vector3[]): boolean {
   if (!h.box.intersectsBox(box)) return false;
+  if (pts) {
+    if (h.planes.some(({ n, d }) => pts.every((q) => n.dot(q) >= d))) return false;
+    // and along the prop's own three sides
+    return [4, 2, 1].every((i) => {
+      const axis = pts[i].clone().sub(pts[0]).normalize();
+      const a = pts.map((q) => q.dot(axis)), b = h.verts.map((q) => q.dot(axis));
+      return Math.max(...a) > Math.min(...b) && Math.min(...a) < Math.max(...b);
+    });
+  }
   const c = box.getCenter(new Vector3()), e = box.getSize(new Vector3()).multiplyScalar(0.5);
   return h.planes.every(({ n, d }) => n.dot(c) - (Math.abs(n.x) * e.x + Math.abs(n.y) * e.y + Math.abs(n.z) * e.z) < d);
 }
@@ -124,7 +144,7 @@ function obstacles(editor: Editor, around: Box3, ignore: Set<MapEntity>): Scatte
     p.max.z = o.z + (b ? b[5] : 16);
     if (p.intersectsBox(zone)) props.push(p);
   }
-  return { blocked: (box, owner) => brushes.some((h) => h.owner !== owner && touches(h, box)) || props.some((p) => p.intersectsBox(box)) };
+  return { blocked: (box, owner, pts) => brushes.some((h) => h.owner !== owner && touches(h, box, pts)) || props.some((p) => p.intersectsBox(box)) };
 }
 
 /** Props this scatter made on these faces. */
@@ -162,17 +182,50 @@ export function groundProbe(editor: Editor, zRef: number): GroundProbe {
  * props at the same places however the circle is moved), so what is shown before the click is what the click lays.
  * Props laid earlier within the circle are replaced, except those in `keep` (laid by the stroke in progress).
  */
-export function planBrush(editor: Editor, center: Vector3, radius: number, s: PropSettings, keep: Set<MapEntity> = new Set(), only: CoverFilter = {}): ScatterPlan {
+export function planBrush(editor: Editor, center: Vector3, radius: number, s: PropSettings, keep: Set<MapEntity> = new Set(), only: CoverFilter = {}, normal?: Vector3): ScatterPlan {
+  // (On a wall the brush dresses that wall.)
+  const region = { center, radius, wall: normal && Math.abs(normal.z) < 0.3 ? normal : undefined };
   const ids = new Set(hullsOf(editor).filter((h) => h.box.distanceToPoint(center) <= radius + 450).map((h) => h.owner));
   const near = editor.doc.allSolids().filter((solid) => ids.has(solid.id));
   const targets = solidTargets(near);
   // faces for walls; the floor comes from the ground probe. A brush lays on what it can reach, hidden or not: whatever
   // is in the way is a brush the props collide with.
   const faces = propSurfaces(targets, { visible: () => true }, editor);
-  const gone = propsNear(editor, center, radius).filter((e) => !keep.has(e));
+  const replaced = region.wall ? editor.doc.entities.filter((e) => e.get(PROPS_KEY) && e.origin && onBrushedWall(e.origin, region)) : propsNear(editor, center, radius);
+  const gone = replaced.filter((e) => !keep.has(e));
   const box = new Box3().setFromCenterAndSize(center, new Vector3(radius * 2, radius * 2, radius * 2));
-  const r = scatterProps(faces, propPreset(s.preset), { seed: s.seed, amount: s.amount, cover: s.cover, only, region: { center, radius }, probe: groundProbe(editor, center.z) }, obstacles(editor, box, new Set(gone)));
-  return { placements: r.placements, gone, capped: r.capped, settings: s };
+  const r = scatterProps(faces, propPreset(s.preset), { seed: s.seed, amount: s.amount, cover: s.cover, only, region, probe: groundProbe(editor, center.z) }, obstacles(editor, box, new Set(gone)));
+  // (On open ground a wall ends the brush's reach: nothing is laid on its far side.)
+  const walled = (from: Vector3, to: Vector3): boolean => {
+    const way = to.clone().sub(from), far = way.length();
+    if (far < 1) return false;
+    const hit = editor.world.raycast(new Raycaster(from, way.divideScalar(far), 0, far));
+    return !!hit && Math.abs(hit.normal.z) < 0.3;
+  };
+  const placements = region.wall ? r.placements : sameSide(r.placements, center, walled);
+  return { placements, gone, capped: r.capped, settings: s };
+}
+
+/**
+ * The top of a wall stands for the wall: the face of a thin upright brush that is seen, and the place on it below the
+ * pointer. A wall is too narrow from above to mean its top. Null when the brush is no wall.
+ */
+export function wallUnder(solid: MapSolid, point: Vector3, eye: Vector3): { point: Vector3; normal: Vector3 } | null {
+  const faces = buildBrushFaces(solid);
+  const verts = faces.flatMap((f) => f.verts);
+  const low = Math.min(...verts.map((v) => v.z)), high = Math.max(...verts.map((v) => v.z));
+  if (high - low < 40) return null;
+  let best: { point: Vector3; normal: Vector3 } | null = null, facing = 0;
+  for (const f of faces) {
+    const n = f.plane.normal;
+    if (Math.abs(n.z) > 0.3 || thickness(solid, n) > 32) continue;
+    const towards = n.dot(eye.clone().sub(f.verts[0]));
+    if (towards <= facing) continue;
+    facing = towards;
+    const off = n.dot(point.clone().sub(f.verts[0]));
+    best = { point: point.clone().addScaledVector(n, -off).setZ(Math.min(high, low + 64)), normal: n.clone() };
+  }
+  return best;
 }
 
 /** The ground under a point, found from the height of the nearest of some points (a stroke over uneven ground). */

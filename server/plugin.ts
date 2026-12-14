@@ -1,3 +1,4 @@
+import { minimapState, writeMinimap } from './minimap.ts';
 import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -462,6 +463,30 @@ export function editorApi(where: string | EditorDirs, extraRoutes: ExtraRoutes =
       mkdirSync(mod, { recursive: true });
       writeFileSync(join(mod, `${name}.res`), await readBody(req));
       send(res, 200, JSON.stringify({ name }));
+    },
+
+    // A map's minimap: GET says what is there; POST writes the texture, material and .res into the game.
+    '/api/minimap': async (req, res, url) => {
+      const name = safeMapName(url.searchParams.get('name') ?? '');
+      const mod = cfg.runGameDir ? join(cfg.runGameDir, cfg.mod) : null;
+      if (!mod) return send(res, 500, JSON.stringify({ error: 'no game folder' }));
+      // (A hand-made minimap may sit in a packed file, which a loose file of ours would hide.)
+      const elsewhere = !!assets.read(`materials/overviews/${name}.vtf`);
+      if (req.method !== 'POST') {
+        const state = minimapState(mod, name, elsewhere);
+        return send(res, 200, JSON.stringify({ ...state, res: state.res ?? assets.read(`maps/${name}.res`)?.toString('latin1') ?? null, dir: mod }));
+      }
+      const body = JSON.parse((await readBody(req)).toString('utf8')) as { vtf?: string; vmt?: string; res?: string };
+      if (!body.vtf || !body.vmt || !body.res) return send(res, 400, JSON.stringify({ error: 'missing files' }));
+      try {
+        const out = writeMinimap(mod, name, { vtf: Buffer.from(body.vtf, 'base64'), vmt: body.vmt, res: body.res }, url.searchParams.get('replace') === '1', elsewhere);
+        for (const f of [`materials/overviews/${name}.vtf`, `materials/overviews/${name}.vmt`, `maps/${name}.res`]) assets.forget(f);
+        listCache.clear();
+        send(res, 200, JSON.stringify(out));
+      } catch (e) {
+        const exists = (e as Error).message === 'exists';
+        send(res, exists ? 409 : 500, JSON.stringify({ error: exists ? 'This map already has a minimap the editor did not make' : (e as Error).message }));
+      }
     },
 
     '/api/launch': (req, res, url) => {
