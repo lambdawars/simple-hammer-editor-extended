@@ -1,4 +1,5 @@
 import { PerspectiveCamera, Vector3, Raycaster, Vector2, Box3 } from 'three';
+import { GAME_VIEW, clampGameDistance, gameCameraPosition, gameGroundAxes, gamePitch, gameYaw, zoomGameDistance } from './gameView.ts';
 
 /**
  * Editor camera for a Z-up world.
@@ -16,6 +17,10 @@ export class CameraControls {
   yaw = 0;
   pitch = -0.6;
   speed = 900;
+  /** In-game RTS camera view: fixed pitch/yaw/lens, panning a ground target and zooming along the view ray. */
+  game = false;
+  readonly gameTarget = new Vector3();
+  gameDist: number = GAME_VIEW.defaultDist;
   private keys = new Set<string>();
   private mode: 'none' | 'look' | 'pan' | 'orbit' = 'none';
   private last = new Vector2();
@@ -88,6 +93,24 @@ export class CameraControls {
     this.onChange();
   }
 
+  /** Positions the camera at the fixed game angle looking at `gameTarget` from `gameDist`. */
+  applyGame(): void {
+    this.yaw = gameYaw();
+    this.pitch = gamePitch();
+    this.camera.position.copy(gameCameraPosition(this.gameTarget, this.gameDist));
+    this.apply();
+  }
+
+  /** Frames a box in the game camera: keeps its fixed angle, centres on the box and zooms to fit it. */
+  frameGame(box: Box3): void {
+    const center = box.getCenter(new Vector3()), size = box.getSize(new Vector3());
+    const radius = Math.max(size.x, size.y, size.z * 1.5) * 0.6 + 64;
+    const halfFov = (this.camera.fov * Math.PI) / 360;
+    this.gameTarget.copy(center);
+    this.gameDist = clampGameDistance(radius / Math.sin(halfFov));
+    this.applyGame();
+  }
+
   lookAt(target: Vector3): void {
     const d = target.clone().sub(this.camera.position);
     this.yaw = Math.atan2(d.y, d.x);
@@ -130,7 +153,11 @@ export class CameraControls {
     // and the fly keys would be ignored until a left click.
     const focused = document.activeElement as HTMLElement | null;
     if (focused && isTextField(focused)) focused.blur();
-    if (e.button === 2) this.mode = 'look';
+    if (this.game) {
+      // Fixed-angle RTS camera: right or middle drag pan the ground; left click still belongs to the tools.
+      if (e.button === 2 || e.button === 1) this.mode = 'pan';
+      else return;
+    } else if (e.button === 2) this.mode = 'look';
     else if (e.button === 1) this.mode = 'pan';
     else if (e.button === 0 && e.altKey) {
       this.mode = 'orbit';
@@ -141,13 +168,20 @@ export class CameraControls {
     e.preventDefault();
     this.last.set(e.clientX, e.clientY);
     try { this.dom.setPointerCapture(e.pointerId); } catch { /* the pointer may be gone already */ }
-    if (this.mode === 'look' && e.shiftKey) lockForShiftDrag(this.dom);
+    if (!this.game && this.mode === 'look' && e.shiftKey) lockForShiftDrag(this.dom);
   };
 
   private onMove = (e: PointerEvent) => {
     if (this.mode === 'none') return;
     const { x: dx, y: dy } = dragDelta(this.dom, e, this.last);
-    if (this.mode === 'look' || this.mode === 'orbit') {
+    if (this.mode === 'pan' && this.game) {
+      const r = this.rect();
+      const perPx = (2 * Math.tan((this.camera.fov * Math.PI) / 360) * this.gameDist) / Math.max(1, r.height);
+      const { forward, right } = gameGroundAxes(this.yaw);
+      this.gameTarget.addScaledVector(right, -dx * perPx);
+      this.gameTarget.addScaledVector(forward, (dy * perPx) / Math.max(0.2, Math.sin(-this.pitch)));
+      this.applyGame();
+    } else if (this.mode === 'look' || this.mode === 'orbit') {
       this.yaw -= dx * 0.004;
       this.pitch = Math.max(-1.55, Math.min(1.55, this.pitch - dy * 0.004));
       if (this.mode === 'orbit') {
@@ -171,6 +205,11 @@ export class CameraControls {
   private onWheel = (e: WheelEvent) => {
     if (!this.enabled) return;
     e.preventDefault();
+    if (this.game) {
+      this.gameDist = zoomGameDistance(this.gameDist, e.deltaY);
+      this.applyGame();
+      return;
+    }
     const ndc = this.ndc(e);
     const ray = new Raycaster();
     ray.setFromCamera(ndc, this.camera);
@@ -181,10 +220,23 @@ export class CameraControls {
     this.apply();
   };
 
-  /** Advances keyboard fly movement; returns true if the camera moved. */
+  /** Advances keyboard fly movement (or ground panning in Game view); returns true if the camera moved. */
   update(dt: number): boolean {
     if (!this.enabled) return false;
     const k = this.keys;
+    if (this.game) {
+      const { forward, right } = gameGroundAxes(this.yaw);
+      const move = new Vector3();
+      if (k.has('KeyW') || k.has('ArrowUp')) move.add(forward);
+      if (k.has('KeyS') || k.has('ArrowDown')) move.sub(forward);
+      if (k.has('KeyD') || k.has('ArrowRight')) move.add(right);
+      if (k.has('KeyA') || k.has('ArrowLeft')) move.sub(right);
+      if (move.lengthSq() === 0) return false;
+      const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1;
+      this.gameTarget.addScaledVector(move.normalize(), Math.max(700, this.gameDist * 1.3) * fast * dt);
+      this.applyGame();
+      return true;
+    }
     const f = this.forward();
     const right = new Vector3().crossVectors(f, this.camera.up).normalize();
     const move = new Vector3();
@@ -219,6 +271,12 @@ function flightCodes(e: KeyboardEvent): string[] {
 export function isFlightKey(e: KeyboardEvent): boolean {
   if (e.ctrlKey || e.metaKey) return false;
   return flightCodes(e).some((c) => c === 'KeyW' || c === 'KeyA' || c === 'KeyS' || c === 'KeyD' || c === 'KeyQ' || c === 'KeyE' || c === 'Space' || c.startsWith('Arrow') || c === 'ShiftLeft' || c === 'ShiftRight');
+}
+
+/** Keys the Game view uses to pan its camera, so they don't trigger tool shortcuts while it is on. */
+export function isGamePanKey(e: KeyboardEvent): boolean {
+  if (e.ctrlKey || e.metaKey) return false;
+  return flightCodes(e).some((c) => c === 'KeyW' || c === 'KeyA' || c === 'KeyS' || c === 'KeyD' || c.startsWith('Arrow') || c === 'ShiftLeft' || c === 'ShiftRight');
 }
 
 let unlockTimer = 0;

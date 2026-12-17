@@ -4,7 +4,7 @@ import {
   Sprite, SpriteMaterial, Vector3, type Texture,
 } from 'three';
 import type { Editor } from '../editor.ts';
-import { cameraSpawnFor } from '../lw/kits.ts';
+import { GAME_VIEW } from './gameView.ts';
 import { SKETCH_CELL } from '../gen/sketch.ts';
 import { GOAL_INFO, type StudioPlace, type StudioState } from '../gen/missionStudio.ts';
 import type { SpaceBounds, SpaceGrid, SpacePath } from '../gen/missionSpace.ts';
@@ -356,8 +356,7 @@ export class MissionStudioOverlay {
   gameView(p: StudioPlace): void {
     const z = this.zOf(p);
     const target = new Vector3(p.x, p.y, z + 64);
-    const pos = cameraSpawnFor(target, 1200);
-    this.editor.setView(pos, target);
+    this.editor.gameViewAt(target, 1200 / Math.sin((GAME_VIEW.pitchDeg * Math.PI) / 180));
   }
 
   focus(p: StudioPlace): void {

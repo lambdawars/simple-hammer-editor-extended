@@ -88,7 +88,13 @@ Nothing here writes to the game's `mapsrc/`. Turned-down offers are kept in this
 
 ## The viewport
 
-- **3D view** and **top view** (T, orthographic, north up). Every tool works in both.
+- **3D view**, **Game view** and **top view** (T, orthographic, north up). Every tool works in them.
+- **Game view** (Shift+T or **View > Game**) is the in-game strategic camera: it looks down at 65° from yaw 135°
+  with the game's 73.74° lens and zooms between 500 and 3400 units. **WASD** or the **arrow keys** pan across the
+  ground (Shift faster), right or middle drag pans, and the wheel zooms; the angle stays fixed. T from Game view
+  goes to the top view centred on the same spot; switching back to 3D restores the free view you had. Left click
+  still uses the current tool, so you can judge sight lines, scale and mission markers from the game's view. Hide
+  the grid or handles in **Show** for a cleaner preview.
 - The object under the cursor gets an outline and the status bar names it (class, targetname, material, owning
   brush entity).
 - **Show** in the top bar turns props, entity markers, decals, generator handles, tool brushes, sky brushes and the

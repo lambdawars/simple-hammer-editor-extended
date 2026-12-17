@@ -89,7 +89,7 @@ export function mountStats(editor: Editor, viewport: HTMLElement, status: HTMLEl
     rest.replaceChildren(...[
       h('span', {}, 'camera ', h('b', {}, `${Math.round(p.x)} ${Math.round(p.y)} ${Math.round(p.z)}`)),
       h('span', {}, 'entities ', h('b', {}, String(editor.doc.entities.length))),
-      quad ? h('span', {}, 'active ', h('b', { style: { color: 'var(--accent-text)' } }, quad.pane)) : h('span', {}, editor.view === 'top' ? 'top view' : '3D view'),
+      quad ? h('span', {}, 'active ', h('b', { style: { color: 'var(--accent-text)' } }, quad.pane)) : h('span', {}, editor.layout === 'game' ? 'game view' : editor.view === 'top' ? 'top view' : '3D view'),
       quad?.cursor && h('span', {}, 'cursor ', h('b', {}, quad.cursor)),
       editor.tools.current.name === 'select' && editor.selection.mode !== 'object' && h('span', {}, h('b', {}, editor.selection.mode), ' mode'),
       editor.hidden.size > 0 && h('span', {}, 'hidden ', h('b', {}, String(editor.hidden.size))),

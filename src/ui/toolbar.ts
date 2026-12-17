@@ -1,7 +1,7 @@
 import type { Editor } from '../editor.ts';
 import type { ToolName } from '../edit/tools.ts';
 import { copySelection, deleteSelection, duplicateSelection, pasteClipboard, rotateEntities, tieToEntity } from '../edit/actions.ts';
-import { isFlightKey, isTyping } from '../render/cameraControls.ts';
+import { isFlightKey, isGamePanKey, isTyping } from '../render/cameraControls.ts';
 import { deletePoi, duplicatePoi, selectedPois, turnPoi } from '../gen/poi/action.ts';
 import { deleteBlock, duplicateBlock, selectedBlocks, turnBlock } from '../gen/buildingAction.ts';
 import { deleteRooms, selectedRooms } from '../gen/rooms/action.ts';
@@ -148,8 +148,8 @@ export function mountToolbar(editor: Editor, bar: HTMLElement, hooks: { hoverPoi
   window.addEventListener('keydown', (e) => {
     if (isTyping(e)) return;
     const ctrl = e.ctrlKey || e.metaKey;
-    // While the right mouse button is held these keys fly the camera, as in Unity.
-    if (!ctrl && isFlightKey(e) && (editor.controls.isLooking || editor.topView.panning)) return;
+    // While the right mouse button is held these keys fly the camera, as in Unity; in Game view WASD and arrows pan.
+    if (!ctrl && isFlightKey(e) && (editor.controls.isLooking || editor.topView.panning || (editor.layout === 'game' && isGamePanKey(e)))) return;
     // Shift+Z maximises a quad pane (quadView.ts).
     if (!ctrl && e.shiftKey && e.code === 'KeyZ') return;
     const k = e.key.toLowerCase();
@@ -213,7 +213,10 @@ export function mountToolbar(editor: Editor, bar: HTMLElement, hooks: { hoverPoi
     else if (k === 'e') sel.setMode('rotate');
     else if (k === 'r') sel.setMode('scale');
     else if (k === 'f') focus();
-    else if (k === 't' && editor.layout !== 'quad') editor.setView3dOrTop(editor.view === 'top' ? '3d' : 'top');
+    else if (k === 't' && editor.layout !== 'quad') {
+      if (e.shiftKey) editor.setLayout(editor.layout === 'game' ? '3d' : 'game');
+      else editor.setView3dOrTop(editor.view === 'top' ? '3d' : 'top');
+    }
     else if (k === 'h') editor.hideSelection();
     else if (k === 'u') editor.unhideAll();
     else if (e.key === '?') hooks.help();

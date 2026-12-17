@@ -291,10 +291,14 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
 }
 
 
-/** View: 3D · Top · Quad. T still switches between 3D and Top; Quad is remembered (prefs.ts). */
+/** View: 3D, Game, Top or Quad. T switches between 3D and Top; Shift+T toggles Game view; Quad is remembered (prefs.ts). */
 function viewSwitch(editor: Editor): HTMLElement {
-  const modes = [['3d', '3D', 'Perspective 3D view (T switches to Top)'], ['top', 'Top', 'Orthographic top-down view (T)'],
-    ['quad', 'Quad', 'Camera, Top, Front and Side at once, as in Hammer (Shift+Z maximises the pane under the mouse)']] as const;
+  const modes = [
+    ['3d', '3D', 'Perspective 3D view (T switches to Top; Shift+T toggles the in-game Game view)'],
+    ['game', 'Game', 'In-game RTS camera view: pitch 65°, yaw 135°, game lens; WASD/arrows pan, drag pans, wheel zooms (Shift+T)'],
+    ['top', 'Top', 'Orthographic top-down view (T)'],
+    ['quad', 'Quad', 'Camera, Top, Front and Side at once, as in Hammer (Shift+Z maximises the pane under the mouse)'],
+  ] as const;
   const buttons = modes.map(([mode, label, title]) => {
     const b = h('button', { title }, label);
     b.dataset.layout = mode;

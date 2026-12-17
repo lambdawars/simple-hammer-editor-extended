@@ -214,8 +214,7 @@ window.__editor = {
   missionStudio,
   assetDock,
   setView(pos, target) {
-    editor.camera.position.set(...pos);
-    editor.controls.lookAt(new Vector3(...target));
+    editor.setView(new Vector3(...pos), new Vector3(...target));
   },
   gizmoHandle(axis) {
     const g = editor.tools.select.gizmo;

@@ -10,7 +10,7 @@ import { toast } from '../ui/dom.ts';
 export function pickArea(editor: Editor): Promise<[number, number, number, number, number] | null> {
   return new Promise((resolve) => {
     const dom = editor.renderer.domElement;
-    const prevView = editor.view;
+    const prevView = editor.view, prevGame = editor.gameView;
     editor.setView3dOrTop('top');
     toast(editor.container, 'Drag a box over the area · Esc cancels', 4000);
     const line = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ color: 0xff40ff, depthTest: false }));
@@ -41,7 +41,8 @@ export function pickArea(editor: Editor): Promise<[number, number, number, numbe
       window.removeEventListener('keydown', key, true);
       editor.scene.remove(line);
       line.geometry.dispose();
-      editor.setView3dOrTop(prevView);
+      if (prevGame) editor.setLayout('game');
+      else editor.setView3dOrTop(prevView);
       resolve(result);
     };
     const down = (e: PointerEvent) => {

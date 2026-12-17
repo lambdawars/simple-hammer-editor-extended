@@ -6,6 +6,7 @@ import { boxSolid } from '../edit/brushes.ts';
 import { editorBlock, entityNode } from '../edit/actions.ts';
 import { getConnections, setConnections, type Connection } from '../vmf/io.ts';
 import { UNITS, findUnit, hullSpacing, parseSquad, type UnitType } from './units.ts';
+import { GAME_VIEW } from '../render/gameView.ts';
 
 /** Lambda Wars owner numbers: 0 neutral, 1 enemy, 2.. players (Player_0 is the human in missions). */
 export const OWNERS: { value: string; label: string }[] = [
@@ -40,8 +41,8 @@ export interface Kit {
  * camera to pitch 65, yaw 135 (core/gamerules/base.py GetPlayerSpawnSpot), whatever the entity's angles.
  */
 export function cameraSpawnFor(target: Vector3, height = 700): Vector3 {
-  const back = height / Math.tan((65 * Math.PI) / 180);
-  const yaw = (135 * Math.PI) / 180;
+  const back = height / Math.tan((GAME_VIEW.pitchDeg * Math.PI) / 180);
+  const yaw = (GAME_VIEW.yawDeg * Math.PI) / 180;
   return new Vector3(Math.round(target.x - Math.cos(yaw) * back), Math.round(target.y - Math.sin(yaw) * back), Math.round(target.z + height));
 }
 

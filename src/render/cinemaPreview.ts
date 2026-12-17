@@ -13,7 +13,7 @@ import { h } from '../ui/dom.ts';
 export function playShot(editor: Editor, cam: MapEntity): void {
   const shot = cameraShots(editor.doc).find((s) => s.camera === cam);
   if (!shot || !shot.route.length) return;
-  if (editor.view !== '3d') editor.setView3dOrTop('3d');
+  if (editor.layout !== '3d') editor.setLayout('3d');
   const frames = simulateShot(shot.route, shot.speed, shot.duration);
   const look = shot.lookAt ?? shot.route[0].clone().add(new Vector3(100, 0, 0));
   const saved = { pos: editor.camera.position.clone(), fwd: editor.controls.forward().clone() };
@@ -53,7 +53,7 @@ export function frameShot(editor: Editor, cam: MapEntity, at: 'start' | 'end'): 
   if (!shot?.route.length) return;
   const frames = simulateShot(shot.route, shot.speed, shot.duration);
   const p = at === 'start' ? frames[0] : frames[frames.length - 1];
-  if (editor.view !== '3d') editor.setView3dOrTop('3d');
+  if (editor.layout !== '3d') editor.setLayout('3d');
   editor.camera.position.copy(p);
   editor.controls.lookAt(shot.lookAt ?? p.clone().add(new Vector3(100, 0, 0)));
 }

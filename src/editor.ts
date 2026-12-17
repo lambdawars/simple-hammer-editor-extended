@@ -6,6 +6,7 @@ import { VmfDocument } from './vmf/map.ts';
 import { WorldRenderer, type BrushHit } from './render/worldRenderer.ts';
 import { MaterialLibrary } from './render/materials.ts';
 import { CameraControls } from './render/cameraControls.ts';
+import { GAME_VIEW, clampGameDistance, gamePitch, gameYaw } from './render/gameView.ts';
 import { TopView } from './render/topView.ts';
 import { QuadView } from './render/quadView.ts';
 import { getPref } from './ui/prefs.ts';
@@ -29,6 +30,9 @@ export interface FrameStats {
   triangles: number;
 }
 
+/** The free 3D view's lens. Game view uses the game's own 73.74° lens instead. */
+const EDITOR_FOV = 70;
+
 /** Owns the three.js scene, the open document and the render loop. UI modules hang off this. */
 export class Editor {
   readonly renderer: WebGLRenderer;
@@ -38,6 +42,10 @@ export class Editor {
   readonly topView: TopView;
   /** '3d' perspective editing or the orthographic 'top' view (stays '3d' while the quad view is on). */
   view: '3d' | 'top' = '3d';
+  /** The in-game RTS camera view: fixed game angle and lens, panning across the ground and zooming. */
+  gameView = false;
+  /** Where the free 3D camera was before entering Game view, restored when switching back. */
+  private gameReturn: { position: Vector3; yaw: number; pitch: number } | null = null;
   /** The optional quad view: Camera, Top, Front and Side panes (View › Quad). */
   readonly quad: QuadView;
   /** Goes up on every document change (the quad view's wireframe rebuilds on it). */
@@ -112,7 +120,7 @@ export class Editor {
     textureSupport.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     container.tabIndex = 0;
 
-    this.camera = new PerspectiveCamera(70, 1, 8, 120000);
+    this.camera = new PerspectiveCamera(EDITOR_FOV, 1, 8, 120000);
     this.camera.position.set(-1500, -1500, 1500);
     this.controls = new CameraControls(this.camera, this.renderer.domElement, container);
     this.controls.pick = (ndc) => this.pickBrush(ndc)?.point ?? null;
@@ -192,14 +200,43 @@ export class Editor {
     return i === undefined ? this.renderer.domElement.getBoundingClientRect() : this.quad.clientRect(i);
   }
 
-  /** '3d', 'top' or 'quad': the View switch in the top bar. */
-  get layout(): '3d' | 'top' | 'quad' {
-    return this.quad.on ? 'quad' : this.view;
+  /** '3d', 'top', 'quad' or the in-game 'game' view: the View switch in the top bar. */
+  get layout(): '3d' | 'top' | 'quad' | 'game' {
+    return this.quad.on ? 'quad' : this.view === 'top' ? 'top' : this.gameView ? 'game' : '3d';
   }
 
-  /** Picks the 3D, Top or Quad layout; quad is remembered in this browser. */
-  setLayout(mode: '3d' | 'top' | 'quad'): void {
+  /**
+   * Picks the 3D, Game, Top or Quad layout; quad is remembered in this browser. Switching into Game view keeps
+   * the place the free camera was looking at and remembers its pose for when Game view is left.
+   */
+  setLayout(mode: '3d' | 'top' | 'quad' | 'game'): void {
     if (mode === this.layout) return;
+    if (mode === 'game') {
+      this.enterGameView();
+      this.emit('view');
+      return;
+    }
+    if (this.gameView) {
+      const gx = this.controls.gameTarget.x, gy = this.controls.gameTarget.y, dist = this.controls.gameDist;
+      this.leaveGameView(mode !== 'top');
+      if (mode === 'top') {
+        this.view = 'top';
+        this.controls.enabled = false;
+        this.topView.enabled = true;
+        this.topView.center.set(gx, gy);
+        this.topView.zoom = Math.max(512, Math.min(16000, dist * 0.9 + 512));
+        this.topView.apply();
+        this.tools.select.gizmo.camera = this.topView.camera;
+      } else {
+        this.controls.enabled = true;
+        this.topView.enabled = false;
+        if (mode === 'quad') this.quad.setOn(true);
+        this.resize();
+        this.tools.select.gizmo.camera = this.camera;
+      }
+      this.emit('view');
+      return;
+    }
     if (mode === 'quad') {
       this.setView3dOrTop('3d');
       this.quad.setOn(true);
@@ -214,6 +251,93 @@ export class Editor {
     this.emit('view');
   }
 
+  /** The ground height at a plan position, for choosing the Game view target. */
+  private groundAt(x: number, y: number): number {
+    const ups = this.world.column(x, y).ups.filter((u) => u.nz > 0.5);
+    return ups.length ? Math.round(Math.max(...ups.map((u) => u.z))) : 0;
+  }
+
+  /** Enters Game view, optionally aimed at a given target and zoom distance. */
+  private enterGameView(target?: Vector3, distance?: number): void {
+    if (this.gameView) {
+      if (target) {
+        this.controls.gameTarget.copy(target);
+        if (distance !== undefined) this.controls.gameDist = clampGameDistance(distance);
+        this.controls.applyGame();
+      }
+      return;
+    }
+    const fromTop = this.view === 'top' && !this.quad.on;
+    let focus: Vector3;
+    let dist: number;
+    if (target) {
+      focus = target.clone();
+      dist = distance ?? GAME_VIEW.defaultDist;
+    } else if (fromTop) {
+      const x = this.topView.center.x, y = this.topView.center.y;
+      focus = new Vector3(x, y, this.groundAt(x, y));
+      dist = distance ?? clampGameDistance(this.topView.zoom * 1.4);
+    } else {
+      const ray = new Raycaster();
+      ray.setFromCamera(new Vector2(0, 0), this.camera);
+      const hit = this.world.raycast(ray);
+      const skyHit = hit && /^tools\/(toolsskybox|toolsblocklight)/i.test(hit.side.material);
+      if (hit && !skyHit) focus = hit.point.clone();
+      else {
+        const b = this.world.bounds();
+        if (!b.isEmpty()) { const c = b.getCenter(new Vector3()); focus = new Vector3(c.x, c.y, this.groundAt(c.x, c.y)); }
+        else focus = new Vector3(0, 0, 0);
+      }
+      dist = distance ?? clampGameDistance(this.camera.position.distanceTo(focus));
+    }
+    this.gameReturn = fromTop ? null : { position: this.camera.position.clone(), yaw: this.controls.yaw, pitch: this.controls.pitch };
+    if (this.quad.on) this.quad.setOn(false);
+    this.gameView = true;
+    this.view = '3d';
+    this.controls.enabled = true;
+    this.topView.enabled = false;
+    this.camera.fov = GAME_VIEW.fov;
+    this.camera.updateProjectionMatrix();
+    this.controls.game = true;
+    this.controls.gameTarget.copy(focus);
+    this.controls.gameDist = clampGameDistance(dist);
+    this.controls.applyGame();
+    this.resize();
+    this.tools.select.gizmo.camera = this.camera;
+  }
+
+  /** Leaves Game view, either restoring the free 3D camera pose or keeping the game view's position. */
+  private leaveGameView(restore: boolean): void {
+    const saved = this.gameReturn;
+    this.gameView = false;
+    this.gameReturn = null;
+    this.controls.game = false;
+    this.view = '3d';
+    this.camera.fov = EDITOR_FOV;
+    this.camera.updateProjectionMatrix();
+    if (restore && saved) {
+      this.camera.position.copy(saved.position);
+      this.controls.yaw = saved.yaw;
+      this.controls.pitch = saved.pitch;
+    } else {
+      this.controls.yaw = gameYaw();
+      this.controls.pitch = gamePitch();
+    }
+    this.controls.apply();
+  }
+
+  /** Switches to the in-game camera view looking at `target` from `distance`, e.g. a mission place. */
+  gameViewAt(target: Vector3, distance: number = GAME_VIEW.defaultDist): void {
+    if (this.gameView) {
+      this.controls.gameTarget.copy(target);
+      this.controls.gameDist = clampGameDistance(distance);
+      this.controls.applyGame();
+      return;
+    }
+    this.enterGameView(target, distance);
+    this.emit('view');
+  }
+
   /** Sets the grid size used for snapping by every tool and pane. */
   setGrid(size: number): void {
     this.grid = size;
@@ -222,6 +346,16 @@ export class Editor {
 
   /** Switches between the 3D view and the orthographic top view, keeping the same spot in view (not in quad). */
   setView3dOrTop(mode: '3d' | 'top'): void {
+    if (this.gameView) {
+      if (mode === 'top') { this.setLayout('top'); return; }
+      this.leaveGameView(true);
+      this.controls.enabled = true;
+      this.topView.enabled = false;
+      this.resize();
+      this.tools.select.gizmo.camera = this.camera;
+      this.emit('view');
+      return;
+    }
     if (mode === this.view || this.quad.on) return;
     this.view = mode;
     this.controls.enabled = mode === '3d';
@@ -457,6 +591,12 @@ export class Editor {
   }
 
   setView(pos: Vector3, target: Vector3): void {
+    if (this.gameView) {
+      this.controls.gameTarget.copy(target);
+      this.controls.gameDist = clampGameDistance(pos.distanceTo(target));
+      this.controls.applyGame();
+      return;
+    }
     this.camera.position.copy(pos);
     this.controls.lookAt(target);
   }
@@ -467,6 +607,7 @@ export class Editor {
       this.controls.frame(box);
       this.quad.centre(box);
     } else if (this.view === 'top') this.topView.frame(box);
+    else if (this.gameView) this.controls.frameGame(box);
     else this.controls.frame(box);
   }
 

@@ -21,7 +21,7 @@ export const scenePreviewPlaying = () => current !== null;
  */
 export function playScene(editor: Editor, scene: Scene, hooks: { onBeat?: (active: number[]) => void; onEnd?: () => void } = {}): void {
   stopScenePreview();
-  if (editor.view !== '3d') editor.setView3dOrTop('3d');
+  if (editor.layout !== '3d') editor.setLayout('3d');
   const saved = { pos: editor.camera.position.clone(), fwd: editor.controls.forward().clone() };
   const top = h('div.cine-bar.top'), bottom = h('div.cine-bar.bottom');
   top.hidden = bottom.hidden = true;
