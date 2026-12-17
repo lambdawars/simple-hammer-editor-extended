@@ -206,5 +206,7 @@ export function isTyping(e: KeyboardEvent): boolean {
 
 /** Form fields that take keys (the fly keys are ignored while one has focus). */
 export function isTextField(t: HTMLElement): boolean {
-  return t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
+  if (!(t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return false;
+  // (A field inside a closed dialog is not taking keys, even if the browser left it as the active element.)
+  return !t.closest?.('[hidden]');
 }

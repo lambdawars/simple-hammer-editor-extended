@@ -1524,6 +1524,12 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
 
   // ---------- keyboard ----------
   const close = () => {
+    // Hand the keyboard back to the viewport: a focused inspector field must not swallow flight keys after closing.
+    const active = document.activeElement as HTMLElement | null;
+    if (active && dialog.contains(active)) active.blur();
+    document.body.classList.remove('ms-sorting');
+    for (const el of document.querySelectorAll('.ms-seq-float')) el.remove();
+    dragSequenceId = null;
     backdrop.hidden = true;
     watch.disconnect();
     hideHolo();
@@ -1533,7 +1539,15 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     if (backdrop.hidden) return;
     const target = e.target as HTMLElement | null;
     const typing = !!target?.closest('input, textarea, select') || !!target?.isContentEditable;
-    if (typing) return;
+    if (typing) {
+      // Escape leaves an inspector field first, then a second Escape closes the sheet as usual.
+      if (e.key === 'Escape') {
+        target?.blur();
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
     e.stopPropagation();
     if (e.key === 'Escape') {
       if (missionMenuOpen || addMenuOpen || beatPicker) {
