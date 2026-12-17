@@ -44,6 +44,8 @@ export class Editor {
   contentRev = 0;
   /** Objects hidden in the editor (H). Hidden objects are still saved and compiled. */
   readonly hidden = new Set<object>();
+  /** The 3D skybox scenery past the map's edge: shown in the view unless turned off in Show. */
+  skyboxShown = true;
   readonly materials = new MaterialLibrary();
   readonly world: WorldRenderer;
   readonly entities: EntityRenderer;
@@ -110,7 +112,7 @@ export class Editor {
     textureSupport.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     container.tabIndex = 0;
 
-    this.camera = new PerspectiveCamera(70, 1, 4, 60000);
+    this.camera = new PerspectiveCamera(70, 1, 8, 120000);
     this.camera.position.set(-1500, -1500, 1500);
     this.controls = new CameraControls(this.camera, this.renderer.domElement, container);
     this.controls.pick = (ndc) => this.pickBrush(ndc)?.point ?? null;
@@ -323,6 +325,17 @@ export class Editor {
       this.mission = parseMission(await ms.text());
       this.emit('mission');
     }
+  }
+
+  /** Shows or hides the 3D skybox scenery without changing the map (Show › 3D skybox). */
+  setSkyboxVisible(on: boolean): void {
+    if (this.skyboxShown === on) return;
+    this.skyboxShown = on;
+    this.world.setSkyboxVisible(on, this.doc);
+    this.entities.setSkyboxVisible(on, this.doc);
+    this.contentRev++;
+    this.emit('skybox');
+    this.emit('frame');
   }
 
   /**

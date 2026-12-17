@@ -5,6 +5,7 @@ import {
 import type { MapEntity, VmfDocument } from '../vmf/map.ts';
 import { loadModel, type SourceModel } from '../assets/mdl.ts';
 import type { MaterialLibrary } from './materials.ts';
+import { isSceneryProp, skyboxLine, skyboxMarker } from '../gen/skybox3d.ts';
 import { fgdClass } from '../assets/fgd.ts';
 import { isSettingsEntity } from '../lw/mapSettings.ts';
 import { unitForEntity } from '../lw/units.ts';
@@ -73,6 +74,8 @@ export class EntityRenderer {
   hidden: Set<object> = new Set();
   showMarkers = true;
   showProps = true;
+  /** Show the 3D skybox scenery models (tree cards, distant buildings) past the skybox line. */
+  showSkybox = true;
   stats = { props: 0, markers: 0, models: 0 };
   private shadows = false;
 
@@ -88,11 +91,13 @@ export class EntityRenderer {
 
   sync(doc: VmfDocument): void {
     this.doc = doc;
+    const line = skyboxLine(doc), marker = skyboxMarker(doc);
     const wanted = new Map<string, MapEntity[]>();
     const markers: MapEntity[] = [];
     for (const e of doc.entities) {
       // Map settings (fog, tonemap, ...) are edited in the Settings tab and have no place in the world.
       if (e.solids.length || !e.origin || this.hidden.has(e) || isSettingsEntity(e)) continue;
+      if (!this.showSkybox && line && (e === marker || isSceneryProp(line, e))) continue;
       const model = entityModel(e);
       if (model && this.models.get(model) !== null) {
         const key = `${model}|${parseInt(e.get('skin') ?? '0', 10) || 0}`;
@@ -218,6 +223,13 @@ export class EntityRenderer {
     this.showMarkers = markers;
     for (const g of this.groups.values()) for (const m of g.meshes) m.visible = props;
     if (this.markers) this.markers.visible = markers;
+  }
+
+  /** Shows or hides the 3D skybox scenery models (no document change). */
+  setSkyboxVisible(on: boolean, doc: VmfDocument): void {
+    if (this.showSkybox === on) return;
+    this.showSkybox = on;
+    this.sync(doc);
   }
 
   /** Nearest entity under the ray (models and markers). */

@@ -6,6 +6,7 @@ import { Vector3 } from 'three';
 import { buildBrushFaces } from '../geom/brush.ts';
 import { buildDisplacement } from '../geom/displacement.ts';
 import { MODEL_BOUNDS } from '../gen/poi/models.ts';
+import { isSceneryBrush, isSceneryProp, skyboxLine } from '../gen/skybox3d.ts';
 import type { MapSolid, VmfDocument } from '../vmf/map.ts';
 
 export type Surface = 'ground' | 'road' | 'paved' | 'grass' | 'dirt' | 'water';
@@ -97,8 +98,10 @@ export function mapShapes(doc: VmfDocument): MapShapes {
 
   const flags = new Map<string, [number, number]>();
   for (const e of doc.entities) if (e.classname === 'control_point' && e.origin) flags.set(e.get('targetname') ?? '', [e.origin.x, e.origin.y]);
+  const skyline = skyboxLine(doc);
 
   for (const solid of doc.allSolids()) {
+    if (skyline && isSceneryBrush(skyline, solid)) continue;
     const cls = solid.entity?.classname ?? '';
     if (cls === 'func_map_boundary' || cls === 'trigger_capture_area') {
       const v = buildBrushFaces(solid).flatMap((f) => f.verts);
@@ -150,6 +153,7 @@ export function mapShapes(doc: VmfDocument): MapShapes {
 
   for (const e of doc.entities) {
     if (!/^prop_/.test(e.classname) || !e.origin) continue;
+    if (skyline && isSceneryProp(skyline, e)) continue;
     const model = (e.get('model') ?? '').toLowerCase().replace(/^models\//, '').replace(/\.mdl$/, '');
     const tree = isTree(model);
     const vehicle = !tree && /vehicle|\bcar\d|truck|container|train|boxcar|bus\b|apc|van\b/.test(model);

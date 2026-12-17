@@ -50,6 +50,7 @@ export function mountSkyboxDialog(editor: Editor): { open(): void; close(): void
       pick('All sides', all, (v) => { spec.sides = { n: v, e: v, s: v, w: v }; }),
       ...SIDES.map(([side, name]: [Side, string]) => pick(name, spec.sides[side], (v) => { spec.sides[side] = v; })),
       h('div.layout-row', {},
+        h('button', { onclick: () => { editor.setSkyboxVisible(!editor.skyboxShown); render(); }, title: 'Show or hide the 3D skybox scenery in the editor (it stays saved and compiled)' }, editor.skyboxShown ? 'Hide in view' : 'Show in view'),
         h('button', { onclick: () => { spec.seed++; apply(true); }, title: 'The same choice, arranged another way' }, '🎲 Another arrangement'),
         h('button', { onclick: () => apply(false) }, 'Remove'),
         h('button.primary', { onclick: () => apply(true) }, 'Make skybox')));

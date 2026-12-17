@@ -213,6 +213,7 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
     { label: 'Handles', title: 'Generator handles: the boxes that select, move and resize points of interest, blocks of buildings and stairs, and the pins on the points of selected stairs (hide them to pick single props and brushes)', get: () => wr.visibleKinds.handle, set: (v) => { wr.visibleKinds.handle = v; wr.applyVisibility(); } },
     { label: 'Tool brushes', title: 'Clip, trigger, nodraw and other tool brushes', get: () => wr.visibleKinds.tool, set: (v) => { wr.visibleKinds.tool = v; wr.applyVisibility(); } },
     { label: 'Sky brushes', title: 'Skybox brushes', get: () => wr.visibleKinds.sky, set: (v) => { wr.visibleKinds.sky = v; wr.applyVisibility(); } },
+    { label: '3D skybox', title: '3D skybox scenery past the map edge', get: () => editor.skyboxShown, set: (v) => editor.setSkyboxVisible(v) },
     { label: 'Displacements', title: 'Mark the displacement terrain: each patch gets a cyan outline and vertex grid, so it is clear what is terrain and what is a plain brush', get: () => disp.visible, set: (v) => disp.setVisible(v) },
     { label: 'Grid', title: 'The ground grid', get: () => editor.gridHelper.visible, set: (v) => (editor.gridHelper.visible = v) },
   ];
@@ -239,6 +240,7 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
     { label: 'Back to the defaults', run: () => { kinds.forEach((k, i) => k.set(defaults[i])); syncShow(); } },
   ], { align: 'right', label: 'Show' });
   editor.on('document', syncShow);
+  editor.on('skybox', syncShow);
   syncShow();
 
   // Lighting and Audio: icon buttons, labelled in wide windows.

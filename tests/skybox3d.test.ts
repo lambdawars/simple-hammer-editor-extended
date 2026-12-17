@@ -3,7 +3,8 @@ import { Box3, Vector3 } from 'three';
 import { VmfDocument } from '../src/vmf/map.ts';
 import { buildBrushFaces } from '../src/geom/brush.ts';
 import { boxFaces, solidNode } from '../src/edit/brushes.ts';
-import { addSkybox, compiledSkybox, generatedScenery, mapLine, skyboxLine, skyboxSpec, type SkyboxSpec } from '../src/gen/skybox3d.ts';
+import { addSkybox, compiledSkybox, generatedScenery, isSceneryBrush, mapLine, skyboxLine, skyboxSpec, type SkyboxSpec } from '../src/gen/skybox3d.ts';
+import { mapShapes } from '../src/minimap/mapShapes.ts';
 
 const spec: SkyboxSpec = { sides: { n: 'forest', e: 'city', s: 'coast', w: 'none' }, seed: 3 };
 function map(): VmfDocument {
@@ -53,5 +54,31 @@ describe('3D skybox', () => {
     addSkybox(doc, { sides: { n: 'none', e: 'none', s: 'none', w: 'none' }, seed: 1 });
     doc.addSolid(solidNode(doc, boxFaces(new Vector3(6000, 0, 0), new Vector3(6512, 512, 640), 'CONCRETE/CONCRETEWALL001A')));
     expect(compiledSkybox(doc.serialize())!.note).toContain('1 brushes');
+  });
+
+  it('reaches a massive horizon with backdrop cards and skybox building landmarks', () => {
+    const doc = map();
+    const huge: SkyboxSpec = { sides: { n: 'forest', e: 'city', s: 'coast', w: 'city' }, seed: 4 };
+    const made = addSkybox(doc, huge)!;
+    const materials = made.solids.map((s) => s.sides.map((x) => x.material.toLowerCase()).join(' '));
+    expect(materials.some((m) => m.includes('nature/mountainrange_far_02'))).toBe(true);
+    expect(materials.some((m) => m.includes('nature/treeline001a'))).toBe(true);
+    expect(materials.some((m) => m.includes('nature/trees_skybox01'))).toBe(true);
+    expect(materials.some((m) => m.includes('effects/building_card01'))).toBe(true);
+    const models = made.entities.map((e) => e.get('model') ?? '');
+    expect(models.some((m) => /factory_skybox001a/.test(m))).toBe(true);
+    expect(models.some((m) => /refinery_0[15]_skybox/.test(m))).toBe(true);
+    expect(models.some((m) => /row_res_2_fullscale/.test(m))).toBe(true);
+    expect(models.some((m) => /radio_antenna01_skybox/.test(m))).toBe(true);
+    // Far beyond the old 6,144-unit edge, so the compiled sky room still has distance in it.
+    expect(bounds(doc).max.x).toBeGreaterThan(25000);
+    // Everything generated lies past the line, the map tools keep framing only the playable map, and the compile keeps
+    // the skybox models (no ordinary props are lost).
+    const line = skyboxLine(doc)!;
+    expect(made.solids.every((s) => isSceneryBrush(line, s))).toBe(true);
+    expect(mapShapes(doc).bounds).toEqual(line);
+    const out = compiledSkybox(doc.serialize())!;
+    expect(out.note).toContain('models shrunk');
+    expect(out.note).not.toContain('left out');
   });
 });

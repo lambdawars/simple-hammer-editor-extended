@@ -11,9 +11,27 @@ when the map is compiled. **Create map** in the [layout creator](layout.md) can 
 - **Make skybox** lays the scenery from your choice; **Another arrangement** keeps the choice and lays it differently.
 - **Remove** takes away what was generated. What was added by hand stays.
 - The scenery appears at full size past the map's edge in the editor and is shrunk when the map is compiled.
+- **Show › 3D skybox** (or **Hide in view / Show in view** in the window) toggles the skybox scenery in the editor without
+  changing the map.
 - If the map is made bigger, press **Make skybox** again so that the line moves with it.
 
 Only what was generated is replaced, so what you added by hand stays.
+
+## What is generated
+
+The skybox reaches about 24,000 units past the map edge, leaving room for a distant horizon:
+
+- **Forest**: rising wooded hills, rows of tree-card models, layered tree-line cards and two ranges of mountain cards.
+- **City**: rows of tall windowed buildings, detailed skybox landmarks (factories, refineries, terraces, radio masts) and ruined skyline cards, with distant mountain cards behind.
+- **Coast**: water to the horizon, green islands and headlands, rock-and-pine cliff cards and far snow-capped mountain cards.
+
+Mountain, tree-line, cliff and ruin **cards** are ordinary thin brush panels using the game's backdrop textures
+(`nature/mountainrange_far_02a–d`, `nature/treeline001a`, `nature/trees_skybox01`, `effects/building_card01`). They
+shrink with the scenery, so they give a much larger apparent horizon in game. The city landmarks use the game's
+skybox models with `modelscale 16`, so you see their in-game size while editing.
+
+The generated scenery is ordinary map content: every tool works on it, and **Show › 3D skybox** hides it in the view
+only.
 
 ## Editing it
 
@@ -31,4 +49,8 @@ was made: a brush or model whose middle is past it is scenery.
 
 The saved `.vmf` keeps the full size. The compiled copy gets the scenery at 1/16 in a sealed `toolsskybox` room under
 the map, with a `sky_camera` (scale 16) taking its fog from the map's `env_fog_controller`. The map's own sky shell
-shows it. Opened in Hammer, the saved file shows the scenery at full size.
+shows it. Opened in Hammer, the saved file shows the scenery at full size. Card panels become brushes too; the saved
+file and the compiled copy both keep them.
+
+The skybox is excluded from framing, minimaps and pre-flight bounds: only the playable map is framed when a map is
+opened. **Show › 3D skybox** turns the scenery off in the editor; it is still saved and compiled.

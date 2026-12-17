@@ -6,6 +6,7 @@ import { buildDisplacement } from '../geom/displacement.ts';
 import type { MaterialLibrary, MaterialKind } from './materials.ts';
 import { isRock } from '../edit/cliffs.ts';
 import { terrainOverlayMaterial, type TerrainView } from './terrainOverlay.ts';
+import { isSceneryBrush, skyboxLine } from '../gen/skybox3d.ts';
 
 /** Invisible in game and not solid, but casts lightmap shadows (batch keys are normalized material names). */
 const BLOCKLIGHT = 'tools/toolsblocklight';
@@ -176,6 +177,10 @@ export class WorldRenderer {
   /** Objects hidden in the editor; shared with the editor. */
   hidden: Set<object> = new Set();
   visibleKinds: Record<MaterialKind, boolean> = { opaque: true, blend: true, translucent: true, tool: false, sky: false, handle: true };
+  /** The 3D skybox scenery past the map's edge can be shown or hidden without touching the document. */
+  showSkybox = true;
+  private scenery = new Set<MapSolid>();
+  private contentBox = new Box3();
   stats = { brushes: 0, faces: 0, triangles: 0, batches: 0, buildMs: 0 };
   /** Goes up whenever a brush or what is shown changes (the quad view's wireframe rebuilds on it). */
   revision = 0;
@@ -231,8 +236,12 @@ export class WorldRenderer {
   /** Brings the batches in line with the document. Cheap when nothing changed. */
   sync(doc: VmfDocument): void {
     const t0 = performance.now();
-    const solids = doc.allSolids().filter((s) => !this.hidden.has(s) && !(s.entity && this.hidden.has(s.entity)));
+    const line = skyboxLine(doc);
+    const solids = doc.allSolids().filter((s) =>
+      !this.hidden.has(s) && !(s.entity && this.hidden.has(s.entity))
+      && (this.showSkybox || !line || !isSceneryBrush(line, s)));
     const alive = new Set(solids);
+    this.scenery = new Set(line ? solids.filter((s) => isSceneryBrush(line, s)) : []);
     const dirty = new Set<string>();
     for (const [s, g] of this.geoms) {
       if (!alive.has(s)) {
@@ -251,12 +260,21 @@ export class WorldRenderer {
     if (!dirty.size) return;
     this.revision++;
     for (const k of dirty) this.rebuildBatch(k);
+    this.contentBox = new Box3();
+    for (const [s, g] of this.geoms) if (!this.scenery.has(s) && !g.bounds.isEmpty()) this.contentBox.union(g.bounds);
     this.stats.brushes = solids.length;
     this.stats.faces = solids.reduce((n, s) => n + s.sides.length, 0);
     this.stats.triangles = [...this.batches.values()].reduce((n, b) => n + b.triSide.length, 0);
     this.stats.batches = this.batches.size;
     this.stats.buildMs = Math.round(performance.now() - t0);
     this.applyVisibility();
+  }
+
+  /** Shows or hides all scenery past the 3D skybox line (no document change). */
+  setSkyboxVisible(on: boolean, doc: VmfDocument): void {
+    if (this.showSkybox === on) return;
+    this.showSkybox = on;
+    this.sync(doc);
   }
 
   private rebuildBatch(key: string): void {
@@ -318,10 +336,9 @@ export class WorldRenderer {
     }
   }
 
+  /** Bounds of the playable map (not the 3D skybox scenery past its edge), for framing and tools. */
   bounds(): Box3 {
-    const box = new Box3();
-    for (const g of this.geoms.values()) if (!g.bounds.isEmpty()) box.union(g.bounds);
-    return box;
+    return this.contentBox.clone();
   }
 
   /** Brushes that currently draw something (not hidden, not only invisible tool faces), with their bounds. */
