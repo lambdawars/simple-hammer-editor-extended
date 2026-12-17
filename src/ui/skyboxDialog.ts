@@ -16,9 +16,14 @@ export function mountSkyboxDialog(editor: Editor): { open(): void; close(): void
   /** Takes away what was generated (what was made by hand stays), and lays the scenery again if asked. */
   const apply = (lay: boolean) => {
     const line = mapLine(editor.doc);
+    const old = generatedScenery(editor.doc);
     if (lay && !line) { toast(editor.container, 'The map is empty: there is no edge to lay a skybox round'); return; }
+    if (!lay && !old.solids.length && !old.entities.length) {
+      close();
+      toast(editor.container, 'No 3D skybox to remove', 2600);
+      return;
+    }
     editor.history.group(lay ? 'Make 3D skybox' : 'Remove 3D skybox', () => {
-      const old = generatedScenery(editor.doc);
       if (old.solids.length || old.entities.length) editor.history.remove('', old.solids, old.entities);
       const made = lay ? addSkybox(editor.doc, spec, line) : null;
       if (made) {
@@ -41,7 +46,7 @@ export function mountSkyboxDialog(editor: Editor): { open(): void; close(): void
     const all = SIDES.every(([s]) => spec.sides[s] === spec.sides.n) ? spec.sides.n : '';
     dialog.replaceChildren(
       h('div.modal-head', {}, h('b', {}, '3D skybox'), h('button', { onclick: close, 'aria-label': 'Close' }, '✕')),
-      h('p.hint', {}, 'Scenery past the edge of the map, shown here at full size and shrunk when compiled. Anything you move past the edge becomes part of it.'),
+      h('p.hint', {}, 'Scenery past the edge of the map, shown here at full size and shrunk when compiled. Anything you move past the edge becomes part of it; only models made for skyboxes survive the shrink.'),
       pick('All sides', all, (v) => { spec.sides = { n: v, e: v, s: v, w: v }; }),
       ...SIDES.map(([side, name]: [Side, string]) => pick(name, spec.sides[side], (v) => { spec.sides[side] = v; })),
       h('div.layout-row', {},
@@ -50,14 +55,13 @@ export function mountSkyboxDialog(editor: Editor): { open(): void; close(): void
         h('button.primary', { onclick: () => apply(true) }, 'Make skybox')));
   }
 
-  return {
-    open: () => {
-      const kept = skyboxSpec(editor.doc);
-      if (kept) spec = { sides: { ...kept.sides }, seed: kept.seed };
-      backdrop.hidden = false;
-      window.addEventListener('keydown', onKey, true);
-      render();
-    },
-    close,
+  const open = () => {
+    const kept = skyboxSpec(editor.doc);
+    if (kept) spec = { sides: { ...kept.sides }, seed: kept.seed };
+    backdrop.hidden = false;
+    window.addEventListener('keydown', onKey, true);
+    render();
   };
+  backdrop.addEventListener('pointerdown', (e) => { if (e.target === backdrop) close(); });
+  return { open, close };
 }

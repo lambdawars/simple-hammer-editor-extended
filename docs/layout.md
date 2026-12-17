@@ -56,8 +56,9 @@ The sketch is kept in this browser. It has no terrain height and no symmetry or 
 *Detailed*, which uses the editor's own house generator. The plans come from the [building workshop](workshop.md), and the
 field map draws the same ones.
 
-Sun, fog, sky box and map boundary are added. Compile it to run it. Editing the map does not change the layout, and
-building again makes a new map.
+Sun, fog, sky box and map boundary are added. **3D skybox** under *Map* chooses scenery round the map (*None, Forest,
+City, Coast*): it is built at full size and shrunk when compiled (see [3D skybox](skybox.md)). Compile it to run it.
+Editing the map does not change the layout, and building again makes a new map.
 
 ## The hologram
 

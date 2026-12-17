@@ -1,11 +1,19 @@
 # 3D skybox
 
 **File › 3D skybox…** (`src/gen/skybox3d.ts`): scenery past the edge of the map, made and edited at full size, shrunk
-when the map is compiled. **Create map** in the [layout creator](layout.md) can add one (**3D skybox** under *Map*).
+when the map is compiled. **Create map** in the [layout creator](layout.md) can also add one (**3D skybox** under
+*Map*); the Mission creator's **Map** section has the same choice.
 
-Each side takes *None*, *Forest*, *City* or *Coast*. **Make skybox** lays it again from your choice; **Another
-arrangement** deals it differently; **Remove** takes it away. Only what was generated is replaced, so what you added by
-hand stays.
+## Using the window
+
+- **All sides** sets North, East, South and West together; the four buttons below it can then change a side on its own.
+- Each side takes *None*, *Forest*, *City* or *Coast*.
+- **Make skybox** lays the scenery from your choice; **Another arrangement** keeps the choice and lays it differently.
+- **Remove** takes away what was generated. What was added by hand stays.
+- The scenery appears at full size past the map's edge in the editor and is shrunk when the map is compiled.
+- If the map is made bigger, press **Make skybox** again so that the line moves with it.
+
+Only what was generated is replaced, so what you added by hand stays.
 
 ## Editing it
 

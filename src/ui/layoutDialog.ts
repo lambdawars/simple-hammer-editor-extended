@@ -363,7 +363,7 @@ export function mountLayoutDialog(editor: Editor): { open(): void; close(): void
   function mapSection(): HTMLElement {
     const sky = h('select', {}, ...BACKDROPS.map(([v, t]) => h('option', { value: v }, t))) as HTMLSelectElement;
     sky.value = layout.sky ?? 'none';
-    sky.onchange = () => { remember(); layout.sky = sky.value as Backdrop; save(layout); };
+    sky.onchange = () => { remember(); layout.sky = sky.value as Backdrop; changed(); };
     const size = h('select', {}, ...[[8192, 'Small'], [12288, 'Medium'], [16384, 'Large']].map(([v, t]) => h('option', { value: String(v) }, `${t}`))) as HTMLSelectElement;
     size.value = String(layout.size);
     size.onchange = () => { remember(); layout = resize(layout, Number(size.value)); placePoints(layout); changed(); };
