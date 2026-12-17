@@ -41,7 +41,7 @@ const TREES = [
 ];
 const FACADES = ['BUILDING_TEMPLATE/BUILDING_TEMPLATE012B', 'BUILDING_TEMPLATE/BUILDING_TEMPLATE002B', 'BUILDING_TEMPLATE/BUILDING_TEMPLATE003E'];
 /** Models made for skyboxes (besides those named so): the only ones that can stand in one. */
-const SKY_MODEL = /_skybox[^/]*\.mdl$|props_buildings\/(long_building|short_building|row_industrial|row_res|row_corner|project_building)/i;
+const SKY_MODEL = /_skybox[^/]*\.mdl$|props_buildings\/(long_building|short_building|row_industrial|project_building)/i;
 
 /** Texture cards laid round the map to give the skyline depth. */
 interface CardTex { material: string; w: number; h: number }
@@ -64,8 +64,6 @@ const SKY_PROPS = [
   'models/props_buildings/long_building001a.mdl',
   'models/props_buildings/row_industrial_cluster.mdl',
 ];
-const ROW_MODEL = 'models/props_buildings/row_res_2_fullscale.mdl';
-const FACTORY_MODEL = 'models/props_buildings/factory_skybox001a.mdl';
 const TOWER_MODEL = 'models/props_radiostation/radio_antenna01_skybox.mdl';
 
 /** The line: the rectangle of the playable map. */
@@ -132,7 +130,7 @@ function rise(kind: Backdrop, d: number, x: number, y: number, seed: number): nu
   if (kind === 'forest') {
     const big = noise(x / 5200, y / 5200, seed);
     const roll = noise(x / 2200, y / 2200, seed + 3);
-    return smooth((d - 256) / (FAR - 256)) * (900 + big * 3600 + roll * 900);
+    return smooth((d - 256) / (FAR - 256)) * (700 + big * 1700 + roll * 500);
   }
   if (kind === 'coast') return coastRise(d, x, y, seed);
   return 0;
@@ -144,8 +142,8 @@ function coastRise(d: number, x: number, y: number, seed: number): number {
   const island = smooth((noise(x / 6800, y / 6800, seed + 1) - 0.55) / 0.2);
   const ridge = noise(x / 3100, y / 3100, seed + 2);
   const far = smooth((d - 3000) / 5000);
-  const hills = smooth((d - 9000) / 11000) * (noise(x / 8000, y / 8000, seed + 4) * 1600);
-  return shore + far * island * (1350 + ridge * 2500) + hills;
+  const hills = smooth((d - 9000) / 11000) * (noise(x / 8000, y / 8000, seed + 4) * 900);
+  return shore + far * island * (700 + ridge * 1200) + hills;
 }
 
 /** One vertical card brush facing the map, with the texture mapped once across it. */
@@ -269,18 +267,18 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
     }
   };
   const coastSide = (side: Side, n: number) => {
-    cliffLine(side, n, 0, 0.31, 2300, 0.26);
-    cliffLine(side, n, 1, 0.56, 4200, 0.44);
+    cliffLine(side, n, 0, 0.30, 1400, 0.26);
+    cliffLine(side, n, 1, 0.52, 2500, 0.44);
   };
 
   // --- Forest: card tree-lines up the hills, backed by real tree-card models for parallax.
   const forestSide = (side: Side, n: number) => {
-    treeLine(side, n, 0.30, 2300);
-    treeLine(side, n, 0.56, 3900);
-    const rows = [1300, 2900, 5000, 7600, 11000];
+    treeLine(side, n, 0.22, 1300);
+    treeLine(side, n, 0.42, 2200);
+    const rows = [1300, 3200, 6200, 10500];
     rows.forEach((d, row) => {
       const [from, to] = span(side, d);
-      const step = 2600 + row * 520;
+      const step = 2800 + row * 600;
       for (let along = from + hash(seed, n, row, 11) * step, i = 0; along <= to; along += step, i++) {
         const lot = (k: number) => hash(seed, n, row, i, k + 10);
         const dd = d + (lot(2) - 0.5) * 600;
@@ -293,12 +291,12 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
     });
   };
 
-  // --- City: tall facade rows, detailed model landmarks, a long distant terrace and ruin cards.
+  // --- City: modest street-scale blocks, a few industrial landmarks and a low ruined skyline.
   const CITY_ROWS = [
-    { d: 1200, step: 1950, w: [720, 1180], deep: [520, 860], h: [448, 1344] },
-    { d: 3000, step: 2850, w: [1000, 1850], deep: [700, 1200], h: [1152, 3072] },
-    { d: 6000, step: 4200, w: [1650, 2850], deep: [1150, 1900], h: [2304, 5504] },
-    { d: 9300, step: 5700, w: [2600, 4300], deep: [1750, 2950], h: [3904, 8640] },
+    { d: 1100, step: 2300, w: [480, 860], deep: [400, 680], h: [320, 896] },
+    { d: 2600, step: 3300, w: [680, 1250], deep: [500, 950], h: [576, 1792] },
+    { d: 5200, step: 4700, w: [1000, 1900], deep: [750, 1400], h: [960, 2880] },
+    { d: 9000, step: 6500, w: [1500, 2800], deep: [1000, 2000], h: [1400, 3840] },
   ];
   const citySide = (side: Side, n: number) => {
     const level = side === 'n' || side === 's';
@@ -325,19 +323,17 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
       prop(model, x, y, height(x, y), yaw);
     };
     // Detailed mid-distance landmarks between the rows.
-    for (let k = 0; k < 5; k++) {
+    for (let k = 0; k < 4; k++) {
       const model = SKY_PROPS[Math.floor(hash(seed, n, k, 111) * SKY_PROPS.length) % SKY_PROPS.length];
-      const frac = 0.08 + 0.84 * ((k + 0.3 + hash(seed, n, k, 112) * 0.4) / 5);
-      place(model, frac, 3300 + hash(seed, n, k, 113) * 6200);
+      const frac = 0.08 + 0.84 * ((k + 0.3 + hash(seed, n, k, 112) * 0.4) / 4);
+      place(model, frac, 3600 + hash(seed, n, k, 113) * 6200);
     }
-    place(FACTORY_MODEL, 0.5 + (hash(seed, n, 114) - 0.5) * 0.25, 13000);
-    place(ROW_MODEL, 0.5 + (hash(seed, n, 115) - 0.5) * 0.3, 15000);
-    if (hash(seed, n, 116) < 0.6) place(TOWER_MODEL, 0.16 + hash(seed, n, 117) * 0.68, 11000);
+    if (hash(seed, n, 116) < 0.55) place(TOWER_MODEL, 0.16 + hash(seed, n, 117) * 0.68, 11500);
     // Ruined skyline cards rising behind the blocks.
     for (let k = 0; k < 2; k++) {
       const frac = 0.22 + k * 0.38 + (hash(seed, n, k, 118) - 0.5) * 0.15;
-      const d = Math.round(FAR * (0.68 + hash(seed, n, k, 119) * 0.12));
-      const h = 6200 + hash(seed, n, k, 120) * 4200;
+      const d = Math.round(FAR * (0.72 + hash(seed, n, k, 119) * 0.1));
+      const h = 3200 + hash(seed, n, k, 120) * 1800;
       const along = sideLo + len * frac;
       sideCard(side, along - h / 2, along + h / 2, d, -512, -512 + h, CARD.ruin);
     }
@@ -349,9 +345,9 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
     const kind = sides[side];
     if (kind === 'none') return;
     // A distant range on every built side, with a closer ridge behind forests and cities.
-    mountainWall(side, n, [...mountainBack], 0.97, kind === 'forest' ? 0.58 : kind === 'city' ? 0.48 : 0.40);
-    if (kind === 'forest') mountainWall(side, n, [...mountainMid], 0.80, 0.36);
-    else if (kind === 'city') mountainWall(side, n, [CARD.mtnC], 0.86, 0.28);
+    mountainWall(side, n, [...mountainBack], 0.97, kind === 'forest' ? 0.32 : kind === 'city' ? 0.30 : 0.26);
+    if (kind === 'forest') mountainWall(side, n, [...mountainMid], 0.80, 0.22);
+    else if (kind === 'city') mountainWall(side, n, [CARD.mtnC], 0.86, 0.24);
     if (kind === 'forest') forestSide(side, n);
     else if (kind === 'city') citySide(side, n);
     else if (kind === 'coast') coastSide(side, n);

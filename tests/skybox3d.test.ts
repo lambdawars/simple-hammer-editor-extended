@@ -66,10 +66,17 @@ describe('3D skybox', () => {
     expect(materials.some((m) => m.includes('nature/trees_skybox01'))).toBe(true);
     expect(materials.some((m) => m.includes('effects/building_card01'))).toBe(true);
     const models = made.entities.map((e) => e.get('model') ?? '');
-    expect(models.some((m) => /factory_skybox001a/.test(m))).toBe(true);
+    expect(models.some((m) => /project_building02_skybox/.test(m))).toBe(true);
     expect(models.some((m) => /refinery_0[15]_skybox/.test(m))).toBe(true);
-    expect(models.some((m) => /row_res_2_fullscale/.test(m))).toBe(true);
     expect(models.some((m) => /radio_antenna01_skybox/.test(m))).toBe(true);
+    // (Huge map-scale buildings are not skybox models and must not be blown up 16x.)
+    expect(models.some((m) => /row_res|row_corner|factory_skybox001a/.test(m))).toBe(false);
+    // Keep built blocks at street/skyline scale rather than towers (backdrop mountain cards may be higher).
+    const facades = /^building_template\//i;
+    const built = made.solids.filter((s) => s.sides.some((x) => facades.test(x.material)));
+    expect(built.length).toBeGreaterThan(20);
+    const top = Math.max(...built.flatMap((s) => buildBrushFaces(s).flatMap((f) => f.verts.map((v) => v.z))));
+    expect(top).toBeLessThan(4200);
     // Far beyond the old 6,144-unit edge, so the compiled sky room still has distance in it.
     expect(bounds(doc).max.x).toBeGreaterThan(25000);
     // Everything generated lies past the line, the map tools keep framing only the playable map, and the compile keeps

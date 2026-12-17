@@ -21,8 +21,9 @@ Only what was generated is replaced, so what you added by hand stays.
 
 The skybox reaches about 24,000 units past the map edge, leaving room for a distant horizon:
 
-- **Forest**: rising wooded hills, rows of tree-card models, layered tree-line cards and two ranges of mountain cards.
-- **City**: rows of tall windowed buildings, detailed skybox landmarks (factories, refineries, terraces, radio masts) and ruined skyline cards, with distant mountain cards behind.
+- **Forest**: rolling wooded hills, rows of tree-card models, layered tree-line cards and two ranges of mountain cards.
+- **City**: street-scale blocks stepping up gently into a modest skyline, detailed skybox landmarks (refineries, building
+  clusters, radio masts) and low ruined skyline cards, with distant mountain cards behind.
 - **Coast**: water to the horizon, green islands and headlands, rock-and-pine cliff cards and far snow-capped mountain cards.
 
 Mountain, tree-line, cliff and ruin **cards** are ordinary thin brush panels using the game's backdrop textures
@@ -39,9 +40,11 @@ It is ordinary map content, so every tool works on it. The rule is the **line**,
 was made: a brush or model whose middle is past it is scenery.
 
 - Brushes and displacements of any material shrink exactly.
-- Models cannot be scaled in game, so only models made for skyboxes (`*_skybox.mdl`, the far building models) are kept.
-  Set their **modelscale** to 16 to see them at the size they will have. Other props past the line are left out, and the
-  compile log says how many.
+- Only models made for skyboxes (`*_skybox.mdl` and the low distant building models `long_building`,
+`short_building`, `row_industrial_cluster`, `project_building…`) are kept. Full-size map buildings such as the
+`row_res_*_fullscale` models are not skybox models and are not used in the generated city; models cannot be scaled down
+in game, so placing full-size models past the edge would make them impossibly large. Other props past the line are
+left out at compile, and the compile log says how many.
 - Lights and other entities past the line are left where they are.
 - If you make the map bigger, press **Make skybox** again so that the line moves with it.
 
