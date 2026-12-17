@@ -26,6 +26,7 @@ const RAIL: { name: string; short: string; group: number; icon: string }[] = [
   { name: 'Materials', short: 'Material', group: 1, icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z' },
   { name: 'Entities', short: 'Entity', group: 1, icon: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5' },
   { name: 'POI', short: 'POI', group: 1, icon: 'M12 21s-7-6.5-7-12a7 7 0 0114 0c0 5.5-7 12-7 12zM12 11.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5z' },
+  { name: 'Combine', short: 'Combine', group: 1, icon: 'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6zM15.500 9.500a4 4 0 100 5' },
   { name: 'Mission', short: 'Mission', group: 2, icon: 'M12 3a9 9 0 110 18 9 9 0 010-18zM12 8a4 4 0 110 8 4 4 0 010-8z' },
   { name: 'Cinema', short: 'Cinema', group: 2, icon: 'M3 10h18v10H3zM3 10l1.5-5 16 0L19 10M9 5l-2 5M15 5l-2 5' },
   { name: 'Logic', short: 'Logic', group: 2, icon: 'M5 5h5v5H5zM14 14h5v5h-5zM10 7.5h2.5a2 2 0 012 2V14' },

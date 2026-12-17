@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { emptySketch } from '../src/gen/sketch.ts';
 import {
-  addPlace, applyStudioToSketch, effectiveGuards, emptyStudio, mainRoute, objectiveText, removePlace, sideGoals, studioMarkers,
-  studioMission, studioRoute, studioSummary, type GoalKind, type StudioPlace,
+  addPlace, applyPresetToPlace, applyStudioToSketch, BEAT_INFO, cloneStudio, conditionFor, effectiveGuards, emptyStudio,
+  fillDialogue, generateMissionDraft, loadoutSquad, loadoutSummary, mainRoute, missionFromTemplate, missionSurvey, objectiveText,
+  placeRules, playerLoopText, presetOf, removePlace, rerollStory, setLoadout, sideGoals, START_UNIT_GROUPS, studioMarkers,
+  studioMission, studioRoute, studioSummary,
+  type GoalKind, type StudioPlace,
 } from '../src/gen/missionStudio.ts';
 
 const place = (s: ReturnType<typeof emptyStudio>, kind: StudioPlace['kind'], x: number, y: number, goal?: GoalKind) => addPlace(s, kind, [x, y], goal);
@@ -152,5 +155,103 @@ describe('minimal mission studio', () => {
     place(s, 'exit', 4000, 0);
     expect(studioSummary(s)).toContain('3 places');
     expect(studioSummary(s)).toContain('1 fight');
+  });
+
+  it('supports player-facing beat cards and generated player loops', () => {
+    const s = emptyStudio();
+    place(s, 'start', -4000, 0);
+    const beat = addPlace(s, 'goal', [0, 0], BEAT_INFO.defend.goal, undefined, 'defend');
+    expect(beat.beat).toBe('defend');
+    expect(beat.goal).toBe('hold');
+    expect(beat.radius).toBe(BEAT_INFO.defend.radius);
+    expect(playerLoopText(s, beat)).toContain('hold');
+    fillDialogue(s, beat);
+    expect(beat.message).toBeTruthy();
+    expect(beat.dialogue?.approach).toBeTruthy();
+    const g = studioMission(s);
+    expect(g.stages[0].messages.length).toBeGreaterThan(0);
+  });
+
+  it('generates a complete mission draft with brief, dialogue, optional beat and survey', () => {
+    const bounds = { minX: -8192, minY: -8192, maxX: 8192, maxY: 8192 };
+    const s = generateMissionDraft(bounds, { seed: 77 });
+    expect(s.title).toBeTruthy();
+    expect(s.premise).toBeTruthy();
+    expect(s.intro).toBeTruthy();
+    expect(studioRoute(s).some((p) => p.kind === 'start')).toBe(true);
+    expect(studioRoute(s).some((p) => p.kind === 'exit')).toBe(true);
+    expect(studioRoute(s).filter((p) => p.kind === 'goal').length).toBeGreaterThanOrEqual(3);
+    expect(studioRoute(s).some((p) => p.optional)).toBe(true);
+    expect(studioRoute(s).filter((p) => p.kind === 'goal').every((p) => !!p.beat && !!p.dialogue?.approach)).toBe(true);
+    const sv = missionSurvey(s);
+    expect(sv.minutes).toBeGreaterThan(0);
+    expect(sv.beats.length).toBeGreaterThan(2);
+    expect(sv.warnings.some((w) => w.includes('extraction'))).toBe(false);
+  });
+
+  it('clones drafts and rerolls story without changing unlocked beats', () => {
+    const s = generateMissionDraft({ minX: -5000, minY: -5000, maxX: 5000, maxY: 5000 }, { seed: 5 });
+    const copy = cloneStudio(s);
+    copy.places[0].name = 'Changed';
+    expect(s.places[0].name).not.toBe('Changed');
+    const locked = s.places.find((p) => p.kind === 'goal');
+    if (locked) { locked.locked = true; locked.message = 'Keep this line'; }
+    rerollStory(s, 999);
+    if (locked) expect(locked.message).toBe('Keep this line');
+    expect(s.title).toBeTruthy();
+  });
+
+  it('has concrete mini-game presets and plain-language rules', () => {
+    const s = emptyStudio();
+    place(s, 'start', -2000, 0);
+    const p = addPlace(s, 'goal', [0, 0], BEAT_INFO.scout.goal, undefined, 'scout');
+    expect(BEAT_INFO.scout.presets.map((x) => x.label)).toContain('In Jeep');
+    expect(p.scoutPoints?.length).toBe(3);
+    applyPresetToPlace(s, p, 'scout', 'jeep');
+    expect(p.requiresVehicle).toBe(true);
+    expect(presetOf('scout', 'jeep').playerDoes).toContain('Jeep');
+    expect(placeRules(p).winWhen).toContain('scout points');
+    expect(conditionFor(s, p).kind).toBe('all');
+    place(s, 'exit', 2000, 0);
+    const p2 = addPlace(s, 'goal', [800, 0], BEAT_INFO.clear.goal, undefined, 'clear');
+    applyPresetToPlace(s, p2, 'clear', 'target');
+    expect(p2.goal).toBe('destroy');
+  });
+
+  it('Start roster uses actual game units and feeds the start marker squad', () => {
+    const s = emptyStudio();
+    setLoadout(s, [{ unit: 'unit_rebel_scout', count: 2 }, { unit: 'unit_jeep', count: 1 }], 150);
+    expect(loadoutSummary(s)).toContain('2× Scout');
+    expect(loadoutSummary(s)).toContain('1× Jeep');
+    expect(loadoutSummary(s)).toContain('150 scrap');
+    expect(loadoutSquad(s)).toContain('unit_jeep:1');
+    const units = START_UNIT_GROUPS.flatMap((g) => g.units.map((u) => u.id));
+    expect(units).toContain('unit_jeep');
+    expect(units).toContain('unit_vortigaunt');
+    expect(units.length).toBeGreaterThan(30);
+    place(s, 'start', -2000, 0);
+    const sketch = emptySketch(64, 64, 'rural');
+    const start = studioMarkers(s, sketch).find((m) => m.kind === 'sp_start');
+    expect(String(start?.params?.squad)).toContain('unit_jeep:1');
+  });
+
+  it('builds playable mission templates including the Coastal Scout Jeep route', () => {
+    const bounds = { minX: -4096, minY: -4096, maxX: 4096, maxY: 4096 };
+    const s = missionFromTemplate('coastal-scout', bounds, 123);
+    expect(s.title).toBe('Coastal Scout');
+    expect(s.loadout.units.some((u) => u.unit === 'unit_jeep')).toBe(true);
+    expect(s.loadout.units.some((u) => u.unit === 'unit_rebel_scout')).toBe(true);
+    const scout = s.places.find((p) => p.beat === 'scout');
+    expect(scout?.requiresVehicle).toBe(true);
+    expect(scout?.scoutPoints?.length).toBe(3);
+    expect(s.places.some((p) => p.beat === 'capture')).toBe(true);
+    expect(s.places.some((p) => p.beat === 'holdout')).toBe(true);
+    for (const id of ['convoy-run', 'breakout', 'prisoner-rescue'] as const) {
+      const t = missionFromTemplate(id, bounds, 9);
+      expect(t.places.some((p) => p.kind === 'start')).toBe(true);
+      expect(t.places.some((p) => p.kind === 'goal')).toBe(true);
+      expect(t.places.some((p) => p.kind === 'exit')).toBe(true);
+      expect(t.title).toBeTruthy();
+    }
   });
 });

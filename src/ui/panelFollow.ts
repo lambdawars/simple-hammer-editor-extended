@@ -33,7 +33,10 @@ export function mountPanelFollow(editor: Editor, tabs: SidebarTabs, followAssets
     return s.mode === 'object' ? s.solids.size + s.entities.size : s.parts.length;
   };
   const followTool = () => {
-    const to = panelForTool(editor.tools.current.name, !editor.selection.isEmpty);
+    let to = panelForTool(editor.tools.current.name, !editor.selection.isEmpty);
+    // the POI tool drawing a Combine structure belongs to the Combine tab
+    const poi = editor.tools.tools.poi as { type?: { id: string } | null } | undefined;
+    if (editor.tools.current.name === 'poi' && poi?.type?.id.startsWith('cmb-')) to = { panel: 'Combine' };
     if (to && 'dock' in to) followAssets(to.dock);
     else if (to) tabs.follow(to.panel, to.focus === 'kits' ? (p) => p.querySelector<HTMLElement>('.kits')?.closest<HTMLElement>('.section') ?? null : undefined);
   };

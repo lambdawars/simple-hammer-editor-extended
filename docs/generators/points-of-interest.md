@@ -57,6 +57,22 @@ first POI with water adds a `water_lod_control`. The Recast map mesh only filter
   the sea while piers above it stay walkable. On brush ground the ground under the sea has to be cut away by hand.
 - Coast POIs keep the sea at their back (local +y): rotate them so their back faces the water.
 
+## Combine occupation
+
+The **Combine** tab in the sidebar lists the structures that make a map read as occupied City 17, with the Combine
+areas (checkpoint, ration distribution) under them. Pick one and drag a rectangle: the long side runs along the wall
+or across the street. They are built from brushes to the size dragged, with the game's screens, lamps and consoles
+mounted on them; select one to change its settings. Code: `catalog/occupation.ts`.
+
+| Structure | Size | Settings | Contents |
+|---|---|---|---|
+| Combine gate | 640×384–2048×640 | force field door or open lane, height, screens, lights | screen-topped pylons, ribbed wings to the sides, a lintel and field or striped blocks, barricades, supply crates |
+| Watchtowers | 320×384–2048×512 | one or a pair, height, canopy, shield walls, lights | a railed deck on a mast under a canopy; a pair leaves a road between them |
+| Shield wall | 320×384–2560×512 | height, lane, lights | posts with solid force fields between |
+| Slab wall | 256×384–2560×512 | height, jagged top, lane | tall leaning metal slabs tied by beams |
+| Surveillance post | 640×576–1024×1024 | height, screens, barricades, lights | a mast of screens and lamps over a console |
+| Interrogation cells | 384×512–1536×640 | 1 to 4 cells, lights | open-topped metal cells: chair, console, screen wall, a field to watch through |
+
 ## Catalogue
 
 Sizes are in units (minimum to maximum).

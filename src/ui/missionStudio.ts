@@ -1,1386 +1,1639 @@
-import { Plane, Raycaster, Vector2, Vector3 } from 'three';
+/**
+ * The Mission creator is the Layout Creator's field-sheet editor repurposed for missions.
+ *
+ * Areas drawn on the sheet are mission beats (the filling says which beat: ruins = Assault, woods = Explore...),
+ * the two bases are Start and Extraction, and capture points are hostile guard groups. Everything that edits the
+ * layout is the Layout Creator's own code path: the same Layout cells, lasso Draw, Grow/Erase brushes, area Move,
+ * resizing, rerolls, undo/redo, field-sheet drawing and 3D table hologram. The mission layer above it only adds
+ * names, dialogue, brief, survey and Apply/Play.
+ */
+import { Raycaster, Vector3 } from 'three';
 import type { Editor } from '../editor.ts';
 import type { MapEntity, MapSolid } from '../vmf/map.ts';
 import { boxSolid, solidBounds } from '../edit/brushes.ts';
 import { entityNode } from '../edit/actions.ts';
 import { KITS, type ParamValue } from '../lw/kits.ts';
 import { emptySketch, SKETCH_CELL, type Sketch } from '../gen/sketch.ts';
-import '../gen/poi/catalogue.ts';
-import { WORLD_STYLES, type WorldStyleId } from '../gen/worldStyles.ts';
-import { buildAreaBrush, commitAreaBrush, type AreaBrushResult } from '../gen/areaBrush.ts';
 import {
-  addPlace, applyStudioToSketch, effectiveGuards, emptyStudio, GOAL_INFO, GOAL_ORDER, GOAL_RADIUS, LENGTH_INFO, mainRoute, moveRoutePlace,
-  objectiveText, placeById, previousMainGoal, removePlace, sideGoals, studioHint, studioMission, studioRoute, studioSummary,
-  DIFFICULTY_INFO, type Difficulty, type GoalKind, type MissionLength, type PlaceStamp, type StudioPlace, type StudioState,
-  type StudioTool, type StudioEnemy,
+  addPlace, applyPresetToPlace, applyStudioToSketch, beatCardLine, BEAT_INFO, BEAT_ORDER, beatInfoFor, cloneStudio,
+  defaultLoadout, DIFFICULTY_INFO, effectiveGuards, emptyStudio, fillDialogue, generateMissionDraft, LENGTH_INFO,
+  loadoutSquad, loadoutSummary, mainRoute, MISSION_TEMPLATES, missionFromTemplate, missionSurvey,
+  objectiveText, placeRules, presetOf, removePlace, rerollBeat, rerollStory, scatterScoutPoints, START_UNIT_GROUPS,
+  studioMission, studioSummary, TONE_INFO,
+  type BeatKind, type DialogueSlot, type Difficulty, type MissionLength, type MissionTemplateId, type MissionTone,
+  type StudioPlace, type StudioState, type StudioEnemy,
 } from '../gen/missionStudio.ts';
-import { MissionStudioOverlay } from '../render/missionStudioOverlay.ts';
-import { AreaBrushPreview } from '../render/areaBrushPreview.ts';
-import { buildSpaceGrid, routePaths, type SpaceGrid, type SpacePath } from '../gen/missionSpace.ts';
+import {
+  CELL, ENCLOSED, FILLS, ROAD_WIDTH, areaAt, areaById, cloneLayout, drawArea, emptyLayout, hash, lineDistance, moveArea,
+  newArea, paint, placePoints, refill, removeArea, reroll, rerollWalls, resize, rule, setRoad, stepSetup, strokeArea,
+  surprise, tidy, type Area, type Arrange, type Edge, type Fill, type Layout, type Point, type Road, type RoadKind, type XY,
+} from '../layout/model.ts';
+import { grow, nothing, type Grown } from '../layout/fill.ts';
+import { INSIDES } from '../layout/interiors.ts';
+import { LOOKS as SHEET_LOOKS, drawLayout, layoutShapes, type Look as SheetLook } from '../layout/view.ts';
+import { layoutPictogram } from '../layout/looks.ts';
+import { BACKDROPS, type Backdrop } from '../gen/skybox3d.ts';
+import { HologramView } from '../minimap/hologram.ts';
 import { h, toast } from './dom.ts';
 
-type Pt = [number, number];
-const ROUTE_COLOR = '#e9952a';
-const START_COLOR = '#8fe0ff';
-const EXIT_COLOR = '#8fcf98';
-const ENEMY_COLOR = '#e0524a';
-const TOOL_INFO: { id: StudioTool; letter: string; label: string; hint: string }[] = [
-  { id: 'select', letter: 'S', label: 'Select', hint: 'Click a place to select it; drag to move it' },
-  { id: 'start', letter: 'P', label: 'Start', hint: 'Place the player start' },
-  { id: 'place', letter: 'O', label: 'Objective', hint: 'Place an objective: capture, clear, hold, reach, destroy or protect' },
-  { id: 'world', letter: 'W', label: 'World', hint: 'Brush in a forest, village, city, landscape or other area with a live preview' },
-  { id: 'enemy', letter: 'E', label: 'Enemy', hint: 'Add an extra enemy group' },
-  { id: 'exit', letter: 'X', label: 'Exit', hint: 'Place the extraction point' },
-  { id: 'erase', letter: 'D', label: 'Erase', hint: 'Click a place to remove it' },
+type Tool = 'draw' | 'brush' | 'erase' | 'move';
+type PointMode = 'start' | 'exit' | 'enemy' | null;
+const TOOLS: [Tool, string, string][] = [
+  ['draw', '✏ Draw', 'Draw round a piece of ground to make a beat area; click a beat to select it (D)'],
+  ['brush', '🖌 Grow', 'Brush a beat bigger (B)'],
+  ['erase', '⌫ Erase', 'Rub ground back to bare paper (E)'],
+  ['move', '✋ Move', 'Drag an area, a base, a guard group or a road (V)'],
 ];
-const LOOKS: { value: '' | PlaceStamp; label: string }[] = [
-  { value: '', label: 'Auto' }, { value: 'flag', label: 'Open' }, { value: 'checkpoint', label: 'Roadside' },
-  { value: 'outpost', label: 'Walled' }, { value: 'village', label: 'Built-up' }, { value: 'forest', label: 'Woods' },
-];
-const CELL_METRES = SKETCH_CELL * 0.01905;
-const BRUSH_META: Record<WorldStyleId, { letter: string; color: string }> = {
-  forest: { letter: 'T', color: '#4f8a4a' },
-  village: { letter: 'V', color: '#c7a06a' },
-  'city-grid': { letter: 'C', color: '#8fb8d8' },
-  landscape: { letter: 'L', color: '#7fb36a' },
-  industrial: { letter: 'I', color: '#9a8f7a' },
-  combine: { letter: 'K', color: '#6f8794' },
-  ruins: { letter: 'R', color: '#8a7a6a' },
-  xen: { letter: 'X', color: '#a05ad0' },
+const KEYS: Record<string, Tool> = { d: 'draw', b: 'brush', e: 'erase', v: 'move' };
+
+/** Picture used for each beat's map marker. */
+const BEAT_ICON_FILL: Record<BeatKind, Exclude<Fill, 'none'>> = {
+  clear: 'ruins', capture: 'square', holdout: 'blocks', escort: 'fields', scout: 'woods', retrieve: 'sheds', sabotage: 'ruins', escape: 'open',
+  assault: 'ruins', defend: 'blocks', traverse: 'fields', explore: 'woods', story: 'houses', hub: 'open', setpiece: 'sheds',
 };
+/** Compact default footprint for a placed mission beat (world units). */
+const PLACED_RADIUS: Record<BeatKind, number> = {
+  clear: 250, capture: 190, holdout: 300, escort: 210, scout: 240, retrieve: 170, sabotage: 250, escape: 210,
+  assault: 250, defend: 300, traverse: 210, explore: 240, story: 170, hub: 210, setpiece: 300,
+};
+function tuneDraft(draft: StudioState): StudioState {
+  for (const p of draft.places) {
+    if (p.kind !== 'goal') continue;
+    const beat = beatInfoFor(p).id;
+    p.radius = Math.max(140, Math.min(PLACED_RADIUS[beat] + 70, Math.round(p.radius * 0.46)));
+  }
+  return draft;
+}
 
-
-interface BrushBox { x0: number; y0: number; z0: number; x1: number; y1: number; z1: number; tone: number }
-interface Bounds { minX: number; minY: number; maxX: number; maxY: number }
-type BoundsHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
-
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const m = (units: number) => (units * 0.01905).toFixed(0);
-const secs = (seconds: number) => (seconds < 90 ? Math.round(seconds) + ' s' : Math.floor(seconds / 60) + ' min ' + String(Math.round(seconds % 60)).padStart(2, '0') + ' s');
+/** Field-sheet pictures of what fills a layout area, drawn by the Layout Creator renderer. */
+const fillPictures = new Map<SheetLook, [Exclude<Fill, 'none'>, HTMLCanvasElement][]>();
+function fillPicture(fill: Exclude<Fill, 'none'>, look: SheetLook): HTMLCanvasElement {
+  let list = fillPictures.get(look);
+  if (!list) fillPictures.set(look, (list = FILLS.map((f) => [f.id, sampleFill(f.id, look)])));
+  return list.find(([id]) => id === fill)![1];
+}
+interface Bounds { minX: number; maxX: number; minY: number; maxY: number }
 /** The `h` helper needs a literal tag; this builds one of the two button forms. */
 const btn = (classes: string, active = false) => (active ? classes + '.active' : classes) as 'button';
+const seed = () => Math.floor(Math.random() * 1e5);
+const SHEET_LOOK_KEY = 'she_layout_look';
+const savedLook = (): SheetLook => {
+  try { const v = localStorage.getItem(SHEET_LOOK_KEY); return SHEET_LOOKS.find(([id]) => id === v)?.[0] ?? 'poster'; }
+  catch { return 'poster'; }
+};
+const seedFrom = (text: string): number => {
+  let n = 7;
+  for (let i = 0; i < text.length; i++) n = (Math.imul(n, 31) + text.charCodeAt(i)) | 0;
+  return (Math.abs(n) % 90000) + 1;
+};
+function sampleFill(kind: Exclude<Fill, 'none'>, look: SheetLook): HTMLCanvasElement {
+  const l = emptyLayout(2304);
+  l.show = { roads: false, points: false };
+  const a = newArea(l, kind, 0, 0, 7);
+  a.edge = 'none';
+  l.cells.fill(a.id);
+  const c = h('canvas', { width: 192, height: 192 }) as HTMLCanvasElement;
+  const g = grow(l);
+  const far = 2000;
+  for (const p of g.patches) p.rings = [[[-far, -far], [far, -far], [far, far], [-far, far]]];
+  const big = h('canvas', { width: 512, height: 512 }) as HTMLCanvasElement;
+  drawLayout(big.getContext('2d')!, l, g, { small: true, look });
+  c.getContext('2d')!.drawImage(big, 0, 0, 192, 192);
+  return c;
+}
 
-/**
- * The minimal singleplayer mission designer, as a prototype. A mission is a route of objectives: a start, a few
- * goals (Capture, Clear, Hold, Reach, Destroy, Protect) and an exit. The objective text, guards, targets, waves and
- * stage graph are derived from the goal; location dressing is optional. One tool rail, map, inspector and stage strip.
- */
 export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: boolean): void }): { open(): void; dialog: HTMLElement } {
   const backdrop = h('div.modal-backdrop', { hidden: true });
-  const dialog = h('div.modal.mission-studio');
+  const dialog = h('div.modal.wide.layout.mission-studio');
   backdrop.append(dialog);
   document.body.append(backdrop);
 
   const state: StudioState = emptyStudio();
-  const overlay = new MissionStudioOverlay(editor);
-  const areaPreview = new AreaBrushPreview(editor);
-  let tool: StudioTool = 'start';
-  let armedGoal: GoalKind = 'capture';
-  let selectedId: string | null = null;
-  let sideParent: string | null = null;
-  let view: '2d' | 'top' | '3d' = '2d';
-  let showScale = true;
-  let center: Pt = [0, 0];
-  let zoom = 0.12;
-  let hover: Pt | null = null;
-  let seeded = false;
-  let savedCamera: { view: '3d' | 'top'; pos: Vector3; target: Vector3; topCenter: Vector2; topZoom: number } | null = null;
-  let savedGridVisible = true;
-  let playable: Bounds | null = null;
-  let spaceOn = false;
-  let space: SpaceGrid | null = null;
-  let spaceCanvas: HTMLCanvasElement | null = null;
-  let spacePaths: SpacePath[] = [];
-  let spaceDirty = true;
-  let boundsDrag: { handle: BoundsHandle; start: Pt; startBounds: Bounds } | null = null;
-  let savedClipping: Plane[] = [];
-  let brushStyle: WorldStyleId = 'forest';
-  let brushSizeMetres = 64;
-  let brushSeed = 1;
-  let brushPreview: AreaBrushResult | null = null;
-  let brushPreviewKey = '';
-  let brushLoading = false;
-  let brushSuppressed = false;
-  let brushCommitScreen: Pt | null = null;
-  let brushPos: Pt = [0, 0];
-  let brushZ = 0;
+  let layout: Layout = emptyLayout(8192);
+  let grown: Grown = nothing();
+  let tool: Tool = 'draw';
+  let kind: Exclude<Fill, 'none'> = 'houses';
+  let brush = 800;
+  let selected: number | null = null;
+  let selectedPlace: string | null = null;
+  let road: string | null = null;
+  let view: HologramView | null = null;
+  let in3d = true;
+  const past: Layout[] = [], future: Layout[] = [];
+  let look = savedLook();
+  let cursor: XY | null = null;
+  let initialized = false;
+  let surveyOn = false;
+  let placePoint: PointMode = null;
+  let placeBeat: BeatKind | null = null;
+  let activeVariant = 0;
+  let variants: { layout: Layout; state: StudioState }[] = [];
+  let missionPanel: 'brief' | 'settings' | 'survey' | null = null;
+  let rightTab: '3d' | 'inspector' = '3d';
+  let missionMenuOpen = false;
+  let addMenuOpen = false;
+  let beatPicker: { optional: boolean } | null = null;
+  let placeOptional = false;
+  let scoutPlacingId: string | null = null;
+  let dragSequenceId: string | null = null;
+  let suppressClick = false;
+  let drag:
+    | { what: 'point'; point: Point; was: boolean }
+    | { what: 'area'; id: number; from: XY; was: Layout; moved: boolean }
+    | { what: 'brush'; id: number; last: XY }
+    | { what: 'lasso'; pts: XY[] }
+    | { what: 'road'; key: string; moved: boolean }
+    | { what: 'place'; place: StudioPlace; dx: number; dy: number }
+    | null = null;
 
-  const canvas = h('canvas.ms-canvas') as HTMLCanvasElement;
-  const wrap = h('div.ms-canvas-wrap', {}, canvas);
-  const hintEl = h('div.ms-hint');
-  const emptyEl = h('div.ms-empty', { hidden: true });
-  const stampBar = h('div.ms-stampbar', { hidden: true });
-  const rail = h('div.ms-rail');
-  const side = h('div.ms-side');
-  const strip = h('div.ms-strip');
+  let bounds: Bounds = { minX: -4096, maxX: 4096, minY: -4096, maxY: 4096 };
+  const canvas = h('canvas.plan-canvas.ms-canvas', { width: 1024, height: 1024 }) as HTMLCanvasElement;
+  const stage = h('div.layout-plan.ms-canvas-wrap', {}, canvas);
+  const side = h('div.layout-side.ms-side');
+  const holoPane = h('div.ms-right-pane.ms-holo-pane');
+  const inspectorPane = h('div.ms-right-pane.ms-inspector-pane');
+  const rightTab3d = h('button', { onclick: () => setRightTab('3d'), title: '3D hologram preview' }, '3D');
+  const rightTabInsp = h('button', { onclick: () => setRightTab('inspector'), title: 'Objective and mission details' }, 'Inspector');
+  const rightTabs = h('div.ms-right-tabs', {}, rightTab3d, rightTabInsp, h('span', { style: { flex: '1' } }),
+    h('button', { onclick: () => view?.home(), title: 'Reset the 3D view' }, '⌖'));
+  const holder = h('div.layout-holo.ms-right', {}, rightTabs, holoPane, inspectorPane);
+  const dock = h('div.ms-dock');
+  const bar = h('div.layout-bar');
+  const hint = h('p.layout-hint');
   const summary = h('span.ms-summary');
-  const title = h('b.ms-title', {}, 'Mission');
-  const view2d = h('button', { onclick: () => setView('2d'), title: 'Plan: the editable 2D schematic' }, '2D');
-  const viewTop = h('button', { onclick: () => setView('top'), title: 'Top: the real map from above, orthographic' }, 'Top');
-  const view3d = h('button', { onclick: () => setView('3d') }, '3D');
-  const viewSeg = h('div.seg.ms-view', {}, view2d, viewTop, view3d);
-  const mapChip = h('button.ms-mapchip', { onclick: () => { if (view !== '2d') setView('2d'); select(null); side.scrollTop = 0; }, title: 'Playable area and map size' });
-  const spaceBtn = h('button', { onclick: () => { spaceOn = !spaceOn; spaceDirty = true; updateChrome(); draw(); }, title: 'Show walkable ground, walls, narrow gaps and whether the route can be walked' }, 'Space');
-  const scaleBtn = h('button.ms-3d-only', { onclick: () => { showScale = !showScale; updateChrome(); draw(); }, title: 'Show a 10 m grid, a 1.8 m person, a 4.5 m car and a 15 x 10 m building next to the selected place' }, 'Scale');
-  const gameBtn = h('button.ms-3d-only', { onclick: () => { const p = placeById(state, selectedId) ?? studioRoute(state).find((x) => x.kind === 'goal') ?? studioRoute(state)[0]; if (p) overlay.gameView(p); }, title: 'Look at the selected place with the game\'s RTS camera angle and height' }, 'Game camera');
-  const focusBtn = h('button.ms-3d-only', { onclick: () => overlay.overview(state, playBounds()), title: 'Frame the whole route' }, 'Frame route');
-  const hint3d = h('div.ms-3dhint', {}, 'Right-drag look · middle-drag pan · wheel zoom · 3D is for judging scale; edit in 2D');
-  const spaceLegend = h('div.ms-legend', { hidden: true },
-    h('span', {}, h('i', { style: { background: '#5fb973' } }), 'Walkable'),
-    h('span', {}, h('i', { style: { background: '#e6a03c' } }), 'Narrow'),
-    h('span', {}, h('i', { style: { background: '#cd463c' } }), 'Blocked'),
-    h('span', {}, h('i', { style: { background: '#e0524a', borderStyle: 'dashed' } }), 'No path'));
-  wrap.append(hintEl, emptyEl, stampBar);
 
-  dialog.append(
-    h('div.ms-head', {}, title, summary, mapChip, spaceBtn, h('span.spacer'), scaleBtn, gameBtn, focusBtn, viewSeg,
-      h('button', { onclick: () => apply(false), title: 'Write the route and mission into the map or sketch' }, 'Apply'),
-      h('button.primary', { onclick: () => apply(true), title: 'Apply, compile and launch Lambda Wars' }, 'Play'),
-      h('button', { onclick: () => close(), title: 'Close' }, 'X')),
-    h('div.ms-body', {}, rail, wrap, side),
-    strip,
-    hint3d,
-    spaceLegend,
-  );
-
-  // Cached map backdrop and brush boxes: the map does not change while this dialog is open.
-  let boxes: BrushBox[] = [];
-  let bounds: Bounds = { minX: -8192, minY: -8192, maxX: 8192, maxY: 8192 };
-  let worldBounds: Bounds = { ...bounds };
-  let backdrop2d: HTMLCanvasElement | null = null;
-  let backdropBounds: Bounds | null = null;
-
-  const resize = () => {
-    const w = Math.max(320, wrap.clientWidth), hgt = Math.max(240, wrap.clientHeight);
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(hgt * dpr);
-    canvas.style.width = w + 'px';
-    canvas.style.height = hgt + 'px';
+  const HINTS: Record<Tool, string> = {
+    draw: 'Draw round a piece of ground to make a beat area, then pick what fills it. Click an area to change it.',
+    brush: 'Start on an area and brush outwards to make it bigger. The scroll wheel sizes the brush.',
+    erase: 'Rub ground back to bare paper. The scroll wheel sizes the rubber.',
+    move: 'Drag an area, a base, a guard group or a road. What you move stays put.',
   };
 
-  const cssSize = () => ({ w: canvas.clientWidth || 1, h: canvas.clientHeight || 1 });
+  // ---------- map extents & layout <-> world mapping ----------
+  function playBounds(): Bounds { return bounds; }
+  function mapSpan(): number { return Math.max(CELL, bounds.maxX - bounds.minX, bounds.maxY - bounds.minY); }
+  function mapCenter(): [number, number] { return [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2]; }
+  function layoutToWorld(x: number, y: number): [number, number] {
+    const [cx, cy] = mapCenter(), k = mapSpan() / layout.size;
+    return [cx + x * k, cy + y * k];
+  }
+  function initialSize(): number {
+    const span = mapSpan();
+    return span <= 8192 ? 8192 : span <= 12288 ? 12288 : 16384;
+  }
 
   function readMap(): void {
     const solids = editor.doc.allSolids();
-    const b: Bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-    boxes = [];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const s of solids) {
-      const box = solidBounds(s);
-      if (box.isEmpty()) continue;
-      b.minX = Math.min(b.minX, box.min.x); b.minY = Math.min(b.minY, box.min.y);
-      b.maxX = Math.max(b.maxX, box.max.x); b.maxY = Math.max(b.maxY, box.max.y);
-      // Sky, trigger and huge volumes are not useful in a blockout.
-      if (box.max.z - box.min.z > 2400 || box.max.z > 4000) continue;
-      if (s.entity && /trigger_|func_areaportal|sky_camera/i.test(s.entity.classname)) continue;
-      const tone = s.entity ? (s.entity.classname === 'func_detail' ? 1 : 2) : 0;
-      boxes.push({ x0: box.min.x, y0: box.min.y, z0: box.min.z, x1: box.max.x, y1: box.max.y, z1: box.max.z, tone });
-      if (boxes.length > 7000) break;
+      const b = solidBounds(s);
+      if (b.isEmpty()) continue;
+      minX = Math.min(minX, b.min.x); minY = Math.min(minY, b.min.y);
+      maxX = Math.max(maxX, b.max.x); maxY = Math.max(maxY, b.max.y);
     }
-    if (!Number.isFinite(b.minX)) {
+    if (!Number.isFinite(minX)) {
       const sk = editor.sketch;
       if (sk) {
         const hx = (sk.w * SKETCH_CELL) / 2, hy = (sk.h * SKETCH_CELL) / 2;
-        worldBounds = { minX: -hx, minY: -hy, maxX: hx, maxY: hy };
-      } else worldBounds = { minX: -8192, minY: -8192, maxX: 8192, maxY: 8192 };
-      bounds = { ...worldBounds };
-    } else {
-      worldBounds = { ...b };
-      const pad = Math.max(512, Math.max(b.maxX - b.minX, b.maxY - b.minY) * 0.08);
-      bounds = { minX: b.minX - pad, minY: b.minY - pad, maxX: b.maxX + pad, maxY: b.maxY + pad };
-    }
-    backdrop2d = null;
-    backdropBounds = null;
+        bounds = { minX: -hx, maxX: hx, minY: -hy, maxY: hy };
+      } else bounds = { minX: -4096, maxX: 4096, minY: -4096, maxY: 4096 };
+    } else bounds = { minX, maxX, minY, maxY };
   }
 
-  const playBounds = (): Bounds => playable ?? bounds;
-  const viewBounds = (): Bounds => {
-    const b = playBounds();
-    return { minX: Math.min(bounds.minX, b.minX), minY: Math.min(bounds.minY, b.minY), maxX: Math.max(bounds.maxX, b.maxX), maxY: Math.max(bounds.maxY, b.maxY) };
-  };
-  const cellCount = (b: Bounds) => [Math.round((b.maxX - b.minX) / SKETCH_CELL), Math.round((b.maxY - b.minY) / SKETCH_CELL)] as const;
-  const sizeMetres = (b: Bounds) => `${Math.round((b.maxX - b.minX) * 0.01905)} × ${Math.round((b.maxY - b.minY) * 0.01905)} m`;
-
-  const syncMapChip = (): void => {
-    const b = playBounds(), [cx, cy] = cellCount(b);
-    mapChip.textContent = `Map ${cx} × ${cy}`;
-    mapChip.title = `Playable area ${cx} × ${cy} cells · ${sizeMetres(b)}. ${view !== '2d' ? 'Click to resize in 2D.' : 'Drag the edge handles to resize.'}`;
-    mapChip.classList.toggle('active', view === '2d');
-  };
-
-  function applyClipping(): void {
-    if (view === '2d' || !playable) return;
-    const b = playable;
-    editor.renderer.clippingPlanes = [
-      new Plane(new Vector3(1, 0, 0), -b.minX),
-      new Plane(new Vector3(-1, 0, 0), b.maxX),
-      new Plane(new Vector3(0, 1, 0), -b.minY),
-      new Plane(new Vector3(0, -1, 0), b.maxY),
-    ];
+  /** A fresh Layout Creator field sheet for the terrain beneath the mission markers. */
+  function makeTerrain(size: number, seedValue = seed() + 1): Layout {
+    const l = surprise(size, { seed: seedValue, points: 0 });
+    l.show = { roads: true, points: true };
+    return l;
   }
 
-  const setPlayable = (b: Bounds): void => {
-    playable = b;
-    spaceDirty = true;
-    syncMapChip();
-    applyClipping();
-  };
-
-  /** The space layer's texture: green open ground, amber near a wall, red blocked. */
-  const renderSpaceCanvas = (g: SpaceGrid): HTMLCanvasElement => {
-    const c = document.createElement('canvas');
-    c.width = g.w; c.height = g.h;
-    const ctx2 = c.getContext('2d')!;
-    const img = ctx2.createImageData(g.w, g.h);
-    const data = img.data;
-    for (let i = 0; i < g.cells.length; i++) {
-      const v = g.cells[i], o = i * 4;
-      if (v === 2) { data[o] = 205; data[o + 1] = 70; data[o + 2] = 60; data[o + 3] = 108; }
-      else if (v === 1) { data[o] = 230; data[o + 1] = 160; data[o + 2] = 60; data[o + 3] = 96; }
-      else { data[o] = 95; data[o + 1] = 185; data[o + 2] = 115; data[o + 3] = 40; }
-    }
-    ctx2.putImageData(img, 0, 0);
-    return c;
-  };
-
-  const ensureSpace = (): void => {
-    if (!spaceOn || !playable) { space = null; spaceCanvas = null; spacePaths = []; return; }
-    if (space && !spaceDirty) return;
-    space = buildSpaceGrid(editor, playable, 64);
-    spaceCanvas = renderSpaceCanvas(space);
-    spacePaths = routePaths(space, mainRoute(state));
-    spaceDirty = false;
-  };
-
-  const brushCells = (): number => clamp(Math.round(brushSizeMetres / CELL_METRES), 8, 48);
-
-  const groundAt = (x: number, y: number): number => {
-    // Prefer the street level around the area: the lower quartile avoids a single roof or pit deciding the height.
-    const r = Math.max(512, Math.min(2048, (brushCells() * SKETCH_CELL) / 2));
-    const hits: number[] = [];
-    for (let sx = -2; sx <= 2; sx++) for (let sy = -2; sy <= 2; sy++) {
-      const hit = editor.world.raycast(new Raycaster(new Vector3(x + (sx * r) / 2, y + (sy * r) / 2, 40000), new Vector3(0, 0, -1)));
-      if (hit && hit.point.z > -4096) hits.push(hit.point.z);
-    }
-    if (!hits.length) return 0;
-    hits.sort((a, b) => a - b);
-    return Math.round(hits[Math.floor((hits.length - 1) * 0.25)]);
-  };
-
-  function ensureBrushPreview(force = false): void {
-    const cells = brushCells();
-    const key = `${brushStyle}|${cells}|${brushSeed}`;
-    if (!force && brushPreview && brushPreviewKey === key) return;
-    brushPreviewKey = key;
-    brushLoading = true;
-    try {
-      brushPreview = buildAreaBrush(brushStyle, cells, brushSeed);
-      areaPreview.set(brushPreview);
-      areaPreview.setPosition(new Vector3(brushPos[0], brushPos[1], brushZ));
-    } catch (e) {
-      brushPreview = null;
-      areaPreview.set(null);
-      toast(editor.container, `Area preview failed: ${String((e as Error).message ?? e)}`, 5000);
-    } finally {
-      brushLoading = false;
-    }
-  }
-
-  function setBrushPosition(x: number, y: number, z: number): void {
-    brushPos = [x, y];
-    brushZ = z;
-    areaPreview.setPosition(new Vector3(Math.round(x), Math.round(y), Math.round(z)));
-  }
-
-  function commitBrushAt(x: number, y: number, z: number, screen?: Pt): void {
-    ensureBrushPreview();
-    if (!brushPreview) return;
-    const result = commitAreaBrush(editor, brushPreview, new Vector3(x, y, z));
-    editor.dirty = true;
-    readMap();
-    backdrop2d = null;
-    backdropBounds = null;
-    spaceDirty = true;
-    // The placed patch is now real map geometry. Hide the preview until the cursor moves, so the two don't
-    // draw on top of each other; the next placement also gets a fresh seed.
-    brushSuppressed = true;
-    brushCommitScreen = screen ?? null;
-    brushSeed = Math.floor(Math.random() * 1e6) + 1;
-    brushPreviewKey = '';
-    brushPreview = null;
-    areaPreview.set(null);
-    renderInspector();
-    toast(editor.container, `Placed ${WORLD_STYLES.find((s) => s.id === brushStyle)?.label ?? 'area'}: ${result.solids} brushes, ${result.entities} props · new seed ${brushSeed}`, 4500);
-    draw();
-  }
-
-  function renderBrushPanel(): void {
-    const info = WORLD_STYLES.find((s) => s.id === brushStyle) ?? WORLD_STYLES[0];
-    const styleSelect = h('select', { onchange: (e: Event) => {
-      brushStyle = (e.target as HTMLSelectElement).value as WorldStyleId;
-      brushSuppressed = false;
-      brushCommitScreen = null;
-      brushPreviewKey = '';
-      ensureBrushPreview();
-      renderStamps(); renderInspector(); updateChrome(); draw();
-    } }, ...WORLD_STYLES.map((s) => h('option', { value: s.id }, s.label)));
-    styleSelect.value = brushStyle;
-    const sizeValue = h('b', { style: { minWidth: '48px', textAlign: 'right' } }, `${Math.round(brushSizeMetres)} m`);
-    const size = h('input', {
-      type: 'range', min: '40', max: '120', step: '8', value: String(brushSizeMetres),
-      oninput: (e: Event) => {
-        brushSizeMetres = Number((e.target as HTMLInputElement).value);
-        sizeValue.textContent = `${Math.round(brushSizeMetres)} m`;
-      },
-      onchange: () => { brushSuppressed = false; brushCommitScreen = null; brushPreviewKey = ''; ensureBrushPreview(); renderInspector(); draw(); },
-    });
-    const seed = h('input', { type: 'number', min: '1', value: String(brushSeed), title: 'Brush seed' }) as HTMLInputElement;
-    seed.addEventListener('change', () => { brushSeed = Math.max(1, Math.round(Number(seed.value) || 1)); brushSuppressed = false; brushCommitScreen = null; brushPreviewKey = ''; ensureBrushPreview(); renderInspector(); draw(); });
-    const shuffle = h('button', {
-      onclick: () => { brushSeed = Math.floor(Math.random() * 1e6) + 1; seed.value = String(brushSeed); brushSuppressed = false; brushCommitScreen = null; brushPreviewKey = ''; ensureBrushPreview(); renderInspector(); draw(); },
-    }, 'Shuffle');
-    side.replaceChildren(
-      h('h3', {}, 'World brush'),
-      h('div.ms-selected', {}, h('span.ms-dot', { style: { background: BRUSH_META[brushStyle].color } }), h('b', {}, info.label)),
-      h('div.ms-field', {}, h('label', {}, 'Style'), styleSelect),
-      h('div.ms-field', {}, h('label', {}, 'Size'), h('div.ms-row', {}, size, sizeValue)),
-      h('div.ms-field', {}, h('label', {}, 'Footprint'), h('div.ms-objective', {}, 'Circle')),
-      h('div.ms-field', {}, h('label', {}, 'Seed'), h('div.ms-row', {}, seed, shuffle)),
-      h('p.hint', {}, 'Click the map to place this area. The 2D footprint and 3D preview use the real brushes, props and materials.'),
-      brushLoading ? h('p.hint', {}, 'Building preview…') : h('button', { style: { width: '100%' }, onclick: () => { ensureBrushPreview(true); renderInspector(); draw(); } }, 'Rebuild preview'),
-    );
-  }
-
-  function buildBackdrop2d(): void {
-    const w = bounds.maxX - bounds.minX, hgt = bounds.maxY - bounds.minY;
-    const maxPx = 1600;
-    const k = maxPx / Math.max(w, hgt);
-    const cw = Math.max(32, Math.ceil(w * k)), ch = Math.max(32, Math.ceil(hgt * k));
-    const c = document.createElement('canvas');
-    c.width = cw; c.height = ch;
-    const g = c.getContext('2d')!;
-    g.fillStyle = '#1b2117'; g.fillRect(0, 0, cw, ch);
-    const X = (x: number) => ((x - bounds.minX) / w) * cw;
-    const Y = (y: number) => ch - ((y - bounds.minY) / hgt) * ch;
-    // ground cells of the sketch, or the map's brush footprints
-    if (editor.sketch) {
-      const sk = editor.sketch, C = SKETCH_CELL, hx = (sk.w * C) / 2, hy = (sk.h * C) / 2;
-      const cellW = (C / w) * cw, cellH = (C / hgt) * ch;
-      for (let y = 0; y < sk.h; y++) for (let x = 0; x < sk.w; x++) {
-        const i = y * sk.w + x;
-        const f = sk.features[i];
-        let color: string | null = null;
-        if (f === 1) color = '#8a5a43';
-        else if (f === 2) color = '#315f2e';
-        else if (f === 3) color = '#8e8a7d';
-        else if (f === 4) color = '#59504a';
-        else if (f === 5) color = '#4f6d86';
-        else {
-          const s = sk.surface[i];
-          color = s === 0 ? '#39492a' : s === 1 ? '#5a4632' : s === 2 ? '#57544e' : s === 3 ? '#4e4c47' : '#463f39';
-        }
-        g.fillStyle = color;
-        g.fillRect(X(x * C - hx), Y((y + 1) * C - hy), cellW + 0.5, cellH + 0.5);
-      }
-    } else {
-      // a simple top-down silhouette of every brush
-      for (const b of boxes) {
-        g.fillStyle = b.tone === 2 ? '#343a3f' : b.tone === 1 ? '#42484b' : '#4b504a';
-        g.fillRect(X(b.x0), Y(b.y1), Math.max(1, ((b.x1 - b.x0) / w) * cw), Math.max(1, ((b.y1 - b.y0) / hgt) * ch));
-      }
-    }
-    // major grid
-    g.strokeStyle = 'rgba(255,255,255,0.10)'; g.lineWidth = 1;
-    const step = 1024;
-    for (let x = Math.ceil(bounds.minX / step) * step; x <= bounds.maxX; x += step) { g.beginPath(); g.moveTo(X(x), 0); g.lineTo(X(x), ch); g.stroke(); }
-    for (let y = Math.ceil(bounds.minY / step) * step; y <= bounds.maxY; y += step) { g.beginPath(); g.moveTo(0, Y(y)); g.lineTo(cw, Y(y)); g.stroke(); }
-    // map edge
-    g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 2; g.strokeRect(1, 1, cw - 2, ch - 2);
-    backdrop2d = c;
-    backdropBounds = { ...bounds };
-  }
-
-  function isoScreen(x: number, y: number, z: number): Pt {
-    const c = cssSize();
-    const cx = (center[0] - center[1]) * 0.866, cy = (center[0] + center[1]) * 0.5;
-    return [c.w / 2 + ((x - y) * 0.866 - cx) * zoom, c.h / 2 - (((x + y) * 0.5 - z) - cy) * zoom];
-  }
-
-  function worldToScreen(x: number, y: number, z = 0): Pt {
-    if (view === '3d') return isoScreen(x, y, z);
-    const c = cssSize();
-    return [c.w / 2 + (x - center[0]) * zoom, c.h / 2 - (y - center[1]) * zoom];
-  }
-
-  function screenToWorld(sx: number, sy: number): Pt {
-    const c = cssSize();
-    if (view !== '3d') return [center[0] + (sx - c.w / 2) / zoom, center[1] - (sy - c.h / 2) / zoom];
-    const cx = (center[0] - center[1]) * 0.866, cy = (center[0] + center[1]) * 0.5;
-    const ix = (sx - c.w / 2) / zoom + cx;
-    const iy = -(sy - c.h / 2) / zoom + cy;
-    const sum = iy * 2, diff = ix / 0.866;
-    return [(sum + diff) / 2, (sum - diff) / 2];
-  }
-
-  function fitView(): void {
-    const c = cssSize();
-    const vb = viewBounds();
-    const bw = Math.max(1, vb.maxX - vb.minX), bh = Math.max(1, vb.maxY - vb.minY);
-    center = [(vb.minX + vb.maxX) / 2, (vb.minY + vb.maxY) / 2];
-    zoom = clamp(Math.min(c.w / (bw * 1.18), c.h / (bh * 1.18)), 0.005, 4);
-  }
-
-  function setView(next: '2d' | 'top' | '3d'): void {
-    if (next === view) return;
-    if (next !== '2d') {
-      if (view === '2d') {
-        savedCamera = {
-          view: editor.view,
-          pos: editor.camera.position.clone(),
-          target: editor.camera.position.clone().add(editor.controls.forward()),
-          topCenter: editor.topView.center.clone(),
-          topZoom: editor.topView.zoom,
-        };
-        savedGridVisible = editor.gridHelper.visible;
-        savedClipping = editor.renderer.clippingPlanes.slice();
-      }
-      view = next;
-      document.body.classList.add('mission-preview3d');
-      backdrop.classList.add('preview3d');
-      dialog.classList.add('preview3d');
-      wrap.hidden = true;
-      editor.gridHelper.visible = false;
-      editor.setView3dOrTop(next === 'top' ? 'top' : '3d');
-      applyClipping();
-      overlay.show();
-      overlay.update(state, selectedId, showScale);
-      editor.selection.clear();
-      if (tool === 'world') { ensureBrushPreview(); if (!brushSuppressed) areaPreview.show(); }
-      requestAnimationFrame(() => {
-        if (view === next) {
-          overlay.overview(state, playBounds());
-          if (view === 'top') editor.topView.apply();
-        }
-      });
-    } else {
-      overlay.hide();
-      areaPreview.hide();
-      view = '2d';
-      document.body.classList.remove('mission-preview3d');
-      backdrop.classList.remove('preview3d');
-      dialog.classList.remove('preview3d');
-      wrap.hidden = false;
-      editor.gridHelper.visible = savedGridVisible;
-      editor.renderer.clippingPlanes = savedClipping;
-      savedClipping = [];
-      if (savedCamera) {
-        editor.setView3dOrTop(savedCamera.view);
-        if (savedCamera.view === '3d') editor.setView(savedCamera.pos, savedCamera.target);
-        else {
-          editor.topView.center.copy(savedCamera.topCenter);
-          editor.topView.zoom = savedCamera.topZoom;
-          editor.topView.apply();
-        }
-        savedCamera = null;
-      }
-      requestAnimationFrame(() => { resize(); fitView(); draw(); });
-    }
-    view2d.classList.toggle('active', view === '2d');
-    viewTop.classList.toggle('active', view === 'top');
-    view3d.classList.toggle('active', view === '3d');
-    updateChrome();
-    draw();
-  }
-
-  function close(): void {
-    if (view !== '2d') setView('2d');
-    areaPreview.hide();
-    backdrop.hidden = true;
-  }
-
-  // ---------- drawing ----------
-  const ctx = canvas.getContext('2d')!;
-
-  function drawGrid2d(): void {
-    const c = cssSize();
-    const step = zoom > 0.12 ? 512 : zoom > 0.04 ? 1024 : 4096;
-    const [x0, y1] = screenToWorld(0, 0), [x1, y0] = screenToWorld(c.w, c.h);
-    ctx.strokeStyle = 'rgba(255,255,255,0.055)'; ctx.lineWidth = 1;
-    for (let x = Math.ceil(x0 / step) * step; x <= x1; x += step) {
-      const [sx] = worldToScreen(x, 0); ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, c.h); ctx.stroke();
-    }
-    for (let y = Math.ceil(y0 / step) * step; y <= y1; y += step) {
-      const [, sy] = worldToScreen(0, y); ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(c.w, sy); ctx.stroke();
-    }
-  }
-
-  function poly(pts: Pt[], fill: string, stroke?: string, width = 1): void {
-    if (!pts.length) return;
-    ctx.beginPath();
-    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-    ctx.closePath();
-    ctx.fillStyle = fill; ctx.fill();
-    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
-  }
-
-  function groundCircle(x: number, y: number, r: number, z = 0): Pt[] {
-    const out: Pt[] = [];
-    for (let i = 0; i < 28; i++) {
-      const a = (i / 28) * Math.PI * 2;
-      out.push(worldToScreen(x + Math.cos(a) * r, y + Math.sin(a) * r, z));
-    }
-    return out;
-  }
-
-  const handlePoints = (b: Bounds): { h: BoundsHandle; p: Pt }[] => {
-    const mx = (b.minX + b.maxX) / 2, my = (b.minY + b.maxY) / 2;
-    return [
-      { h: 'nw', p: worldToScreen(b.minX, b.maxY) }, { h: 'n', p: worldToScreen(mx, b.maxY) }, { h: 'ne', p: worldToScreen(b.maxX, b.maxY) },
-      { h: 'e', p: worldToScreen(b.maxX, my) }, { h: 'se', p: worldToScreen(b.maxX, b.minY) }, { h: 's', p: worldToScreen(mx, b.minY) },
-      { h: 'sw', p: worldToScreen(b.minX, b.minY) }, { h: 'w', p: worldToScreen(b.minX, my) },
-    ];
-  };
-
-  const handleAt = (screen: Pt): BoundsHandle | null => {
-    if (!playable || view !== '2d') return null;
-    for (const { h, p } of handlePoints(playable)) if (Math.hypot(p[0] - screen[0], p[1] - screen[1]) < 11) return h;
-    return null;
-  };
-
-  function drawPlayable2d(): void {
-    if (!playable) return;
-    const c = cssSize();
-    const [x0, y0] = worldToScreen(playable.minX, playable.maxY);
-    const [x1, y1] = worldToScreen(playable.maxX, playable.minY);
-    // dim everything outside the playable area
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, c.w, c.h);
-    ctx.rect(x0, y0, x1 - x0, y1 - y0);
-    ctx.fillStyle = 'rgba(5,7,5,0.48)';
-    ctx.fill('evenodd');
-    ctx.restore();
-    if (spaceOn && spaceCanvas && !boundsDrag) {
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-      ctx.globalAlpha = 0.9;
-      ctx.drawImage(spaceCanvas, x0, y0, x1 - x0, y1 - y0);
-      ctx.restore();
-    }
-    ctx.strokeStyle = '#f0d060'; ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
-    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.setLineDash([]);
-    // edge and corner handles
-    for (const { p } of handlePoints(playable)) {
-      ctx.fillStyle = '#f0d060'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
-      ctx.fillRect(p[0] - 4, p[1] - 4, 8, 8); ctx.strokeRect(p[0] - 4, p[1] - 4, 8, 8);
-    }
-    const [cx, cy] = cellCount(playable);
-    const label = `${cx} × ${cy} cells  ·  ${sizeMetres(playable)}`;
-    ctx.font = '600 11px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    const w = ctx.measureText(label).width + 14;
-    ctx.fillStyle = 'rgba(12,14,12,0.86)'; ctx.fillRect((x0 + x1) / 2 - w / 2, y0 - 20, w, 18);
-    ctx.fillStyle = '#f0d060'; ctx.fillText(label, (x0 + x1) / 2, y0 - 5);
-  }
-
-  function drawSpacePaths2d(): void {
-    if (!spaceOn || !spacePaths.length) return;
-    let blockedLabel = false;
-    for (const sp of spacePaths) {
-      if (sp.points.length < 2) continue;
-      ctx.beginPath();
-      sp.points.forEach(([x, y], i) => { const [sx, sy] = worldToScreen(x, y); if (i) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy); });
-      ctx.strokeStyle = sp.blocked ? '#e0524a' : sp.narrow ? '#e8a33a' : '#5fd16a';
-      ctx.lineWidth = 4; ctx.globalAlpha = 0.95; ctx.setLineDash(sp.blocked ? [8, 6] : []);
-      ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
-      if (sp.blocked && !blockedLabel) {
-        blockedLabel = true;
-        const [mx, my] = sp.points[Math.floor(sp.points.length / 2)];
-        const [sx, sy] = worldToScreen(mx, my);
-        const text = 'No walkable path';
-        ctx.font = '600 11px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-        const w = ctx.measureText(text).width + 12;
-        ctx.fillStyle = 'rgba(30,10,8,0.9)'; ctx.fillRect(sx - w / 2, sy - 28, w, 18);
-        ctx.fillStyle = '#e0524a'; ctx.fillText(text, sx, sy - 13);
-      }
-    }
-  }
-
-  function drawSpaceProbe(): void {
-    if (!spaceOn || !space || !hover || view !== '2d') return;
-    const kind = space.atWorld(hover[0], hover[1]);
-    const metres = (space.clearanceAt(hover[0], hover[1]) * space.cell * 0.01905);
-    const [sx, sy] = worldToScreen(hover[0], hover[1]);
-    const text = kind === 2 ? 'Blocked' : kind === 1 ? `Narrow  ·  ${metres.toFixed(1)} m to a wall` : `Walkable  ·  ${metres.toFixed(1)} m to a wall`;
-    const color = kind === 2 ? '#e0524a' : kind === 1 ? '#e8a33a' : '#5fd16a';
-    ctx.font = '11px Barlow, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    const w = ctx.measureText(text).width + 18;
-    ctx.fillStyle = 'rgba(10,12,10,0.88)'; ctx.fillRect(sx + 16, sy - 10, w, 20);
-    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(sx + 24, sy, 4, 0, 6.3); ctx.fill();
-    ctx.fillStyle = '#ece9e2'; ctx.fillText(text, sx + 32, sy);
-  }
-
-  function drawSideBranches2d(): void {
-    for (const side of sideGoals(state)) {
-      const parent = placeById(state, side.parent ?? null) ?? previousMainGoal(state, side);
-      if (!parent) continue;
-      const [ax, ay] = worldToScreen(parent.x, parent.y);
-      const [bx, by] = worldToScreen(side.x, side.y);
-      ctx.strokeStyle = '#7fd1c1'; ctx.globalAlpha = 0.75; ctx.lineWidth = 2; ctx.setLineDash([5, 5]);
-      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
-      ctx.setLineDash([]); ctx.globalAlpha = 1;
-      const mx = (ax + bx) / 2, my = (ay + by) / 2;
-      ctx.font = '10px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const text = 'optional';
-      const w = ctx.measureText(text).width + 10;
-      ctx.fillStyle = 'rgba(10,14,12,0.82)'; ctx.fillRect(mx - w / 2, my - 8, w, 15);
-      ctx.fillStyle = '#7fd1c1'; ctx.fillText(text, mx, my);
-    }
-  }
-
-  function drawRoute(): void {
-    const route = mainRoute(state);
-    const z = view === '3d' ? 16 : 0;
-    ctx.strokeStyle = ROUTE_COLOR; ctx.globalAlpha = 0.85; ctx.lineWidth = 3; ctx.setLineDash([]);
-    for (let i = 1; i < route.length; i++) {
-      const a = worldToScreen(route[i - 1].x, route[i - 1].y, z), b = worldToScreen(route[i].x, route[i].y, z);
-      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-      // arrow
-      const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
-      const mx = a[0] + (b[0] - a[0]) * 0.62, my = a[1] + (b[1] - a[1]) * 0.62;
-      ctx.fillStyle = ROUTE_COLOR;
-      ctx.beginPath(); ctx.moveTo(mx + Math.cos(ang) * 8, my + Math.sin(ang) * 8);
-      ctx.lineTo(mx + Math.cos(ang + 2.6) * 7, my + Math.sin(ang + 2.6) * 7);
-      ctx.lineTo(mx + Math.cos(ang - 2.6) * 7, my + Math.sin(ang - 2.6) * 7);
-      ctx.closePath(); ctx.fill();
-      // distance label
-      const mid = worldToScreen((route[i - 1].x + route[i].x) / 2, (route[i - 1].y + route[i].y) / 2, z);
-      const units = Math.hypot(route[i].x - route[i - 1].x, route[i].y - route[i - 1].y);
-      const label = `${m(units)} m · ${secs((units * 1.15) / 224)}`;
-      ctx.font = '10px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const w = ctx.measureText(label).width + 10;
-      ctx.fillStyle = 'rgba(10,12,10,0.78)'; ctx.fillRect(mid[0] - w / 2, mid[1] - 8, w, 16);
-      ctx.fillStyle = '#d8d6cf'; ctx.fillText(label, mid[0], mid[1] + 0.5);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  function drawFootprint2d(p: StudioPlace): void {
-    if (p.kind === 'start' || p.kind === 'enemy') return;
-    const color = p.kind === 'exit' ? EXIT_COLOR : GOAL_INFO[p.goal].color;
-    const r = p.radius;
-    ctx.save();
-    ctx.globalAlpha = 0.15;
-    poly(groundCircle(p.x, p.y, r), color);
-    ctx.restore();
-    ctx.strokeStyle = color; ctx.globalAlpha = 0.8; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
-    const ring = groundCircle(p.x, p.y, r);
-    ctx.beginPath(); ring.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); ctx.stroke();
-    ctx.setLineDash([]); ctx.globalAlpha = 1;
-    if (p.stamp === 'outpost' || p.stamp === 'compound') {
-      const [x0, y1] = worldToScreen(p.x - r, p.y + r), [x1, y0] = worldToScreen(p.x + r, p.y - r);
-      ctx.strokeStyle = '#d8d0c2'; ctx.lineWidth = 3;
-      ctx.strokeRect(x0, y1, x1 - x0, y0 - y1);
-      // gate on the south side
-      const gate = Math.max(8, r * zoom * 0.22);
-      const [gx, gy] = worldToScreen(p.x, p.y - r);
-      ctx.strokeStyle = '#1b2117'; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.moveTo(gx - gate, gy); ctx.lineTo(gx + gate, gy); ctx.stroke();
-    }
-  }
-
-  function placeColor(p: StudioPlace): string {
-    if (p.kind === 'start') return START_COLOR;
-    if (p.kind === 'exit') return EXIT_COLOR;
-    if (p.kind === 'enemy') return ENEMY_COLOR;
-    return GOAL_INFO[p.goal].color;
-  }
-
-  function drawPlace2d(p: StudioPlace): void {
-    drawFootprint2d(p);
-    const [sx, sy] = worldToScreen(p.x, p.y);
-    const color = placeColor(p);
-    const selected = p.id === selectedId;
-    if (selected) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(sx, sy, 17, 0, 6.3); ctx.stroke(); }
-    ctx.fillStyle = color; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(sx, sy, p.kind === 'enemy' ? 9 : 12, 0, 6.3); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = p.kind === 'enemy' ? '#fff' : '#111'; ctx.font = 'bold 11px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const letter = p.kind === 'start' ? 'S' : p.kind === 'exit' ? 'X' : p.kind === 'enemy' ? '!' : GOAL_INFO[p.goal].letter;
-    ctx.fillText(letter, sx, sy + 0.5);
-    ctx.font = 'bold 12px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    ctx.fillStyle = '#ece9e2';
-    const sub = p.kind === 'enemy' ? `${effectiveGuards(state, p)} guards` : (p.optional ? 'Optional · ' : '') + objectiveText(state, p);
-    const labelY = sy + 18;
-    ctx.fillStyle = 'rgba(10,12,10,0.7)';
-    const w = Math.max(ctx.measureText(p.name).width, ctx.measureText(sub).width) + 12;
-    ctx.fillRect(sx - w / 2, labelY - 2, w, 30);
-    ctx.fillStyle = '#ece9e2'; ctx.fillText(p.name, sx, labelY);
-    ctx.font = '10px Barlow, sans-serif'; ctx.fillStyle = '#a3a7a9'; ctx.fillText(sub, sx, labelY + 14);
-  }
-
-  function drawGhost(): void {
-    if (!hover || tool === 'select' || tool === 'erase' || tool === 'world') return;
-    const kind = tool === 'place' ? 'goal' : tool;
-    const info = kind === 'goal' ? GOAL_INFO[armedGoal] : null;
-    const name = kind === 'start' ? 'Start' : kind === 'exit' ? 'Extraction' : kind === 'enemy' ? 'Guards' : info?.label ?? 'Objective';
-    const color = kind === 'start' ? START_COLOR : kind === 'exit' ? EXIT_COLOR : kind === 'enemy' ? ENEMY_COLOR : info?.color ?? ROUTE_COLOR;
-    const r = kind === 'goal' ? GOAL_RADIUS[armedGoal] : 480;
-    if (info) {
-      const ring = groundCircle(hover[0], hover[1], r, 0);
-      poly(ring, color + '20', color + 'aa', 2);
-    }
-    const [sx, sy] = worldToScreen(hover[0], hover[1], 0);
-    ctx.globalAlpha = 0.7; ctx.fillStyle = color; ctx.beginPath(); ctx.arc(sx, sy, 12, 0, 6.3); ctx.fill(); ctx.globalAlpha = 1;
-    ctx.fillStyle = '#ece9e2'; ctx.font = 'bold 12px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    ctx.fillText(name, sx, sy + 17);
-  }
-
-  function drawBrushPreview2d(): void {
-    if (tool !== 'world' || brushSuppressed) return;
-    const at = hover ?? brushPos;
-    const half = brushPreview?.half ?? (brushCells() * SKETCH_CELL) / 2;
-    const pts = groundCircle(at[0], at[1], half);
-    poly(pts, 'rgba(7,10,9,0.38)', '#7fd1c1', 2.5);
-    if (brushPreview) {
-      ctx.globalAlpha = 0.82;
-      for (const s of brushPreview.shapes) {
-        const [x0, y1] = worldToScreen(at[0] + s.x0, at[1] + s.y1);
-        const [x1, y0] = worldToScreen(at[0] + s.x1, at[1] + s.y0);
-        const w = Math.max(1, x1 - x0), hgt = Math.max(1, y0 - y1);
-        ctx.fillStyle = s.color;
-        ctx.fillRect(x0, y1, w, hgt);
-        if (w > 3 && hgt > 3) {
-          ctx.strokeStyle = 'rgba(0,0,0,0.42)'; ctx.lineWidth = 1;
-          ctx.strokeRect(x0, y1, w, hgt);
-        }
-      }
-      ctx.globalAlpha = 1;
-    }
-    const info = WORLD_STYLES.find((s) => s.id === brushStyle) ?? WORLD_STYLES[0];
-    const [sx, sy] = worldToScreen(at[0], at[1] - half);
-    ctx.font = '600 11px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    const text = brushLoading ? `${info.label} · building preview…` : `${info.label} · ${Math.round(brushSizeMetres)} m`;
-    const w = ctx.measureText(text).width + 12;
-    ctx.fillStyle = 'rgba(10,14,12,0.84)'; ctx.fillRect(sx - w / 2, sy - 20, w, 18);
-    ctx.fillStyle = '#7fd1c1'; ctx.fillText(text, sx, sy - 5);
-  }
-
-  function drawEmpty(): void {
-    const route = studioRoute(state);
-    emptyEl.hidden = route.length > 0;
-    if (route.length) return;
-    emptyEl.replaceChildren(
-      h('div', { style: { fontSize: '20px', marginBottom: '6px' } }, 'Where does the player start?'),
-      h('div.hint', {}, 'Click the map. Then place a few objectives and an exit.'),
-    );
-  }
-
-  function draw2d(): void {
-    const c = cssSize();
-    ctx.fillStyle = '#141a12'; ctx.fillRect(0, 0, c.w, c.h);
-    if (!backdrop2d || !backdropBounds) buildBackdrop2d();
-    if (backdrop2d && backdropBounds) {
-      const [x0, y0] = worldToScreen(backdropBounds.minX, backdropBounds.maxY);
-      const [x1, y1] = worldToScreen(backdropBounds.maxX, backdropBounds.minY);
-      ctx.drawImage(backdrop2d, x0, y0, x1 - x0, y1 - y0);
-    }
-    drawGrid2d();
-    drawPlayable2d();
-    drawRoute();
-    drawSideBranches2d();
-    drawSpacePaths2d();
-    for (const p of state.places) drawPlace2d(p);
-    drawGhost();
-    drawBrushPreview2d();
-    drawSpaceProbe();
-    // scale bar: 50 m
-    const units = 50 / 0.01905;
-    const vb = viewBounds();
-    const [sx, sy] = worldToScreen(vb.minX + (vb.maxX - vb.minX) * 0.04, vb.minY + (vb.maxY - vb.minY) * 0.06);
-    const len = units * zoom;
-    if (len > 30 && len < c.w * 0.6) {
-      ctx.strokeStyle = '#ece9e2'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + len, sy); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(sx, sy - 5); ctx.lineTo(sx, sy + 5); ctx.moveTo(sx + len, sy - 5); ctx.lineTo(sx + len, sy + 5); ctx.stroke();
-      ctx.fillStyle = '#ece9e2'; ctx.font = '11px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-      ctx.fillText('50 m', sx + len / 2, sy - 7);
-    }
-  }
-
-  function draw(): void {
-    if (!boundsDrag) ensureSpace();
-    if (view !== '2d') {
-      overlay.update(state, selectedId, showScale, { bounds: playBounds(), space, spaceCanvas, spacePaths, showSpace: spaceOn });
-      return;
-    }
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw2d();
-    drawEmpty();
-  }
-
-  // ---------- interaction ----------
-  let drag: { id: string; dx: number; dy: number } | null = null;
-  let pan: { screen: Pt; center: Pt; moved: boolean; button: number } | null = null;
-
-  const eventPoint = (e: PointerEvent | WheelEvent): Pt => {
-    const r = canvas.getBoundingClientRect();
-    return [e.clientX - r.left, e.clientY - r.top];
-  };
-
-  const pickPlace = (screen: Pt): StudioPlace | null => {
-    let best: StudioPlace | null = null, bd = 24;
-    for (const p of state.places) {
-      const [sx, sy] = worldToScreen(p.x, p.y, view === '3d' ? 150 : 0);
-      const d = Math.hypot(sx - screen[0], sy - screen[1]);
-      if (d < bd) { bd = d; best = p; }
-    }
-    return best;
-  };
-
-  const select = (id: string | null, focus = false) => {
-    if (id && tool === 'world') { tool = 'select'; areaPreview.hide(); }
-    selectedId = id;
-    if (focus) {
-      const p = placeById(state, id);
-      if (p) {
-        if (view !== '2d') overlay.focus(p);
-        else { center = [p.x, p.y]; zoom = Math.max(zoom, 0.09); }
-      }
-    }
-    renderInspector();
-    renderStrip();
-    updateChrome();
-    draw();
-  };
-
-  const afterAdd = (p: StudioPlace) => {
-    selectedId = p.id;
-    if (p.kind === 'start') tool = 'place';
-    else if (p.kind === 'exit') tool = 'select';
-    renderInspector();
-    renderStrip();
-    updateChrome();
-    draw();
-  };
-
-  /** Arm a side objective: the next goal placed becomes an optional branch off `parentId`. */
-  const beginSide = (parentId: string) => {
-    sideParent = parentId;
-    tool = 'place';
-    renderRail();
-    renderStamps();
-    updateChrome();
-    draw();
-  };
-
-  const cancel = () => {
-    if (tool !== 'select' || sideParent) {
-      tool = 'select';
-      sideParent = null;
-    } else if (selectedId) {
-      selectedId = null;
-    } else return;
-    renderRail();
-    renderInspector();
-    renderStrip();
-    updateChrome();
-    draw();
-  };
-
-  const deleteSelected = () => {
-    if (!selectedId) return;
-    removePlace(state, selectedId);
-    selectedId = null;
-    renderInspector();
-    renderStrip();
-    updateChrome();
-    draw();
-  };
-
-  canvas.addEventListener('pointerdown', (e) => {
-    const point = eventPoint(e);
-    if (e.button === 0 && view === '2d' && playable) {
-      const h = handleAt(point);
-      if (h) {
-        boundsDrag = { handle: h, start: screenToWorld(point[0], point[1]), startBounds: { ...playable } };
-        canvas.setPointerCapture(e.pointerId);
+  // ---------- hologram ----------
+  const watch = new ResizeObserver(() => {
+    if (view && holoPane.clientWidth && holoPane.clientHeight) view.resize(holoPane.clientWidth, holoPane.clientHeight);
+  });
+  function ensureHolo(): void {
+    if (!view) {
+      try {
+        view = new HologramView();
+        view.canvas.className = 'mm-holo';
+        holoPane.replaceChildren(view.canvas);
+      } catch {
+        view = null;
+        holoPane.replaceChildren(h('div.ms-holo-fallback', {}, '3D preview unavailable (WebGL context limit). The field sheet still works.'));
         return;
       }
     }
-    if (e.button === 1 || e.button === 2) {
-      pan = { screen: point, center: [...center], moved: false, button: e.button };
-      canvas.setPointerCapture(e.pointerId);
-      return;
+    view.start();
+    if (holoPane.clientWidth && holoPane.clientHeight) view.resize(holoPane.clientWidth, holoPane.clientHeight);
+    view.show(layoutShapes(layout, grown), { palette: 'teal', height: 1.4, zones: true, spin: false, table: true });
+  }
+  function hideHolo(): void {
+    view?.dispose();
+    view = null;
+    holoPane.replaceChildren();
+  }
+
+  // ---------- drawing the sheet ----------
+  const ctx = canvas.getContext('2d')!;
+  const pointRadius = () => layout.size * 0.016;
+  const nextPointId = () => Math.max(0, ...layout.points.map((p) => p.id)) + 1;
+  const pointAt = ([x, y]: XY) => (layout.show.points ? layout.points.find((p) => Math.hypot(p.x - x, p.y - y) < pointRadius() * 1.6) : undefined);
+  const roadAt = ([x, y]: XY): Road | undefined => grown.roads.find((r) => lineDistance(r.pts, x, y) < Math.max(r.width / 2, pointRadius()));
+
+  function sheetInks() {
+    if (look === 'survey') return { red: '#a3241c', ink: '#34332f', halo: 'rgba(225,224,216,0.92)' };
+    if (look === 'field') return { red: '#8e2417', ink: '#3b2a16', halo: 'rgba(232,224,196,0.94)' };
+    return { red: '#a8261a', ink: '#3b2a16', halo: 'rgba(237,226,180,0.95)' };
+  }
+  function markerText(c: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'center'): void {
+    const inks = sheetInks();
+    c.save();
+    c.font = `bold ${size}px "Segoe Print", "Comic Sans MS", cursive`;
+    c.textAlign = align; c.textBaseline = 'middle'; c.lineJoin = 'round';
+    c.lineWidth = Math.max(3, size * 0.24); c.strokeStyle = inks.halo;
+    c.strokeText(text, x, y);
+    c.fillStyle = color; c.fillText(text, x, y);
+    c.restore();
+  }
+  function wobblyRing(c: CanvasRenderingContext2D, x: number, y: number, r: number, id: number, color: string, width: number, dash: number[] = []): void {
+    c.save(); c.strokeStyle = color; c.lineWidth = width; c.setLineDash(dash); c.lineCap = 'round';
+    for (let pass = 0; pass < 2; pass++) {
+      c.beginPath();
+      for (let n = 0; n <= 18; n++) {
+        const a = (n / 18) * Math.PI * 2 + pass, wob = 1 + (hash(id, n % 18, pass) - 0.5) * 0.1;
+        const px = x + Math.cos(a) * r * wob, py = y + Math.sin(a) * r * wob;
+        if (n) c.lineTo(px, py); else c.moveTo(px, py);
+      }
+      c.closePath(); c.stroke();
     }
+    c.restore();
+  }
+
+  function paintMissionOverlay(): void {
+    const s = canvas.width;
+    const [cx, cy] = mapCenter();
+    const k = s / mapSpan();
+    const to = (x: number, y: number): [number, number] => [s / 2 + (x - cx) * k, s / 2 - (y - cy) * k];
+    const inks = sheetInks();
+    const main = mainRoute(state).filter((p) => p.kind === 'goal' && !p.optional);
+    const num = new Map(main.map((p, i) => [p.id, String(i + 1).padStart(2, '0')]));
+    for (const p of state.places) {
+      const [x, y] = to(p.x, p.y);
+      if (p.kind === 'goal') {
+        const beat = beatInfoFor(p);
+        const optional = !!p.optional;
+        if (look === 'survey') {
+          ctx.save(); ctx.fillStyle = 'rgba(225,224,216,0.86)'; ctx.beginPath(); ctx.arc(x, y, 26, 0, 7); ctx.fill(); ctx.restore();
+          wobblyRing(ctx, x, y, 26, seedFrom(p.id) + 1, inks.red, 3.4);
+          if (selectedPlace === p.id) wobblyRing(ctx, x, y, 32, seedFrom(p.id) + 3, 'rgba(168,38,26,0.95)', 3.2, [10, 7]);
+          markerText(ctx, 'λ', x, y - 2, 36, inks.red);
+          const label = `${num.get(p.id) ?? 'OPT'} ${p.name || beat.label}`.toUpperCase();
+          markerText(ctx, label, x, y - 42, 26, inks.red);
+        } else {
+          layoutPictogram(ctx, BEAT_ICON_FILL[beat.id], x, y - 10, 1.1);
+          if (selectedPlace === p.id) wobblyRing(ctx, x, y, 34, seedFrom(p.id) + 3, 'rgba(168,38,26,0.95)', 3.2, [10, 7]);
+          const label = `${num.get(p.id) ?? 'OPT'} · ${p.name || beat.label}`;
+          markerText(ctx, label, x, y + 38, 25, inks.red);
+          if (optional) markerText(ctx, beat.label.toUpperCase(), x, y - 38, 20, inks.ink);
+        }
+        // (Scout points: small numbered circles tied to this objective, no radius footprint.)
+        for (let i = 0; i < (p.scoutPoints?.length ?? 0); i++) {
+          const [sx, sy] = to(p.scoutPoints![i][0], p.scoutPoints![i][1]);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(163,36,28,0.55)'; ctx.lineWidth = 1.6; ctx.setLineDash([7, 6]);
+          ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(sx, sy); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = 'rgba(237,226,180,0.96)';
+          ctx.beginPath(); ctx.arc(sx, sy, 13, 0, 7); ctx.fill();
+          ctx.strokeStyle = inks.red; ctx.lineWidth = 2.4; ctx.stroke();
+          ctx.restore();
+          markerText(ctx, String(i + 1), sx, sy - 1, 16, inks.red);
+        }
+        continue;
+      }
+      if (p.kind === 'enemy') {
+        wobblyRing(ctx, x, y, 34, seedFrom(p.id), 'rgba(163,36,28,0.78)', 3.2, [10, 8]);
+        if (selectedPlace === p.id) wobblyRing(ctx, x, y, 41, seedFrom(p.id) + 2, 'rgba(168,38,26,0.95)', 4.6, [16, 10]);
+        markerText(ctx, '!', x, y - 3, 36, inks.red);
+        markerText(ctx, `${effectiveGuards(state, p)} GUARDS`, x, y + 48, 22, inks.red);
+        continue;
+      }
+      if (look === 'survey') {
+        ctx.save(); ctx.fillStyle = 'rgba(225,224,216,0.85)'; ctx.beginPath(); ctx.arc(x, y, 32, 0, 7); ctx.fill(); ctx.restore();
+        wobblyRing(ctx, x, y, 32, seedFrom(p.id), inks.red, 3.8);
+        if (selectedPlace === p.id) wobblyRing(ctx, x, y, 39, seedFrom(p.id) + 2, 'rgba(168,38,26,0.95)', 4.6, [16, 10]);
+        markerText(ctx, 'λ', x, y - 2, 44, inks.red);
+        markerText(ctx, p.kind === 'start' ? 'START' : 'EXTRACTION', x, y - 52, 28, inks.red);
+      } else {
+        ctx.save(); ctx.fillStyle = p.kind === 'start' ? 'rgba(34,70,120,0.13)' : 'rgba(150,30,30,0.13)';
+        ctx.beginPath(); ctx.arc(x, y - 8, 32, 0, 7); ctx.fill(); ctx.restore();
+        if (selectedPlace === p.id) wobblyRing(ctx, x, y, 36, seedFrom(p.id) + 2, 'rgba(168,38,26,0.95)', 4.6, [16, 10]);
+        layoutPictogram(ctx, 'base', x, y - 10, 1.5);
+        markerText(ctx, p.kind === 'start' ? 'Start' : 'Extraction', x, y + 44, 28, inks.red);
+      }
+    }
+    if (surveyOn) drawSurveyOverlay(ctx, s);
+  }
+
+  function drawSurveyOverlay(c: CanvasRenderingContext2D, s: number): void {
+    const sv = missionSurvey(state);
+    const x = 22, y = 22, w = 420;
+    const cats: { id: keyof typeof sv.mix; label: string; color: string }[] = [
+      { id: 'combat', label: 'Combat', color: '#a34a2a' },
+      { id: 'traverse', label: 'Traverse', color: '#3f6f9f' },
+      { id: 'explore', label: 'Explore', color: '#3d8078' },
+      { id: 'story', label: 'Story', color: '#8a4b9e' },
+      { id: 'hub', label: 'Hub', color: '#a8852a' },
+    ];
+    const rows = sv.beats.length + sv.warnings.length + 4;
+    const hgt = Math.min(78 + rows * 24, s - 44);
+    c.save();
+    c.fillStyle = 'rgba(52,36,18,0.28)'; c.fillRect(x + 7, y + 7, w, hgt);
+    c.fillStyle = 'rgba(235,225,193,0.96)'; c.strokeStyle = '#5a3a1e'; c.lineWidth = 2;
+    c.fillRect(x, y, w, hgt); c.strokeRect(x + 0.5, y + 0.5, w - 1, hgt - 1);
+    c.textAlign = 'left'; c.textBaseline = 'top';
+    c.fillStyle = '#8e2417'; c.font = 'bold 20px "Segoe Print", "Comic Sans MS", cursive';
+    c.fillText(`Survey · ~${sv.minutes} min · ${sv.beats.length} beats`, x + 14, y + 12);
+    let by = y + 42;
+    const total = Math.max(1, cats.reduce((n, k) => n + sv.mix[k.id], 0));
+    let bx = x + 14;
+    for (const cat of cats) {
+      const bw = Math.round((sv.mix[cat.id] / total) * (w - 28));
+      if (bw > 0) { c.fillStyle = cat.color; c.fillRect(bx, by, bw, 10); bx += bw; }
+    }
+    by += 18;
+    c.font = 'bold 15px "Courier New", monospace';
+    for (const cat of cats) {
+      c.fillStyle = cat.color; c.fillRect(x + 14, by + 4, 10, 10);
+      c.fillStyle = '#3b2a16';
+      c.fillText(`${cat.label} ${Math.round((sv.mix[cat.id] / total) * 100)}%`, x + 32, by);
+      by += 24;
+      if (by > y + hgt - 54) break;
+    }
+    c.font = '15px "Courier New", monospace';
+    for (const b of sv.beats.slice(0, 7)) {
+      if (by > y + hgt - 24) break;
+      c.fillStyle = b.color; c.fillRect(x + 14, by + 4, 10, 10);
+      c.fillStyle = '#3b2a16';
+      c.fillText(`${b.optional ? 'OPT ' : ''}${b.label} · ${b.name}`, x + 32, by);
+      by += 24;
+    }
+    c.restore();
+  }
+
+  function paintNow(): void {
+    if (scoutPlacingId) {
+      const sp = state.places.find((p) => p.id === scoutPlacingId);
+      const target = sp ? (presetOf(beatInfoFor(sp).id, sp.preset).scoutPoints ?? 3) : 3;
+      const count = sp?.scoutPoints?.length ?? 0;
+      hint.textContent = `Click the sheet to place scout point ${Math.min(count + 1, target)} of ${target}.`;
+    } else if (placePoint === 'start') hint.textContent = 'Click the sheet to place the player Start.';
+    else if (placePoint === 'exit') hint.textContent = 'Click the sheet to place the Extraction point.';
+    else if (placePoint === 'enemy') hint.textContent = 'Click the sheet to add a hostile guard group.';
+    else if (placeBeat) hint.textContent = `Click the sheet to place the ${BEAT_INFO[placeBeat].label} beat.`;
+    else hint.textContent = HINTS[tool];
+    const picks = tool === 'move' || tool === 'draw';
+    const over = tool === 'move' && !drag && cursor && !placePoint && !placeBeat && !scoutPlacingId && !pointAt(cursor) ? roadAt(cursor) : undefined;
+    const paintLayout: Layout = { ...layout, show: { ...layout.show, points: false } };
+    drawLayout(ctx, paintLayout, grown, {
+      look,
+      selected: selected ?? undefined,
+      road: road ?? over?.key,
+      hover: picks && !drag && cursor && !over ? areaAt(layout, ...cursor).id || undefined : undefined,
+      lasso: drag?.what === 'lasso' ? drag.pts : undefined,
+      brush: cursor && !placePoint && !placeBeat && !scoutPlacingId && (tool === 'brush' || tool === 'erase') ? { x: cursor[0], y: cursor[1], r: brush, erase: tool === 'erase' } : null,
+    });
+    paintMissionOverlay();
+  }
+
+  // ---------- after a change ----------
+  let queued = 0;
+  const regrow = () => {
+    if (queued) return;
+    queued = requestAnimationFrame(() => {
+      queued = 0;
+      grown = grow(layout);
+      paintNow();
+      if (!drag && in3d) {
+        if (!view) ensureHolo();
+        else view.show(layoutShapes(layout, grown), { palette: 'teal', height: 1.4, zones: true, spin: false, table: true });
+      }
+    });
+  };
+  const remember = () => { past.push(cloneLayout(layout)); if (past.length > 60) past.shift(); future.length = 0; };
+  const changed = () => {
+    regrow();
+    renderBar();
+    renderSide();
+    updateChrome();
+  };
+  const step = (from: Layout[], to: Layout[]) => {
+    const l = from.pop();
+    if (!l) return;
+    to.push(cloneLayout(layout));
+    layout = l;
+    selected = null; road = null;
+    changed();
+  };
+
+  // ---------- pointer interactions (same mechanics as the Layout Creator) ----------
+  const at = (e: PointerEvent | MouseEvent | WheelEvent): XY => {
+    const r = canvas.getBoundingClientRect();
+    return [((e.clientX - r.left) / r.width - 0.5) * layout.size, (0.5 - (e.clientY - r.top) / r.height) * layout.size];
+  };
+
+  function pickPlaceAt(p: XY): StudioPlace | null {
+    const [wx, wy] = layoutToWorld(p[0], p[1]);
+    const px = canvas.width / mapSpan();
+    let best: StudioPlace | null = null, bd = Infinity;
+    for (const place of state.places) {
+      const d = Math.hypot(place.x - wx, place.y - wy);
+      const reach = Math.max(place.kind === 'goal' ? place.radius : place.radius * 0.8, 18 / px);
+      if (d <= reach && d < bd) { bd = d; best = place; }
+    }
+    return best;
+  }
+
+  function placeMissionPointAt(p: XY): void {
+    const world = layoutToWorld(p[0], p[1]);
+    if (!placePoint) return;
+    const kind = placePoint;
+    const place = addPlace(state, kind, world);
+    selectedPlace = place.id;
+    selected = null;
+    placePoint = null;
+    missionPanel = null; rightTab = 'inspector'; surveyOn = false;
+    renderBar(); renderSide(); updateChrome(); paintNow();
+  }
+
+  function placeBeatAt(p: XY): void {
+    if (!placeBeat) return;
+    const world = layoutToWorld(p[0], p[1]);
+    const info = BEAT_INFO[placeBeat];
+    const prevMain = state.places.filter((q) => q.kind === 'goal' && !q.optional).pop();
+    const optional = placeOptional;
+    const place = addPlace(state, 'goal', world, info.goal, undefined, placeBeat);
+    place.radius = PLACED_RADIUS[placeBeat];
+    place.guards = info.guards;
+    if (optional) {
+      place.optional = true;
+      place.parent = prevMain?.id;
+    }
+    fillDialogue(state, place);
+    selectedPlace = place.id;
+    selected = null;
+    placeBeat = null;
+    placeOptional = false;
+    scoutPlacingId = null;
+    missionPanel = null; rightTab = 'inspector'; surveyOn = false;
+    renderBar(); renderSide(); updateChrome(); paintNow();
+  }
+
+  function placeScoutPointAt(p: XY): void {
+    const place = scoutPlacingId ? state.places.find((q) => q.id === scoutPlacingId) : undefined;
+    if (!place) { scoutPlacingId = null; return; }
+    const world = layoutToWorld(p[0], p[1]);
+    const target = place.scoutPointGoal ?? presetOf(beatInfoFor(place).id, place.preset).scoutPoints ?? 3;
+    const next: [number, number] = [Math.round(world[0]), Math.round(world[1])];
+    place.scoutPoints = [...(place.scoutPoints ?? []), next].slice(0, target);
+    if ((place.scoutPoints?.length ?? 0) >= target) scoutPlacingId = null;
+    renderBar(); renderSide(); updateChrome(); paintNow();
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
-    const world = screenToWorld(point[0], point[1]);
-    if (tool === 'world') {
-      commitBrushAt(world[0], world[1], groundAt(world[0], world[1]), point);
-      return;
+    const p = at(e);
+    canvas.setPointerCapture(e.pointerId);
+    if (scoutPlacingId) { placeScoutPointAt(p); return; }
+    if (placePoint) { placeMissionPointAt(p); return; }
+    if (placeBeat) { placeBeatAt(p); return; }
+    const world = layoutToWorld(p[0], p[1]);
+    if (tool === 'move') {
+      const mp = pickPlaceAt(p);
+      if (mp) {
+        selected = null; road = null; selectedPlace = mp.id;
+        missionPanel = null; rightTab = 'inspector'; surveyOn = false;
+        drag = { what: 'place', place: mp, dx: mp.x - world[0], dy: mp.y - world[1] };
+        renderBar(); renderSide(); paintNow();
+        return;
+      }
     }
-    if (tool === 'select') {
-      const p = pickPlace(point);
-      if (p) {
-        selectedId = p.id;
-        drag = { id: p.id, dx: p.x - world[0], dy: p.y - world[1] };
-        canvas.setPointerCapture(e.pointerId);
-        canvas.style.cursor = 'grabbing';
-        renderInspector(); renderStrip(); updateChrome(); draw();
-      } else select(null);
-      return;
+    remember();
+    road = null;
+    selectedPlace = null;
+    missionPanel = null; surveyOn = false; rightTab = '3d';
+    const point = pointAt(p);
+    if (tool === 'draw') drag = { what: 'lasso', pts: [p] };
+    else if (tool === 'brush' || tool === 'erase') {
+      const id = tool === 'erase' ? 0 : strokeArea(layout, kind, p[0], p[1], brush, seed());
+      paint(layout, id, p, p, brush);
+      selected = id || null;
+      drag = { what: 'brush', id, last: p };
+    } else if (point) {
+      selected = null;
+      drag = { what: 'point', point, was: point.auto };
+    } else {
+      const r = roadAt(p), a = r ? undefined : areaAt(layout, ...p);
+      selected = a?.id || null;
+      road = r?.key ?? null;
+      drag = r ? { what: 'road', key: r.key, moved: false } : a?.id ? { what: 'area', id: a.id, from: p, was: cloneLayout(layout), moved: false } : null;
+      if (!drag) past.pop();
     }
-    if (tool === 'erase') {
-      const p = pickPlace(point);
-      if (p) { removePlace(state, p.id); if (selectedId === p.id) selectedId = null; renderInspector(); renderStrip(); updateChrome(); draw(); }
-      return;
-    }
-    const kind = tool === 'place' ? 'goal' : tool;
-    const p = addPlace(state, kind, [world[0], world[1]], kind === 'goal' ? armedGoal : undefined);
-    if (sideParent && p.kind === 'goal') {
-      p.optional = true;
-      p.parent = sideParent;
-      sideParent = null;
-    }
-    afterAdd(p);
+    renderSide();
+    updateChrome();
+    regrow();
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    const point = eventPoint(e);
-    if (boundsDrag) {
-      const world = screenToWorld(point[0], point[1]);
-      const dx = world[0] - boundsDrag.start[0], dy = world[1] - boundsDrag.start[1];
-      const b = { ...boundsDrag.startBounds };
-      const snap = SKETCH_CELL, minSide = 16 * SKETCH_CELL, maxSide = 160 * SKETCH_CELL;
-      if (boundsDrag.handle.includes('w')) b.minX = Math.round((b.minX + dx) / snap) * snap;
-      if (boundsDrag.handle.includes('e')) b.maxX = Math.round((b.maxX + dx) / snap) * snap;
-      if (boundsDrag.handle.includes('s')) b.minY = Math.round((b.minY + dy) / snap) * snap;
-      if (boundsDrag.handle.includes('n')) b.maxY = Math.round((b.maxY + dy) / snap) * snap;
-      if (b.maxX - b.minX < minSide) { if (boundsDrag.handle.includes('w')) b.minX = b.maxX - minSide; else b.maxX = b.minX + minSide; }
-      if (b.maxY - b.minY < minSide) { if (boundsDrag.handle.includes('s')) b.minY = b.maxY - minSide; else b.maxY = b.minY + minSide; }
-      if (b.maxX - b.minX > maxSide) { if (boundsDrag.handle.includes('w')) b.minX = b.maxX - maxSide; else b.maxX = b.minX + maxSide; }
-      if (b.maxY - b.minY > maxSide) { if (boundsDrag.handle.includes('s')) b.minY = b.maxY - maxSide; else b.maxY = b.minY + maxSide; }
-      setPlayable(b);
-      draw();
+    const p = at(e);
+    cursor = p;
+    if (!drag) { paintNow(); return; }
+    if (drag.what === 'place') {
+      const world = layoutToWorld(p[0], p[1]);
+      drag.place.x = Math.round(clampNum(world[0] + drag.dx, bounds.minX, bounds.maxX) / 16) * 16;
+      drag.place.y = Math.round(clampNum(world[1] + drag.dy, bounds.minY, bounds.maxY) / 16) * 16;
+      paintNow();
       return;
     }
-    if (pan) {
-      const world = screenToWorld(point[0], point[1]);
-      const startWorld = screenToWorld(pan.screen[0], pan.screen[1]);
-      if (Math.hypot(point[0] - pan.screen[0], point[1] - pan.screen[1]) > 3) pan.moved = true;
-      center = [pan.center[0] + (startWorld[0] - world[0]), pan.center[1] + (startWorld[1] - world[1])];
-      draw();
+    const half = layout.size / 2 - 64, clampIn = (v: number) => Math.max(-half, Math.min(half, v));
+    if (drag.what === 'lasso') {
+      const last = drag.pts[drag.pts.length - 1];
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) > CELL / 2) drag.pts.push(p);
+      paintNow();
       return;
     }
-    if (drag) {
-      const world = screenToWorld(point[0], point[1]);
-      const p = placeById(state, drag.id);
-      if (p) { p.x = Math.round((world[0] + drag.dx) / 16) * 16; p.y = Math.round((world[1] + drag.dy) / 16) * 16; draw(); }
-      return;
+    if (drag.what === 'point') {
+      drag.point.x = clampIn(p[0]); drag.point.y = clampIn(p[1]); drag.point.auto = false;
+    } else if (drag.what === 'road') {
+      drag.moved = true;
+      setRoad(layout, drag.key, { via: [clampIn(p[0]), clampIn(p[1])] });
+    } else if (drag.what === 'brush') {
+      paint(layout, drag.id, drag.last, p, brush);
+      drag.last = p;
+    } else {
+      drag.moved = true;
+      layout = moveArea(drag.was, drag.id, p[0] - drag.from[0], p[1] - drag.from[1]);
     }
-    hover = screenToWorld(point[0], point[1]);
-    if (tool === 'world') {
-      if (brushSuppressed && brushCommitScreen && Math.hypot(point[0] - brushCommitScreen[0], point[1] - brushCommitScreen[1]) > 6) {
-        brushSuppressed = false;
-        brushCommitScreen = null;
-      }
-      if (!brushSuppressed) {
-        ensureBrushPreview();
-        setBrushPosition(hover[0], hover[1], groundAt(hover[0], hover[1]));
-        if (brushPreview && view !== '2d') areaPreview.show();
-      }
-    }
-    const h = handleAt(point);
-    if (h) canvas.style.cursor = h === 'n' || h === 's' ? 'ns-resize' : h === 'e' || h === 'w' ? 'ew-resize' : 'nwse-resize';
-    else canvas.style.cursor = tool === 'select' ? 'default' : tool === 'erase' ? 'not-allowed' : 'crosshair';
-    draw();
+    regrow();
   });
 
-  canvas.addEventListener('pointerup', (e) => {
-    if (boundsDrag) {
-      boundsDrag = null;
-      spaceDirty = true;
-      renderInspector();
-      updateChrome();
-      draw();
-      return;
-    }
-    if (pan) {
-      const point = eventPoint(e);
-      const wasPan = pan;
-      pan = null;
-      if (wasPan.button === 2 && !wasPan.moved) {
-        const p = pickPlace(point);
-        if (p) {
-          removePlace(state, p.id);
-          if (selectedId === p.id) selectedId = null;
-          renderInspector(); renderStrip(); updateChrome(); draw();
-        } else if (tool !== 'select' || sideParent || selectedId) {
-          tool = 'select'; sideParent = null; selectedId = null;
-          renderRail(); renderInspector(); renderStrip(); updateChrome(); draw();
-        }
-      }
-      return;
-    }
-    if (drag) { drag = null; renderStrip(); renderInspector(); canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair'; }
-  });
+  const clampNum = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-  // In 3D the Studio lets the real map receive the cursor: raycast the map, move the real brush preview and place
-  // on left click. Camera controls still own right/middle drag.
-  const dom3d = editor.renderer.domElement;
-  const pick3d = (e: PointerEvent): Vector3 | null => {
-    const hit = editor.world.raycast(editor.raycaster(editor.ndcFromEvent(e)));
-    return hit ? hit.point : null;
+  const release = () => {
+    if (!drag) return;
+    const done = drag;
+    drag = null;
+    if (done.what === 'place') {
+      renderSide(); updateChrome(); paintNow();
+      return;
+    }
+    if (done.what === 'lasso') {
+      const a = drawArea(layout, kind, done.pts, seed());
+      if (a) {
+        selected = a.id;
+      } else {
+        past.pop();
+        selected = areaAt(layout, ...done.pts[0]).id || null;
+        regrow(); renderBar(); renderSide(); updateChrome();
+        return;
+      }
+    }
+    if ((done.what === 'road' || done.what === 'area') && !done.moved) past.pop();
+    if (done.what === 'point' && done.was) {
+      // (Leaving a point where it was keeps it automatic.)
+    }
+    if (done.what === 'brush' || done.what === 'area' || done.what === 'lasso') {
+      tidy(layout);
+      if (selected !== null && !areaById(layout, selected)) selected = null;
+      placePoints(layout);
+    }
+    changed();
   };
-  dom3d.addEventListener('pointermove', (e) => {
-    if (backdrop.hidden || view === '2d' || tool !== 'world') return;
-    if (brushSuppressed && brushCommitScreen && Math.hypot(e.clientX - brushCommitScreen[0], e.clientY - brushCommitScreen[1]) > 6) {
-      brushSuppressed = false;
-      brushCommitScreen = null;
-    }
-    if (brushSuppressed) return;
-    const p = pick3d(e);
-    if (!p) return;
-    ensureBrushPreview();
-    setBrushPosition(p.x, p.y, groundAt(p.x, p.y));
-    if (brushPreview) areaPreview.show();
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('pointerleave', () => { cursor = null; if (!drag) paintNow(); });
+  canvas.addEventListener('dblclick', (e) => {
+    if (tool !== 'move' || !layout.show.points) return;
+    remember();
+    const [x, y] = at(e);
+    const pt: Point = { id: nextPointId(), kind: 'capture', x, y, auto: false };
+    layout.points.push(pt);
+    layout.flags = layout.points.filter((q) => q.kind === 'capture').length;
+    changed();
   });
-  dom3d.addEventListener('pointerdown', (e) => {
-    if (backdrop.hidden || view === '2d' || tool !== 'world' || e.button !== 0) return;
-    const p = pick3d(e);
-    if (!p) return;
+  canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    e.stopImmediatePropagation();
-    commitBrushAt(p.x, p.y, groundAt(p.x, p.y), [e.clientX, e.clientY]);
-  }, true);
-
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    const p = pointAt(at(e));
+    if (!p || p.kind !== 'capture') return;
+    remember();
+    layout.points = layout.points.filter((q) => q !== p);
+    for (const q of layout.points) q.auto = false;
+    layout.flags = layout.points.filter((q) => q.kind === 'capture').length;
+    changed();
+  });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const point = eventPoint(e);
-    const before = screenToWorld(point[0], point[1]);
-    zoom = clamp(zoom * (e.deltaY > 0 ? 1 / 1.15 : 1.15), 0.004, 4);
-    const after = screenToWorld(point[0], point[1]);
-    center = [center[0] + (before[0] - after[0]), center[1] + (before[1] - after[1])];
-    draw();
+    if (tool === 'brush' || tool === 'erase') brush = Math.max(300, Math.min(2400, brush * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+    paintNow();
   }, { passive: false });
 
-  window.addEventListener('keydown', (e) => {
+  // ---------- window chrome ----------
+  const button = (label: string, title: string, run: () => void, on = false) => {
+    const b = h('button', { title, onclick: run }, label);
+    b.classList.toggle('active', on);
+    return b;
+  };
+  const slider = (label: string, min: number, max: number, value: number, set: (v: number) => void) => {
+    const input = h('input', { type: 'range', min: String(min), max: String(max), step: '5', value: String(Math.round(value)) }) as HTMLInputElement;
+    let before = false;
+    input.oninput = () => { if (!before) { remember(); before = true; } set(Number(input.value)); regrow(); };
+    input.onchange = () => { before = false; changed(); };
+    return h('label.layout-slider', {}, h('span', {}, label), input);
+  };
+  const layoutSection = (title: string, ...rows: (HTMLElement | null)[]) =>
+    h('div.layout-section', {}, h('b', {}, title), ...rows.filter((x): x is HTMLElement => !!x));
+  const field = (label: string, control: HTMLElement, hint?: string) =>
+    h('div.ms-field', {}, h('label', {}, label), control, hint ? h('div.hint', {}, hint) : null);
+
+  function pickTool(id: Tool): void {
+    tool = id;
+    placePoint = null;
+    placeBeat = null;
+    placeOptional = false;
+    scoutPlacingId = null;
+    beatPicker = null;
+    addMenuOpen = false;
+    if (id !== 'move') road = null;
+    if (id === 'erase') { selected = null; }
+    renderBar();
+    renderSide();
+    updateChrome();
+    paintNow();
+  }
+
+  function setPlaceMode(mode: PointMode): void {
+    placePoint = placePoint === mode ? null : mode;
+    placeBeat = null;
+    placeOptional = false;
+    scoutPlacingId = null;
+    beatPicker = null;
+    addMenuOpen = false;
+    if (placePoint) {
+      tool = 'move'; road = null; selected = null;
+      selectedPlace = null; missionPanel = null; rightTab = 'inspector'; surveyOn = false;
+    }
+    renderBar();
+    renderSide();
+    updateChrome();
+    paintNow();
+  }
+
+  /** Layout Creator fillings: these only paint the map terrain, never mission beats. */
+  function fillSection(a: Area | undefined): HTMLElement {
+    const active = a ? a.fill : kind;
+    return layoutSection(a ? 'Fill this area with' : 'Draw with',
+      h('div.layout-fills', {}, ...FILLS.map((f) => {
+        const on = active === f.id;
+        const btn = h('button.layout-fill', {
+          title: f.label,
+          onclick: () => {
+            if (a && a.fill !== f.id) {
+              remember(); refill(a, f.id); changed();
+            } else {
+              kind = f.id;
+              if (tool === 'move' || tool === 'erase') pickTool('draw');
+              else { renderSide(); renderBar(); paintNow(); }
+            }
+          },
+        }, fillPicture(f.id, look), h('span', {}, f.label));
+        btn.classList.toggle('active', on);
+        return btn;
+      })),
+      h('p.hint', {}, a
+        ? 'Pick a picture to change what fills this terrain area.'
+        : placeBeat ? `Click the sheet to place the ${BEAT_INFO[placeBeat].label} beat.`
+        : placePoint ? 'Click the sheet to place the mission marker.'
+        : 'These fill the map terrain. Use Mission beats below to place objectives.'));
+  }
+
+  function selectMissionPlace(id: string | null): void {
+    selectedPlace = id;
+    selected = null; road = null; placePoint = null; placeBeat = null;
+    scoutPlacingId = null;
+    addMenuOpen = false; beatPicker = null;
+    if (id) { missionPanel = null; rightTab = 'inspector'; surveyOn = false; }
+    else if (!missionPanel) rightTab = '3d';
+    renderBar();
+    renderSide();
+    updateChrome();
+    paintNow();
+  }
+
+  function beatChoiceButtons(placed?: StudioPlace, optionalPlacement = false): HTMLElement[] {
+    const activeBeat: BeatKind | null = placed?.kind === 'goal' ? beatInfoFor(placed).id : placeBeat;
+    return BEAT_ORDER.map((id) => {
+      const b = BEAT_INFO[id];
+      const on = activeBeat === id;
+      return h(btn('button.ms-dock-beat', on), {
+        title: `${b.label} — ${b.hint}`,
+        onclick: () => {
+          if (placed?.kind === 'goal') {
+            applyPresetToPlace(state, placed, id);
+            placed.radius = PLACED_RADIUS[id];
+            placed.message = ''; placed.dialogue = {};
+            fillDialogue(state, placed);
+            placeBeat = null;
+            scoutPlacingId = null;
+            renderBar(); renderSide(); updateChrome(); paintNow();
+          } else {
+            placeBeat = placeBeat === id && !placeOptional ? null : id;
+            placeOptional = optionalPlacement;
+            placePoint = null;
+            scoutPlacingId = null;
+            beatPicker = null;
+            addMenuOpen = false;
+            selected = null; selectedPlace = null; missionPanel = null; surveyOn = false;
+            rightTab = 'inspector';
+            tool = 'move';
+            renderBar(); renderSide(); updateChrome(); paintNow();
+          }
+        },
+      }, h('span.ms-beat-icon', { style: { background: b.color } }, b.icon), h('span', {}, b.label));
+    });
+  }
+
+  function storyPanel(p: StudioPlace): HTMLElement {
+    const speaker = h('input', { value: p.speaker ?? 'Commander', placeholder: 'Commander' }) as HTMLInputElement;
+    speaker.addEventListener('input', () => { p.speaker = speaker.value; });
+    const slotField = (slot: DialogueSlot, label: string, placeholder: string) => {
+      const ta = h('textarea', { rows: 2, placeholder }) as HTMLTextAreaElement;
+      ta.value = slot === 'start' ? (p.message ?? '') : (p.dialogue?.[slot] ?? '');
+      ta.addEventListener('input', () => {
+        if (slot === 'start') p.message = ta.value;
+        else { p.dialogue ??= {}; p.dialogue[slot] = ta.value; }
+      });
+      return field(label, ta);
+    };
+    return layoutSection('Story & dialogue',
+      field('Speaker', speaker),
+      slotField('approach', 'On approach', 'Radio line before the player reaches the beat'),
+      slotField('start', 'On start', 'Message when the beat begins'),
+      slotField('escalate', 'On escalation', 'Reinforcements, timer or twist line'),
+      slotField('success', 'On success', 'Line when the beat is completed'),
+      slotField('failure', 'On failure', 'Line if the player fails or pulls back'),
+      h('div.layout-row', {},
+        button('Reroll lines', 'Regenerate dialogue lines', () => {
+          p.message = ''; p.dialogue = {};
+          fillDialogue(state, p, Math.floor(Math.random() * 5) + 1);
+          renderSide(); paintNow();
+        }),
+        p.kind === 'goal' ? button('Reroll beat', 'Reroll name, guards and dialogue', () => { rerollBeat(state, p); renderSide(); paintNow(); }) : null));
+  }
+
+  function applyGoalOrder(fromId: string, toId: string, after = false): boolean {
+    if (fromId === toId) return false;
+    const main = state.places.filter((p) => p.kind === 'goal' && !p.optional);
+    const from = main.findIndex((p) => p.id === fromId);
+    const targetIndex = main.findIndex((p) => p.id === toId);
+    if (from < 0 || targetIndex < 0) return false;
+    const target = main[targetIndex];
+    const [moved] = main.splice(from, 1);
+    let at = main.indexOf(target);
+    if (after) at += 1;
+    if (at === from) return false;
+    main.splice(at, 0, moved);
+    const start = state.places.find((p) => p.kind === 'start');
+    const exit = state.places.find((p) => p.kind === 'exit');
+    const goals = state.places.filter((p) => p.kind === 'goal' && p.optional);
+    const others = state.places.filter((p) => p.kind === 'enemy');
+    state.places = [start, ...main, ...goals, exit, ...others].filter((p): p is StudioPlace => !!p);
+    return true;
+  }
+
+  /** Reorder the sequence while animating every card from its old position to its new one. */
+  function animateSequenceChange(mutate: () => void): void {
+    const before = new Map<string, DOMRect>();
+    for (const el of dock.querySelectorAll<HTMLElement>('.ms-seq-card[data-place-id]')) {
+      before.set(el.dataset.placeId!, el.getBoundingClientRect());
+    }
+    mutate();
+    renderDock();
+    for (const el of dock.querySelectorAll<HTMLElement>('.ms-seq-card[data-place-id]')) {
+      const old = before.get(el.dataset.placeId!);
+      if (!old) continue;
+      const now = el.getBoundingClientRect();
+      const dx = old.left - now.left, dy = old.top - now.top;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        el.animate(
+          [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }],
+          { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
+        );
+      }
+    }
+  }
+
+  function beginPlaceSort(e: PointerEvent, place: StudioPlace, card: HTMLElement): void {
+    if (e.button !== 0) return;
+    const rect = card.getBoundingClientRect();
+    const stateSort: {
+      id: string; card: HTMLElement; startX: number; startY: number; offsetX: number; offsetY: number;
+      width: number; height: number; active: boolean; lastTarget: string | null; float?: HTMLElement;
+    } = {
+      id: place.id, card,
+      startX: e.clientX, startY: e.clientY,
+      offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top,
+      width: rect.width, height: rect.height,
+      active: false,
+      lastTarget: null,
+    };
+
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - stateSort.startX, dy = ev.clientY - stateSort.startY;
+      if (!stateSort.active) {
+        if (Math.hypot(dx, dy) < 5) return;
+        stateSort.active = true;
+        dragSequenceId = stateSort.id;
+        document.body.classList.add('ms-sorting');
+        card.classList.add('dragging');
+        const clone = card.cloneNode(true) as HTMLElement;
+        clone.classList.remove('selected', 'dragging');
+        clone.classList.add('ms-seq-float');
+        clone.style.width = stateSort.width + 'px';
+        clone.style.height = stateSort.height + 'px';
+        clone.style.left = rect.left + 'px';
+        clone.style.top = rect.top + 'px';
+        document.body.append(clone);
+        stateSort.float = clone;
+      }
+      ev.preventDefault();
+      if (stateSort.float) stateSort.float.style.transform = `translate(${dx}px, ${dy}px) rotate(1.2deg)`;
+      // (Snap to the neighbouring main objective once the pointer reaches its card; no long drag needed.)
+      const others = [...dock.querySelectorAll<HTMLElement>('.ms-seq-card.goal[data-place-id]')].filter((el) => el.dataset.placeId !== stateSort.id);
+      let hit: HTMLElement | null = null, best = Infinity;
+      for (const el of others) {
+        const r = el.getBoundingClientRect();
+        const padX = 24, padY = 14;
+        if (ev.clientX < r.left - padX || ev.clientX > r.right + padX || ev.clientY < r.top - padY || ev.clientY > r.bottom + padY) continue;
+        const d = Math.abs(ev.clientX - (r.left + r.width / 2));
+        if (d < best) { best = d; hit = el; }
+      }
+      if (!hit) { stateSort.lastTarget = null; return; }
+      const targetId = hit.dataset.placeId!;
+      if (targetId === stateSort.lastTarget) return;
+      const mainIds = state.places.filter((p) => p.kind === 'goal' && !p.optional).map((p) => p.id);
+      const from = mainIds.indexOf(stateSort.id), to = mainIds.indexOf(targetId);
+      if (from < 0 || to < 0) return;
+      stateSort.lastTarget = targetId;
+      const after = from < to;
+      animateSequenceChange(() => { applyGoalOrder(stateSort.id, targetId, after); });
+      updateChrome();
+      paintNow();
+    };
+
+    const finish = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('blur', onBlur);
+      const wasActive = stateSort.active;
+      stateSort.float?.remove();
+      document.body.classList.remove('ms-sorting');
+      dragSequenceId = null;
+      if (wasActive) {
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 60);
+        renderSide(); updateChrome(); paintNow();
+      }
+    };
+    const onBlur = () => finish();
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur', onBlur);
+  }
+
+  function sequenceCard(p: StudioPlace, role: 'start' | 'exit' | 'goal' | 'optional' | 'enemy', number?: string): HTMLElement {
+    const b = p.kind === 'goal' ? beatInfoFor(p) : null;
+    const badge = role === 'start' ? 'START' : role === 'exit' ? 'EXIT' : role === 'enemy' ? 'GUARDS' : role === 'optional' ? 'OPT' : number ?? '';
+    const sub = role === 'start' ? loadoutSummary(state)
+      : role === 'exit' ? 'Mission complete'
+      : role === 'enemy' ? `${effectiveGuards(state, p)} hostile guards`
+      : beatCardLine(state, p);
+    const classes = `button.ms-seq-card.${role}${selectedPlace === p.id ? '.selected' : ''}${dragSequenceId === p.id ? '.dragging' : ''}`;
+    const reorderable = role === 'goal';
+    return h(classes as 'button', {
+      title: reorderable ? `${objectiveText(state, p)} — drag to reorder` : p.kind === 'goal' ? objectiveText(state, p) : p.name,
+      'data-place-id': p.id,
+      onclick: () => { if (!suppressClick) selectMissionPlace(p.id); },
+      onpointerdown: reorderable ? (e: PointerEvent) => beginPlaceSort(e, p, e.currentTarget as HTMLElement) : undefined,
+    },
+      h('span.ms-seq-badge', {}, badge),
+      h('span.ms-seq-text', {}, h('b', {}, p.name || (role === 'start' ? 'Start' : role === 'exit' ? 'Extraction' : b?.label ?? 'Place')), h('span', {}, sub)));
+  }
+
+  function renderDock(): void {
+    const seq: (HTMLElement | null)[] = [];
+    const start = state.places.find((p) => p.kind === 'start');
+    const exit = state.places.find((p) => p.kind === 'exit');
+    seq.push(start ? sequenceCard(start, 'start') : h('button.ms-seq-card.missing.start', {
+      title: 'Place the player Start', onclick: () => setPlaceMode('start'),
+    }, h('span.ms-seq-badge', {}, 'START'), h('span.ms-seq-text', {}, h('b', {}, '+ Place Start'), h('span', {}, 'Player spawn'))));
+    const mains = state.places.filter((p) => p.kind === 'goal' && !p.optional);
+    const opts = state.places.filter((p) => p.kind === 'goal' && p.optional);
+    const placeGoal = (p: StudioPlace, num?: string) => {
+      seq.push(h('span.ms-seq-arrow', {}, '→'));
+      seq.push(sequenceCard(p, p.optional ? 'optional' : 'goal', num));
+    };
+    mains.forEach((g, i) => {
+      placeGoal(g, String(i + 1).padStart(2, '0'));
+      for (const o of opts.filter((q) => q.parent === g.id)) placeGoal(o);
+    });
+    for (const o of opts.filter((q) => !mains.some((g) => g.id === q.parent))) placeGoal(o);
+    seq.push(h('span.ms-seq-arrow', {}, '→'));
+    seq.push(exit ? sequenceCard(exit, 'exit') : h('button.ms-seq-card.missing.exit', {
+      title: 'Place the Extraction point', onclick: () => setPlaceMode('exit'),
+    }, h('span.ms-seq-badge', {}, 'EXIT'), h('span.ms-seq-text', {}, h('b', {}, '+ Place Extraction'), h('span', {}, 'Mission complete'))));
+    const enemies = state.places.filter((p) => p.kind === 'enemy');
+    if (enemies.length) {
+      seq.push(h('span.ms-seq-sep', {}, 'Guards'));
+      for (const e of enemies) seq.push(sequenceCard(e, 'enemy'));
+    }
+
+    const addItem = (label: string, run: () => void) => h('button.ms-add-item', {
+      onclick: () => { addMenuOpen = false; run(); },
+    }, label);
+    seq.push(h('div.ms-add-wrap', {},
+      h('button.ms-add-btn', {
+        title: 'Add a mission objective or marker',
+        onclick: (e: Event) => { e.stopPropagation(); addMenuOpen = !addMenuOpen; beatPicker = null; renderDock(); },
+      }, '+ Add ▾'),
+      addMenuOpen ? h('div.ms-add-menu', {},
+        addItem('Objective', () => { beatPicker = { optional: false }; renderDock(); }),
+        addItem('Optional objective', () => { beatPicker = { optional: true }; renderDock(); }),
+        addItem('Start', () => setPlaceMode('start')),
+        addItem('Extraction', () => setPlaceMode('exit')),
+        addItem('Enemy group', () => setPlaceMode('enemy')),
+      ) : null));
+
+    let popover: HTMLElement | null = null;
+    if (beatPicker) {
+      popover = h('div.ms-dock-popover.ms-beat-picker', {},
+        layoutSection(beatPicker.optional ? 'Place optional objective' : 'Place objective',
+          h('p.hint', {}, 'Pick a beat type, then click the sheet.'),
+          h('div.ms-dock-beats', {}, ...beatChoiceButtons(undefined, beatPicker.optional))),
+        h('button.ms-dock-popclose', { title: 'Close', onclick: () => { beatPicker = null; renderDock(); } }, '✕'));
+    }
+    const oldPop = dock.querySelector('.ms-dock-popover');
+    if (oldPop) oldPop.remove();
+    if (popover) dock.append(popover);
+    dock.querySelector('.ms-dock-tools')?.remove();
+    if (!dock.querySelector('.ms-sequence')) dock.append(h('div.ms-dock-row.ms-sequence'));
+    const seqRow = dock.querySelector('.ms-dock-row.ms-sequence')!;
+    seqRow.replaceChildren(...seq.filter((x): x is HTMLElement => !!x));
+  }
+
+  function refreshStartSummary(): void {
+    const sub = dock.querySelector<HTMLElement>('.ms-seq-card.start .ms-seq-text span');
+    if (sub) sub.textContent = loadoutSummary(state);
+    const line = inspectorPane.querySelector<HTMLElement>('.ms-loadout-summary');
+    if (line) line.textContent = loadoutSummary(state);
+    updateChrome();
+    paintNow();
+  }
+
+  /** Start card Inspector: actual Lambda Wars units with editable counts. */
+  function startInspector(place: StudioPlace): HTMLElement {
+    const l = state.loadout ?? (state.loadout = defaultLoadout());
+    if (!Array.isArray(l.units)) l.units = defaultLoadout().units;
+    const name = h('input', { value: place.name, placeholder: 'Start' }) as HTMLInputElement;
+    name.addEventListener('input', () => {
+      place.name = name.value;
+      const b = dock.querySelector<HTMLElement>(`.ms-seq-card[data-place-id="${place.id}"] b`);
+      if (b) b.textContent = place.name || 'Start';
+      paintNow();
+    });
+    const summaryLine = h('div.ms-loadout-summary', {}, loadoutSummary(state));
+    const roster = h('div.ms-roster');
+    const preferred = ['rebel', 'unit_rebel_scout', 'unit_jeep', 'unit_rebel_engineer'];
+    const nextUnit = (): string => {
+      for (const id of preferred) {
+        if (!l.units.some((u) => u.unit === id)) return id;
+        if (id === 'rebel' && !l.units.some((u) => u.unit === id)) return id;
+      }
+      for (const g of START_UNIT_GROUPS) for (const u of g.units) if (!l.units.some((x) => x.unit === u.id)) return u.id;
+      return 'rebel';
+    };
+    const drawRoster = () => {
+      roster.replaceChildren(...l.units.map((entry, idx) => {
+        const sel = h('select', { title: 'Actual Lambda Wars unit' }) as HTMLSelectElement;
+        for (const group of START_UNIT_GROUPS) {
+          const og = h('optgroup', { label: group.label });
+          for (const u of group.units) og.append(h('option', { value: u.id }, u.label));
+          sel.append(og);
+        }
+        sel.value = entry.unit;
+        if (sel.value !== entry.unit) {
+          const opt = h('option', { value: entry.unit }, entry.unit);
+          sel.append(opt); sel.value = entry.unit;
+        }
+        sel.onchange = () => { entry.unit = sel.value; refreshStartSummary(); };
+        const count = h('input', { type: 'number', min: '1', max: '40', value: String(entry.count), title: 'Amount' }) as HTMLInputElement;
+        count.oninput = () => {
+          entry.count = Math.max(1, Math.min(40, Math.round(Number(count.value) || 1)));
+          refreshStartSummary();
+        };
+        const remove = h('button', { title: 'Remove this unit', onclick: () => {
+          l.units.splice(idx, 1);
+          drawRoster();
+          refreshStartSummary();
+        } }, '✕');
+        return h('div.ms-roster-row', {}, sel, count, remove);
+      }));
+      if (!l.units.length) roster.append(h('p.hint', {}, 'No starting units. Add one below.'));
+    };
+    drawRoster();
+    const addUnit = button('＋ Add unit', 'Add another real unit to the starting roster', () => {
+      l.units.push({ unit: nextUnit(), count: 1 });
+      drawRoster();
+      refreshStartSummary();
+    });
+    const resourcesVal = h('b', { style: { minWidth: '30px', textAlign: 'right' } }, String(l.resources));
+    const resources = h('input', { type: 'range', min: '0', max: '500', step: '25', value: String(l.resources), oninput: (e: Event) => {
+      l.resources = Number((e.target as HTMLInputElement).value);
+      resourcesVal.textContent = String(l.resources);
+      refreshStartSummary();
+    } }) as HTMLInputElement;
+    return h('div.ms-inspector-content', {},
+      layoutSection('Starting force',
+        field('Name', name),
+        summaryLine,
+        h('div.ms-field', {}, h('label', {}, 'Starting units'), roster, h('div.layout-row', {}, addUnit)),
+        field('Starting scrap', h('div.ms-row', {}, resources, resourcesVal)),
+        h('div.hint', {}, 'These exact game units are spawned at Start when the mission is applied. Scrap is recorded with the mission.')));
+  }
+
+  function ruleRow(label: string, text: string): HTMLElement {
+    return h('div.ms-rule-row', {}, h('b', {}, label), h('span', {}, text));
+  }
+
+  function objectiveInspector(place: StudioPlace): HTMLElement {
+    if (place.kind === 'start') return startInspector(place);
+    const rows: (HTMLElement | null)[] = [];
+    const b = place.kind === 'goal' ? beatInfoFor(place) : null;
+    const heading = place.kind === 'exit' ? 'Extraction'
+      : place.kind === 'enemy' ? 'Enemy group'
+      : `${place.optional ? 'Optional objective' : 'Objective'} · ${b?.label ?? ''}`;
+    const name = h('input', { value: place.name, placeholder: 'Objective name' }) as HTMLInputElement;
+    name.addEventListener('input', () => {
+      place.name = name.value;
+      const el = dock.querySelector<HTMLElement>(`.ms-seq-card[data-place-id="${place.id}"] b`);
+      if (el) el.textContent = place.name || 'Objective';
+      paintNow();
+    });
+    rows.push(field('Name', name));
+    let ruleBlock: HTMLElement | null = null;
+    let requirements: HTMLElement | null = null;
+    if (place.kind === 'goal' && b) {
+      rows.push(field('Beat type', h('div.ms-inspector-beats', {}, ...beatChoiceButtons(place))));
+      const curPreset = presetOf(b.id, place.preset);
+      if (b.presets.length > 1 || b.presets[0].label !== b.label) {
+        rows.push(field('Preset', h('div.ms-presets', {}, ...b.presets.map((pr) => button(pr.label, pr.playerDoes, () => {
+          applyPresetToPlace(state, place, b.id, pr.id);
+          place.radius = Math.max(140, Math.min(320, Math.round((pr.radius ?? b.radius) * 0.5)));
+          scoutPlacingId = null;
+          renderBar(); renderSide(); updateChrome(); paintNow();
+        }, curPreset.id === pr.id)))));
+      }
+      const val = h('span.ms-dock-value', {}, String(place.radius));
+      rows.push(field('Radius', h('div.ms-row', {},
+        h('input', { type: 'range', min: '120', max: '700', step: '10', value: String(place.radius), oninput: (e: Event) => {
+          place.radius = Number((e.target as HTMLInputElement).value);
+          val.textContent = String(place.radius);
+          paintNow();
+        } }), val)));
+      const opt = h('input', { type: 'checkbox', checked: !!place.optional }) as HTMLInputElement;
+      opt.addEventListener('change', () => {
+        place.optional = opt.checked;
+        if (place.optional) {
+          const prev = state.places.filter((q) => q.kind === 'goal' && !q.optional && q.id !== place.id).pop();
+          place.parent = place.parent ?? prev?.id;
+        } else place.parent = undefined;
+        renderSide(); updateChrome(); paintNow();
+      });
+      const mains = state.places.filter((q) => q.kind === 'goal' && !q.optional && q.id !== place.id);
+      const parentSel = place.optional && mains.length ? (() => {
+        const sel = h('select', {}) as HTMLSelectElement;
+        for (const g of mains) sel.append(h('option', { value: g.id }, `after ${g.name}`));
+        sel.value = place.parent ?? mains[0]?.id ?? '';
+        sel.addEventListener('change', () => { place.parent = sel.value; renderSide(); paintNow(); });
+        return sel;
+      })() : null;
+      rows.push(h('div.layout-row', {}, h('label.check', {}, opt, ' Optional side objective'), parentSel));
+      const gval = h('b', { style: { minWidth: '18px', textAlign: 'right' } }, String(effectiveGuards(state, place)));
+      rows.push(field('Guards', h('div.ms-row', {}, h('input', { type: 'range', min: '0', max: '12', value: String(place.guards), oninput: (e: Event) => {
+        place.guards = Number((e.target as HTMLInputElement).value);
+        gval.textContent = String(effectiveGuards(state, place));
+        paintNow();
+      } }), gval)));
+      rows.push(h('div.hint', {}, objectiveText(state, place)));
+
+      const rules = placeRules(place);
+      ruleBlock = layoutSection('Mission card',
+        h('div.ms-rules', {},
+          ruleRow('Player does', rules.playerDoes),
+          ruleRow('Win when', rules.winWhen),
+          ruleRow('Fails if', rules.failsIf),
+          ruleRow('When done', rules.whenDone)));
+
+      const reqRows: (HTMLElement | null)[] = [];
+      if (b.id === 'scout' || b.id === 'escort' || b.id === 'retrieve' || !!place.requiresVehicle) {
+        const veh = h('input', { type: 'checkbox', checked: !!place.requiresVehicle }) as HTMLInputElement;
+        veh.addEventListener('change', () => { place.requiresVehicle = veh.checked || undefined; renderSide(); updateChrome(); paintNow(); });
+        reqRows.push(h('label.check', {}, veh, ' Requires the Jeep'));
+      }
+      if (b.id === 'scout' || curPreset.scoutPoints) {
+        const goalCount = place.scoutPointGoal ?? curPreset.scoutPoints ?? place.scoutPoints?.length ?? 3;
+        const countInput = h('input', { type: 'number', min: '1', max: '6', value: String(goalCount) }) as HTMLInputElement;
+        countInput.onchange = () => {
+          const n = Math.max(1, Math.min(6, Math.round(Number(countInput.value) || 3)));
+          place.scoutPointGoal = n;
+          scatterScoutPoints(place, n);
+          renderSide(); paintNow();
+        };
+        const placing = scoutPlacingId === place.id;
+        reqRows.push(field('Scout points', h('div.ms-row', {}, countInput,
+          button(placing ? 'Cancel placing' : `Place ${goalCount} points`, 'Clear these points and click the sheet to place them', () => {
+            if (placing) { scoutPlacingId = null; }
+            else {
+              place.scoutPoints = [];
+              place.scoutPointGoal = goalCount;
+              scoutPlacingId = place.id;
+              selected = null; placeBeat = null; placePoint = null; rightTab = 'inspector';
+            }
+            renderBar(); renderSide(); updateChrome(); paintNow();
+          }, placing),
+          button('Scatter', 'Scatter the points around this objective', () => {
+            scatterScoutPoints(place, goalCount);
+            scoutPlacingId = null;
+            renderSide(); paintNow();
+          }))));
+      }
+      if (reqRows.length) requirements = layoutSection('Requirements', ...reqRows);
+    } else if (place.kind === 'enemy') {
+      const gval = h('b', { style: { minWidth: '18px', textAlign: 'right' } }, String(effectiveGuards(state, place)));
+      rows.push(field('Guards', h('div.ms-row', {}, h('input', { type: 'range', min: '0', max: '12', value: String(place.guards), oninput: (e: Event) => {
+        place.guards = Number((e.target as HTMLInputElement).value);
+        gval.textContent = String(effectiveGuards(state, place));
+        paintNow();
+      } }), gval)));
+    }
+    return h('div.ms-inspector-content', {},
+      layoutSection(heading, ...rows),
+      ruleBlock,
+      requirements,
+      storyPanel(place),
+      h('div.layout-row', {}, button('🗑 Remove', 'Remove this mission place', () => {
+        removePlace(state, place.id);
+        selectedPlace = null;
+        rightTab = '3d';
+        renderBar(); renderSide(); updateChrome(); paintNow();
+      })));
+  }
+
+  function setRightTab(tab: '3d' | 'inspector'): void {
+    rightTab = tab;
+    if (tab === '3d') { missionPanel = null; surveyOn = false; }
+    renderRightPanel();
+    paintNow();
+  }
+
+  function openMissionPanel(kind: 'brief' | 'settings' | 'survey'): void {
+    missionPanel = kind;
+    selectedPlace = null; selected = null; road = null; placePoint = null; placeBeat = null; beatPicker = null;
+    addMenuOpen = false; missionMenuOpen = false;
+    rightTab = 'inspector';
+    surveyOn = kind === 'survey';
+    renderBar(); renderSide(); updateChrome(); paintNow();
+  }
+
+  function renderRightPanel(): void {
+    rightTab3d.classList.toggle('active', rightTab === '3d');
+    rightTabInsp.classList.toggle('active', rightTab === 'inspector');
+    const place = selectedPlace ? state.places.find((p) => p.id === selectedPlace) : undefined;
+    let content: HTMLElement;
+    if (missionPanel === 'brief') content = briefSection();
+    else if (missionPanel === 'settings') content = missionSettings();
+    else if (missionPanel === 'survey') content = surveySection();
+    else if (place) content = objectiveInspector(place);
+    else if (placeBeat) {
+      content = layoutSection('Place objective',
+        h('p.hint', {}, `Click the sheet to place the ${BEAT_INFO[placeBeat].label}${placeOptional ? ' optional' : ''} beat.`));
+    } else if (placePoint) {
+      content = layoutSection('Place marker',
+        h('p.hint', {}, placePoint === 'start' ? 'Click the sheet to place the player Start.'
+          : placePoint === 'exit' ? 'Click the sheet to place the Extraction point.'
+          : 'Click the sheet to place a hostile guard group.'));
+    } else {
+      content = layoutSection('Inspector',
+        h('p.hint', {}, 'Select an objective card along the bottom to edit its name, beat type, guards and dialogue. Use Mission ▾ above for the brief, settings and survey.'));
+    }
+    const scrollTop = inspectorPane.scrollTop;
+    inspectorPane.replaceChildren(content);
+    inspectorPane.scrollTop = scrollTop;
+    syncRightPanel();
+  }
+
+  function syncRightPanel(): void {
+    const show3d = rightTab === '3d';
+    holoPane.hidden = !show3d;
+    inspectorPane.hidden = show3d;
+    if (show3d) {
+      watch.observe(holoPane);
+      ensureHolo();
+    } else {
+      watch.disconnect();
+      view?.stop();
+    }
+  }
+
+  function areaSection(a: Area): HTMLElement {
+    const water = a.fill === 'water';
+    const built = a.fill === 'houses' || a.fill === 'blocks' || a.fill === 'sheds' || a.fill === 'ruins';
+    const set = (patch: Partial<Area>) => Object.assign(a, patch);
+    const pick = (patch: Partial<Area>) => () => { remember(); set(patch); changed(); };
+    const roll = (how: () => void) => () => { remember(); how(); changed(); };
+    const steps = (way: 'back' | 'ahead', label: string, title: string) => {
+      const b = button(label, title, roll(() => stepSetup(a, way)));
+      b.disabled = !a[way]?.length;
+      return b;
+    };
+    const rows: (HTMLElement | null)[] = [];
+    rows.push(
+      water ? null : h('div.layout-row', {},
+        steps('back', '◀ Back', 'The setup before the last reroll'),
+        button('🎲 Reroll', 'Arrange this area another way', roll(() => reroll(a, Math.random))),
+        steps('ahead', '▶', 'Forward again')),
+      built ? h('div.layout-row', {}, ...([['loose', 'Loose'], ['rows', 'Rows'], ['ring', 'Ring']] as [Arrange, string][]).map(([id, label]) => button(label, 'How it is arranged', pick({ arrange: id }), a.arrange === id))) : null,
+      built && a.fill !== 'ruins' ? h('span.hint', {}, 'Inside the buildings') : null,
+      built && a.fill !== 'ruins' ? h('div.layout-row', {}, ...INSIDES.map(([id, label, title]) => button(label, title, pick({ inside: id }), (a.inside ?? 'mixed') === id))) : null,
+      water ? null : h('span.hint', {}, 'Closed off by'),
+      water ? null : h('div.layout-row', {}, ...([['none', 'Buildings'], ['fence', 'Fence'], ['wall', 'Wall'], ['barricade', 'Barrier']] as [Edge, string][]).map(([id, label]) => button(label, 'What closes its edge', () => {
+        remember();
+        set({ edge: id, ...(a.enclose ? {} : { enclose: ENCLOSED }) });
+        rule(layout, a);
+        changed();
+      }, a.edge === id))),
+      water ? null : slider('Enclosure', 0, 100, (a.enclose ?? 0) * 100, (v) => { set({ enclose: v / 100 }); rule(layout, a); }),
+      water || a.edge === 'none' ? null : (() => {
+        const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
+        box.checked = a.gates !== false;
+        box.onchange = () => { remember(); a.gates = box.checked; changed(); };
+        return h('label.layout-slider', {}, h('span', {}, 'Gates for roads'), box);
+      })(),
+      water || !a.enclose ? null : h('div.layout-row', {}, button('🎲 Edge only', 'Close other stretches of the edge', roll(() => { rerollWalls(a, Math.random); rule(layout, a); }))),
+      water ? null : slider('Blend', 0, 100, (a.blend ?? 0) * 100, (v) => set({ blend: v / 100 })),
+      water ? null : slider('Amount', 0, 100, a.amount * 100, (v) => set({ amount: v / 100 })),
+      water || a.fill === 'woods' ? null : slider('Turn', -90, 90, (a.angle * 180) / Math.PI, (v) => set({ angle: (v * Math.PI) / 180 })),
+      h('div.layout-row', {},
+        button('📌 Keep', a.pinned ? 'Let Surprise me change it again' : 'Keep it through Surprise me', () => { a.pinned = !a.pinned; renderSide(); }, a.pinned),
+        button('🗑 Remove', 'Remove this terrain area (Delete)', () => {
+          remember(); removeArea(layout, a.id); if (selected === a.id) selected = null; placePoints(layout); changed();
+        })),
+    );
+    return layoutSection('This area', ...rows);
+  }
+
+  function roadSection(r: Road): HTMLElement {
+    const change = (patch: Parameters<typeof setRoad>[2]) => { remember(); setRoad(layout, r.key, patch); changed(); };
+    return layoutSection('This stretch of road',
+      h('div.layout-row', {}, ...([['road', 'Road'], ['dirt', 'Dirt path'], ['none', 'None']] as [RoadKind, string][]).map(([id, label]) => button(label, '', () => change({ kind: id }), r.kind === id))),
+      h('div.layout-row', {}, ...([[224, 'Narrow'], [ROAD_WIDTH, 'Medium'], [544, 'Wide']] as [number, string][]).map(([w, label]) => button(label, `${w} units`, () => change({ width: w }), r.width === w))),
+      h('p.hint', {}, 'Drag the road to lead it elsewhere.'));
+  }
+
+  function briefSection(): HTMLElement {
+    const title = h('input', { value: state.title ?? '', placeholder: 'Mission title' }) as HTMLInputElement;
+    title.addEventListener('input', () => { state.title = title.value; updateChrome(); });
+    const tone = h('select', {}, ...(Object.keys(TONE_INFO) as MissionTone[]).map((id) => h('option', { value: id, title: TONE_INFO[id].hint }, TONE_INFO[id].label))) as HTMLSelectElement;
+    tone.value = state.tone ?? 'grim';
+    tone.addEventListener('change', () => { state.tone = tone.value as MissionTone; });
+    const premise = h('textarea', { rows: 2, placeholder: 'One-line mission premise' }) as HTMLTextAreaElement;
+    premise.value = state.premise ?? '';
+    premise.addEventListener('input', () => { state.premise = premise.value; });
+    const intro = h('textarea', { rows: 2, placeholder: 'Opening radio message (optional)' }) as HTMLTextAreaElement;
+    intro.value = state.intro;
+    intro.addEventListener('input', () => { state.intro = intro.value; });
+    const lockBeats = h('input', { type: 'checkbox', checked: !!state.locks?.beats }) as HTMLInputElement;
+    lockBeats.addEventListener('change', () => { state.locks = { ...state.locks, beats: lockBeats.checked }; });
+    const lockStory = h('input', { type: 'checkbox', checked: !!state.locks?.story }) as HTMLInputElement;
+    lockStory.addEventListener('change', () => { state.locks = { ...state.locks, story: lockStory.checked }; });
+    return layoutSection('Mission brief',
+      field('Title', title),
+      field('Tone', tone),
+      field('Premise', premise),
+      field('Opening', intro),
+      h('div.layout-row', {},
+        button('Reroll story', 'Regenerate the brief and dialogue on unlocked beats', () => {
+          if (state.locks?.story) return;
+          rerollStory(state);
+          renderSide(); paintNow();
+        }),
+        button('Reroll route', 'Generate a new route while keeping this brief', () => rerollRoute())),
+      h('div.layout-row', {}, h('label.check', {}, lockBeats, ' Lock route'), h('label.check', {}, lockStory, ' Lock story')));
+  }
+
+  function mapSection(): HTMLElement {
+    const sky = h('select', {}, ...BACKDROPS.map(([v, t]) => h('option', { value: v }, t))) as HTMLSelectElement;
+    sky.value = layout.sky ?? 'none';
+    sky.onchange = () => { remember(); layout.sky = sky.value as Backdrop; changed(); };
+    const sizes: [number, string][] = [[8192, 'Small'], [12288, 'Medium'], [16384, 'Large']];
+    if (!sizes.some(([v]) => v === layout.size)) sizes.push([layout.size, `${Math.round(layout.size / 1024)}k`]);
+    const size = h('select', {}, ...sizes.map(([v, t]) => h('option', { value: String(v) }, t))) as HTMLSelectElement;
+    size.value = String(layout.size);
+    size.onchange = () => {
+      remember();
+      layout = resize(layout, Number(size.value));
+      placePoints(layout);
+      changed();
+    };
+    const roads = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    roads.checked = layout.show.roads;
+    roads.onchange = () => { remember(); layout.show.roads = roads.checked; road = null; placePoints(layout); changed(); };
+    const points = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    points.checked = layout.show.points;
+    points.onchange = () => { remember(); layout.show.points = points.checked; changed(); };
+    const count = h('input', { type: 'number', min: '0', max: '12', value: String(layout.flags) }) as HTMLInputElement;
+    count.onchange = () => {
+      remember();
+      layout.flags = Math.max(0, Math.min(12, Number(count.value) || 0));
+      for (const p of layout.points) if (p.kind === 'capture') p.auto = true;
+      placePoints(layout);
+      changed();
+    };
+    const toggle = (label: string, box: HTMLInputElement) => h('label.layout-slider', {}, h('span', {}, label), box);
+    return layoutSection('Map',
+      h('label.layout-slider', {}, h('span', {}, 'Size'), size),
+      h('label.layout-slider', {}, h('span', {}, '3D skybox'), sky),
+      toggle('Roads', roads),
+      toggle('Bases and flags', points),
+      h('label.layout-slider', {}, h('span', {}, 'Capture points'), count),
+      button('Place points again', 'Put every base, guard group and road back where the sheet suggests', () => {
+        remember(); layout.points = []; layout.roads = {}; road = null; placePoints(layout); changed();
+      }));
+  }
+
+  function missionSettings(): HTMLElement {
+    const difficulty = h('div.seg', {}, ...(Object.keys(DIFFICULTY_INFO) as Difficulty[]).map((d) =>
+      button(DIFFICULTY_INFO[d].label, '', () => { state.difficulty = d; renderSide(); paintNow(); }, state.difficulty === d)));
+    const length = h('div.seg', {}, ...(Object.keys(LENGTH_INFO) as MissionLength[]).map((d) =>
+      button(LENGTH_INFO[d].label, '', () => {
+        state.length = d;
+        for (const p of state.places) if (p.goal === 'hold') p.hold = LENGTH_INFO[d].hold;
+        renderSide(); paintNow();
+      }, state.length === d)));
+    const enemy = h('select', { onchange: (e: Event) => { state.enemy = (e.target as HTMLSelectElement).value as StudioEnemy; paintNow(); } },
+      h('option', { value: 'combine' }, 'Combine'), h('option', { value: 'zombies' }, 'Zombies'), h('option', { value: 'mixed' }, 'Mixed'));
+    enemy.value = state.enemy;
+    return layoutSection('Mission settings',
+      field('Difficulty', difficulty), field('Length', length), field('Enemies', enemy));
+  }
+
+  function surveySection(): HTMLElement {
+    const sv = missionSurvey(state);
+    return layoutSection(`Survey · ~${sv.minutes} min`,
+      h('div.ms-mix', {}, ...(
+        [['combat', 'Combat', '#c0663f'], ['traverse', 'Traverse', '#5f9bd1'], ['explore', 'Explore', '#7fd1c1'], ['story', 'Story', '#c77ddb'], ['hub', 'Hub', '#e8c45a']] as const
+      ).map(([id, label, color]) => {
+        const pct = Math.round((sv.mix[id] / Math.max(1, sv.seconds)) * 100);
+        return h('div.ms-mix-row', {}, h('span', { style: { background: color } }), h('b', {}, label), h('i', {}, `${pct}%`));
+      })),
+      h('div.ms-survey-beats', {}, ...sv.beats.slice(0, 10).map((bt) => h('div.ms-survey-beat', {},
+        h('span', { style: { background: bt.color } }), h('b', {}, bt.optional ? `OPT · ${bt.label}` : bt.label), h('span', {}, bt.name), h('i', {}, `~${Math.round(bt.seconds)} s`)))),
+      sv.warnings.length ? h('div.ms-warnings', {}, ...sv.warnings.map((w) => h('div', {}, `⚠ ${w}`))) : h('div.hint', {}, 'No pacing or structure warnings.'));
+  }
+
+  /** The left column is purely the Layout Creator editor. Mission editing lives in the bottom dock. */
+  function renderSide(): void {
+    const a = selected ? areaById(layout, selected) : undefined;
+    const r = road ? grown.roads.find((q) => q.key === road) : undefined;
+    const scrolled = side.scrollTop;
+    const parts: (HTMLElement | null)[] = [
+      r ? roadSection(r) : null,
+      a && !r ? areaSection(a) : null,
+      r ? null : fillSection(a),
+      mapSection(),
+    ];
+    side.replaceChildren(...parts.filter((x): x is HTMLElement => !!x));
+    side.scrollTop = scrolled;
+    renderDock();
+    renderRightPanel();
+  }
+
+  function updateHoloToggle(): void {
+    dialog.classList.add('with-3d');
+    holder.hidden = false;
+    renderRightPanel();
+  }
+
+  function renderBar(): void {
+    const create = button('⚙ Apply mission', 'Build this mission into the map', () => apply(false));
+    create.classList.add('primary');
+    create.disabled = !state.places.some((p) => p.kind === 'goal');
+    const missionMenu = h('div.ms-bar-wrap', {},
+      button('Mission ▾', 'Brief, settings, survey and mission templates', () => { missionMenuOpen = !missionMenuOpen; addMenuOpen = false; renderBar(); }, missionMenuOpen || !!missionPanel),
+      missionMenuOpen ? h('div.ms-bar-menu', {},
+        h('div.ms-menu-head', {}, 'Mission panels'),
+        h('button', { onclick: () => openMissionPanel('brief') }, 'Brief'),
+        h('button', { onclick: () => openMissionPanel('settings') }, 'Settings'),
+        h('button', { onclick: () => openMissionPanel('survey') }, 'Survey'),
+        h('div.ms-menu-sep'),
+        h('div.ms-menu-head', {}, 'Mission templates'),
+        ...MISSION_TEMPLATES.map((t) => h('button', { title: t.hint, onclick: () => loadTemplate(t.id) }, t.label)),
+      ) : null);
+    const barChildren: (HTMLElement | null)[] = [
+      button('✨ Surprise me', 'A whole new mission draft on the sheet', surpriseMe),
+      button('🗋 Blank sheet', 'Start from nothing', blank),
+      h('div.layout-group', {}, ...TOOLS.map(([id, label, title]) => button(label, title, () => pickTool(id), tool === id))),
+      h('div.seg.ms-variants', { title: 'A/B/C mission draft slots' }, ...(['A', 'B', 'C'] as const).map((letter, i) =>
+        button(letter, `Draft ${letter}`, () => switchVariant(i), activeVariant === i))),
+      h('span', { style: { flex: '1' } }),
+      h('div.layout-group', {}, ...SHEET_LOOKS.map(([id, label, title]) => button(label, title, () => {
+        look = id;
+        try { localStorage.setItem(SHEET_LOOK_KEY, id); } catch { /* private window */ }
+        renderBar(); renderSide(); paintNow();
+      }, look === id))),
+      button('↶', 'Undo (Ctrl+Z)', () => step(past, future)),
+      button('↷', 'Redo (Ctrl+Y)', () => step(future, past)),
+      missionMenu,
+      create,
+      button('▶ Play', 'Apply, compile and launch Lambda Wars', () => apply(true)),
+    ];
+    bar.replaceChildren(...barChildren.filter((x): x is HTMLElement => !!x));
+  }
+
+  function updateChrome(): void {
+    summary.textContent = `${state.title?.trim() ? state.title.trim() + ' · ' : ''}${studioSummary(state)}`;
+  }
+
+  // ---------- pointer cursor ----------
+  window.addEventListener('mousemove', () => {
+    if (backdrop.hidden || !cursor) return;
+    canvas.style.cursor = (placePoint || placeBeat || scoutPlacingId) ? 'crosshair' : tool === 'move' ? (pickPlaceAt(cursor) ? 'grab' : pointAt(cursor) ? 'grab' : roadAt(cursor) ? 'pointer' : areaAt(layout, ...cursor).id ? 'grab' : 'default') : 'crosshair';
+  });
+  window.addEventListener('pointerdown', (e) => {
     if (backdrop.hidden) return;
-    const target = e.target instanceof HTMLElement ? e.target : null;
-    const field = !!target?.closest('input, textarea, select') || !!target?.isContentEditable;
-    if (e.key === 'Escape' && field) {
-      (target as HTMLElement).blur();
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    if (field) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      cancel();
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
-      e.preventDefault();
-      e.stopPropagation();
-      deleteSelected();
-    }
+    const t = e.target as Element | null;
+    if (missionMenuOpen && !t?.closest?.('.ms-bar-wrap')) { missionMenuOpen = false; renderBar(); }
+    if (addMenuOpen && !t?.closest?.('.ms-add-wrap')) { addMenuOpen = false; renderDock(); }
+    if (beatPicker && !t?.closest?.('.ms-dock-popover') && !t?.closest?.('.ms-add-wrap') && !t?.closest?.('.ms-inspector-pane')) { beatPicker = null; renderDock(); }
   }, true);
 
-  // ---------- chrome ----------
-  function renderRail(): void {
-    rail.replaceChildren(...TOOL_INFO.map((t) => h(btn('button.ms-tool', tool === t.id), {
-      title: t.hint, 'data-tool': t.id, onclick: () => {
-        if (t.id !== 'world' && view !== '2d') setView('2d');
-        tool = t.id;
-        if (t.id !== 'place') sideParent = null;
-        if (t.id === 'world') {
-          brushSuppressed = false;
-          brushCommitScreen = null;
-          ensureBrushPreview();
-          if (view !== '2d') areaPreview.show();
-        } else {
-          areaPreview.hide();
-        }
-        renderRail(); renderInspector(); updateChrome(); draw();
-      },
-    }, h('span.ms-letter', {}, t.letter), h('span.ms-tool-label', {}, t.label))));
+  // ---------- keyboard ----------
+  const close = () => {
+    backdrop.hidden = true;
+    watch.disconnect();
+    hideHolo();
+    window.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (backdrop.hidden) return;
+    const target = e.target as HTMLElement | null;
+    const typing = !!target?.closest('input, textarea, select') || !!target?.isContentEditable;
+    if (typing) return;
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      if (missionMenuOpen || addMenuOpen || beatPicker) {
+        missionMenuOpen = false; addMenuOpen = false; beatPicker = null;
+        renderBar(); renderDock(); paintNow();
+      } else if (scoutPlacingId) {
+        scoutPlacingId = null; renderSide(); paintNow();
+      } else if (placePoint || placeBeat) {
+        placePoint = null; placeBeat = null; placeOptional = false;
+        rightTab = '3d'; renderBar(); renderSide(); paintNow();
+      } else if (missionPanel) {
+        missionPanel = null; surveyOn = false; rightTab = '3d'; renderSide(); paintNow();
+      } else if (selected !== null || selectedPlace !== null || road !== null) {
+        selected = null; selectedPlace = null; road = null;
+        if (!missionPanel) rightTab = '3d';
+        renderSide(); paintNow();
+      } else close();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault(); step(e.shiftKey ? future : past, e.shiftKey ? past : future);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      e.preventDefault(); step(future, past);
+    } else if (e.key === 'Delete') {
+      if (selectedPlace !== null) { removePlace(state, selectedPlace); selectedPlace = null; renderBar(); renderSide(); updateChrome(); paintNow(); }
+      else if (selected !== null) { remember(); removeArea(layout, selected); selected = null; changed(); }
+      else if (road) { remember(); setRoad(layout, road, { kind: 'none' }); changed(); }
+    } else if (!e.ctrlKey && !e.metaKey && KEYS[e.key.toLowerCase()]) {
+      e.preventDefault();
+      pickTool(KEYS[e.key.toLowerCase()]);
+    }
+  };
+
+  // ---------- mission actions ----------
+  function installDraft(draft: StudioState, newTerrain: boolean): void {
+    Object.assign(state, cloneStudio(draft));
+    if (newTerrain) layout = makeTerrain(layout.size);
+    grown = grow(layout);
+    selected = null; selectedPlace = null; road = null; drag = null;
+    placePoint = null; placeBeat = null; placeOptional = false; scoutPlacingId = null;
+    beatPicker = null; addMenuOpen = false; missionMenuOpen = false;
+    missionPanel = null; rightTab = '3d'; surveyOn = false;
   }
 
-  function renderStamps(): void {
-    if (tool === 'world') {
-      stampBar.hidden = false;
-      stampBar.replaceChildren(
-        h('span.ms-stamp-title', {}, 'World brush'),
-        ...WORLD_STYLES.map((s) => {
-          const meta = BRUSH_META[s.id];
-          return h(btn('button.ms-stamp', brushStyle === s.id), {
-            title: s.hint, 'aria-pressed': brushStyle === s.id ? 'true' : 'false',
-            onclick: () => {
-              brushStyle = s.id;
-              brushSuppressed = false;
-              brushCommitScreen = null;
-              tool = 'world';
-              brushPreviewKey = '';
-              ensureBrushPreview();
-              renderStamps(); renderRail(); renderInspector(); updateChrome(); draw();
-            },
-          },
-          h('span.ms-letter', { style: { background: meta.color } }, meta.letter),
-          h('span.ms-stamp-text', {}, h('span.ms-stamp-name', {}, s.label), h('span.ms-stamp-sub', {}, s.hint)));
-        }),
-      );
+  function loadTemplate(id: MissionTemplateId): void {
+    missionMenuOpen = false;
+    const info = MISSION_TEMPLATES.find((t) => t.id === id);
+    const draft = tuneDraft(missionFromTemplate(id, playBounds(), seed()));
+    installDraft(draft, true);
+    saveVariant();
+    regrow(); renderBar(); renderSide(); updateChrome(); paintNow();
+    toast(editor.container, `Loaded template: ${info?.label ?? id}`, 2200);
+  }
+
+  function rerollRoute(): void {
+    if (state.locks?.beats) { toast(editor.container, 'Route is locked. Unlock it in the brief first.', 2200); return; }
+    const draft = tuneDraft(generateMissionDraft(playBounds(), {
+      difficulty: state.difficulty, length: state.length, enemy: state.enemy,
+      seed: Math.floor(Math.random() * 1e6) + 1, tone: state.tone,
+    }));
+    draft.title = state.title ?? draft.title;
+    draft.premise = state.premise ?? draft.premise;
+    draft.intro = state.intro ?? draft.intro;
+    draft.tone = state.tone ?? draft.tone;
+    installDraft(draft, false);
+    saveVariant();
+    regrow(); renderBar(); renderSide(); updateChrome(); paintNow();
+    toast(editor.container, 'Rerolled route; kept the brief', 1800);
+  }
+
+  function surpriseMe(): void {
+    const keepBeats = !!state.locks?.beats, keepStory = !!state.locks?.story;
+    if (keepBeats && keepStory) { toast(editor.container, 'Both route and story are locked. Unlock one in the brief.', 2400); return; }
+    if (keepBeats) {
+      rerollStory(state);
+      renderSide(); paintNow();
+      toast(editor.container, 'Rerolled story on the locked route', 1600);
       return;
     }
-    stampBar.hidden = tool !== 'place';
-    if (tool !== 'place') return;
-    stampBar.replaceChildren(
-      h('span.ms-stamp-title', {}, 'Objective'),
-      ...GOAL_ORDER.map((id) => {
-        const s = GOAL_INFO[id];
-        return h(btn('button.ms-stamp', armedGoal === id), {
-          title: `${s.label}: ${s.hint}`, 'aria-pressed': armedGoal === id ? 'true' : 'false',
-          onclick: () => { armedGoal = id; tool = 'place'; renderStamps(); renderRail(); updateChrome(); draw(); },
-        },
-        h('span.ms-letter', { style: { background: s.color } }, s.letter),
-        h('span.ms-stamp-text', {}, h('span.ms-stamp-name', {}, s.label), h('span.ms-stamp-sub', {}, s.subtitle)));
-      }),
-    );
+    const draft = tuneDraft(generateMissionDraft(playBounds(), {
+      difficulty: state.difficulty, length: state.length, enemy: state.enemy,
+      seed: Math.floor(Math.random() * 1e6) + 1, tone: keepStory ? state.tone : undefined,
+    }));
+    if (keepStory) { draft.title = state.title; draft.premise = state.premise; draft.intro = state.intro; draft.tone = state.tone; }
+    installDraft(draft, true);
+    saveVariant();
+    regrow(); renderBar(); renderSide(); updateChrome(); paintNow();
+    toast(editor.container, keepStory ? 'New route; kept the brief' : 'New mission draft', 1600);
   }
 
-  function resizePlayableCells(w: number, hgt: number): void {
-    const b = playBounds();
-    let cw = clamp(Math.round(w / 16) * 16, 16, 160), ch = clamp(Math.round(hgt / 16) * 16, 16, 160);
-    // The engine's displacement limit: a playable area over 160 x 128 cells is unsafe.
-    while (cw * ch > 160 * 128) { if (ch >= cw) ch -= 16; else cw -= 16; }
-    const nw = cw * SKETCH_CELL, nh = ch * SKETCH_CELL;
-    const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
-    setPlayable({ minX: cx - nw / 2, minY: cy - nh / 2, maxX: cx + nw / 2, maxY: cy + nh / 2 });
-    if (view === '2d') fitView();
-    renderInspector(); updateChrome(); draw();
-    if (view !== '2d') requestAnimationFrame(() => { if (view !== '2d') overlay.overview(state, playBounds()); });
+  function blank(): void {
+    saveVariant();
+    const fresh = emptyStudio();
+    fresh.difficulty = state.difficulty; fresh.length = state.length; fresh.enemy = state.enemy; fresh.seed = seed();
+    Object.assign(state, fresh);
+    layout = emptyLayout(layout.size, 0);
+    layout.show = { roads: true, points: true };
+    grown = nothing();
+    state.places = [];
+    past.length = future.length = 0;
+    selected = null; selectedPlace = null; road = null; placePoint = null; placeBeat = null;
+    placeOptional = false; scoutPlacingId = null; beatPicker = null; addMenuOpen = false; missionMenuOpen = false;
+    missionPanel = null; rightTab = '3d'; surveyOn = false;
+    pickTool('draw');
+    regrow(); renderBar(); renderSide(); updateChrome(); paintNow();
   }
 
-  function fitPlayableToRoute(): void {
-    const route = studioRoute(state);
-    if (!route.length) return;
-    const pad = Math.max(1200, ...route.map((p) => p.radius)) + 1800;
-    let x0 = Math.min(...route.map((p) => p.x)) - pad, x1 = Math.max(...route.map((p) => p.x)) + pad;
-    let y0 = Math.min(...route.map((p) => p.y)) - pad, y1 = Math.max(...route.map((p) => p.y)) + pad;
-    const snap = SKETCH_CELL, minSide = 16 * SKETCH_CELL, maxSide = 160 * SKETCH_CELL;
-    x0 = Math.floor(x0 / snap) * snap; y0 = Math.floor(y0 / snap) * snap;
-    x1 = Math.ceil(x1 / snap) * snap; y1 = Math.ceil(y1 / snap) * snap;
-    if (x1 - x0 < minSide) { const m = (x0 + x1) / 2; x0 = m - minSide / 2; x1 = m + minSide / 2; }
-    if (y1 - y0 < minSide) { const m = (y0 + y1) / 2; y0 = m - minSide / 2; y1 = m + minSide / 2; }
-    if (x1 - x0 > maxSide) { const m = (x0 + x1) / 2; x0 = m - maxSide / 2; x1 = m + maxSide / 2; }
-    if (y1 - y0 > maxSide) { const m = (y0 + y1) / 2; y0 = m - maxSide / 2; y1 = m + maxSide / 2; }
-    setPlayable({ minX: x0, minY: y0, maxX: x1, maxY: y1 });
-    if (view === '2d') fitView();
-    renderInspector(); updateChrome(); draw();
-    if (view !== '2d') requestAnimationFrame(() => { if (view !== '2d') overlay.overview(state, playBounds()); });
+  function saveVariant(): void {
+    if (variants.length === 3) variants[activeVariant] = { layout: cloneLayout(layout), state: cloneStudio(state) };
   }
-
-  function centrePlayableOnRoute(): void {
-    if (!playable) return;
-    const route = studioRoute(state);
-    if (!route.length) return;
-    const cx = (Math.min(...route.map((p) => p.x)) + Math.max(...route.map((p) => p.x))) / 2;
-    const cy = (Math.min(...route.map((p) => p.y)) + Math.max(...route.map((p) => p.y))) / 2;
-    const w = playable.maxX - playable.minX, hgt = playable.maxY - playable.minY;
-    setPlayable({ minX: cx - w / 2, minY: cy - hgt / 2, maxX: cx + w / 2, maxY: cy + hgt / 2 });
-    if (view === '2d') fitView();
-    renderInspector(); updateChrome(); draw();
-    if (view !== '2d') requestAnimationFrame(() => { if (view !== '2d') overlay.overview(state, playBounds()); });
-  }
-
-  function renderInspector(): void {
-    if (tool === 'world') { renderBrushPanel(); return; }
-    const p = placeById(state, selectedId);
-    if (!p) {
-      const b = playBounds(), [cx, cy] = cellCount(b);
-      const world = worldBounds, [wx, wy] = cellCount(world);
-      const widthInput = h('input', { type: 'number', min: '16', max: '160', step: '16', value: String(cx), title: 'Playable width in cells' }) as HTMLInputElement;
-      const heightInput = h('input', { type: 'number', min: '16', max: '160', step: '16', value: String(cy), title: 'Playable height in cells' }) as HTMLInputElement;
-      widthInput.addEventListener('change', () => resizePlayableCells(Number(widthInput.value), Number(heightInput.value)));
-      heightInput.addEventListener('change', () => resizePlayableCells(Number(widthInput.value), Number(heightInput.value)));
-      const presets: { label: string; w: number; h: number }[] = [
-        { label: 'Small', w: 64, h: 64 }, { label: 'Medium', w: 96, h: 96 },
-        { label: 'Large', w: 128, h: 128 }, { label: 'Huge', w: 160, h: 128 },
-      ];
-      const presetRow = h('div.seg', {}, ...presets.map((p) =>
-        h(btn('button', cx === p.w && cy === p.h), { title: `${p.w} × ${p.h} cells`, onclick: () => resizePlayableCells(p.w, p.h) }, p.label)));
-      const mapSection = h('div.ms-field', {},
-        h('label', {}, 'Playable area'),
-        h('div.ms-objective', {}, `${cx} × ${cy} cells  ·  ${sizeMetres(b)}`),
-        presetRow,
-        view === '2d' ? h('div.row', {}, widthInput, h('span.muted', {}, '×'), heightInput, h('span.muted', {}, 'cells')) : null,
-        h('div.hint', {}, view !== '2d' ? 'Presets resize the ground here; use 2D for custom handles.' : 'Drag the gold edge handles on the map, or type a size.'),
-        h('div.row', {},
-          h('button', { onclick: fitPlayableToRoute }, 'Fit to route'),
-          h('button', { onclick: centrePlayableOnRoute }, 'Centre route'),
-          view !== '2d' ? h('button', { onclick: () => { setView('2d'); select(null); } }, 'Resize in 2D') : null),
-        (wx !== cx || wy !== cy) ? h('div.hint', {}, `World extents: ${wx} × ${wy} cells · surroundings stay outside the playable area.`) : null);
-      const difficulty = h('div.seg', {}, ...(Object.keys(DIFFICULTY_INFO) as Difficulty[]).map((d) =>
-        h(btn('button', state.difficulty === d), { onclick: () => { state.difficulty = d; renderInspector(); renderStrip(); draw(); } }, DIFFICULTY_INFO[d].label)));
-      const length = h('div.seg', {}, ...(Object.keys(LENGTH_INFO) as MissionLength[]).map((d) =>
-        h(btn('button', state.length === d), { onclick: () => { state.length = d; for (const q of state.places) if (q.goal === 'hold') q.hold = LENGTH_INFO[d].hold; renderInspector(); renderStrip(); draw(); } }, LENGTH_INFO[d].label)));
-      const enemy = h('select', { onchange: (e: Event) => { state.enemy = (e.target as HTMLSelectElement).value as StudioEnemy; draw(); } },
-        h('option', { value: 'combine' }, 'Combine'), h('option', { value: 'zombies' }, 'Zombies'), h('option', { value: 'mixed' }, 'Mixed'));
-      enemy.value = state.enemy;
-      const intro = h('textarea', { rows: 2, placeholder: 'Opening message (optional)' }) as HTMLTextAreaElement;
-      intro.value = state.intro;
-      intro.addEventListener('input', () => { state.intro = intro.value; });
-      const missionSettings = h('details.ms-settings', {}, h('summary', {}, 'Mission settings'),
-        h('div.ms-field', {}, h('label', {}, 'Difficulty'), difficulty),
-        h('div.ms-field', {}, h('label', {}, 'Length'), length),
-        h('div.ms-field', {}, h('label', {}, 'Enemies'), enemy),
-        h('div.ms-field', {}, h('label', {}, 'Opening'), intro));
-      side.replaceChildren(
-        h('h3', {}, 'Map & mission'),
-        mapSection,
-        missionSettings,
-        h('p.hint', {}, 'Select a place on the map or in the strip to change what happens there.'),
-        h('button', { style: { width: '100%' }, onclick: () => { if (confirm('Clear the route?')) { state.places = []; selectedId = null; tool = 'start'; renderInspector(); renderStrip(); updateChrome(); draw(); } } }, 'Clear the route'),
-      );
-      return;
-    }
-    const goals = (Object.keys(GOAL_INFO) as GoalKind[]);
-    const name = h('input', { value: p.name }) as HTMLInputElement;
-    name.addEventListener('input', () => { p.name = name.value; renderStrip(); draw(); });
-    const goalRow = p.kind === 'goal' ? h('div.seg.ms-goalchips', {}, ...goals.map((g) =>
-      h(btn('button', p.goal === g), { title: GOAL_INFO[g].hint, onclick: () => { p.goal = g; renderInspector(); renderStrip(); draw(); } }, GOAL_INFO[g].label))) : null;
-    const guardsValue = h('b', { style: { minWidth: '18px', textAlign: 'right' } }, String(effectiveGuards(state, p)));
-    const guards = p.kind === 'start' || p.kind === 'exit' ? null : h('div.ms-field', {},
-      h('label', {}, 'Guards'),
-      h('div.ms-row', {},
-        h('input', { type: 'range', min: '0', max: '12', value: String(p.guards), oninput: (e: Event) => { p.guards = Number((e.target as HTMLInputElement).value); guardsValue.textContent = String(effectiveGuards(state, p)); draw(); renderStrip(); } }),
-        guardsValue));
-    const holdRow = p.goal === 'hold' ? h('div.ms-field', {}, h('label', {}, 'Hold for'),
-      h('div.seg', {}, ...[90, 120, 180, 300].map((s) => h(btn('button', p.hold === s), { onclick: () => { p.hold = s; renderInspector(); renderStrip(); draw(); } }, Math.round(s / 60) + ' min')))) : null;
-    const msg = h('textarea', { rows: 2, placeholder: 'Say something when they arrive (optional)' }) as HTMLTextAreaElement;
-    msg.value = p.message ?? '';
-    msg.addEventListener('input', () => { p.message = msg.value; });
-    const details = h('details', {}, h('summary', {}, 'More'), h('div.ms-field', {}, h('label', {}, 'Message'), msg));
-    const look = h('select', { onchange: (e: Event) => { p.stamp = ((e.target as HTMLSelectElement).value || undefined) as PlaceStamp | undefined; renderStrip(); draw(); } },
-      ...LOOKS.map((o) => h('option', { value: o.value }, o.label)));
-    look.value = p.stamp ?? '';
-    const lookRow = p.kind === 'goal' ? h('div.ms-field', {},
-      h('label', {}, 'Look (optional)'),
-      look,
-      h('div.hint', {}, 'Dressing only. The map’s own architecture is usually enough.')) : null;
-    const optionalCheck = h('input', { type: 'checkbox', checked: !!p.optional }) as HTMLInputElement;
-    const parentSelect = h('select', {}) as HTMLSelectElement;
-    const mainGoals = mainRoute(state).filter((x) => x.kind === 'goal' && !x.optional);
-    for (const g of mainGoals) parentSelect.append(h('option', { value: g.id }, g.name));
-    if (p.parent) parentSelect.value = p.parent;
-    else if (mainGoals[0]) parentSelect.value = mainGoals[0].id;
-    optionalCheck.addEventListener('change', () => {
-      p.optional = optionalCheck.checked;
-      if (p.optional) p.parent = p.parent ?? previousMainGoal(state, p)?.id ?? mainGoals[0]?.id;
-      else p.parent = undefined;
-      renderInspector(); renderStrip(); draw();
-    });
-    parentSelect.addEventListener('change', () => { p.parent = parentSelect.value; renderStrip(); draw(); });
-    const routeRow = p.kind === 'goal' ? h('div.ms-field', {},
-      h('label', {}, 'Route'),
-      h('label.check', {}, optionalCheck, 'Optional side objective'),
-      p.optional ? parentSelect : null,
-      p.optional ? h('div.hint', {}, 'It appears on the Optional row and never blocks the main route.') : null) : null;
-    const rows: (HTMLElement | null)[] = [
-      h('div.ms-selected', {}, h('span.ms-dot', { style: { background: placeColor(p) } }), h('b', {}, p.kind === 'start' ? 'Start' : p.kind === 'exit' ? 'Exit' : p.kind === 'enemy' ? 'Enemy group' : `${p.optional ? 'Optional · ' : ''}${GOAL_INFO[p.goal].label}`)),
-      h('div.ms-field', {}, h('label', {}, 'Name'), name),
-      p.kind === 'goal' ? h('div.ms-field', {}, h('label', {}, 'Goal'), goalRow) : null,
-      routeRow,
-      lookRow,
-      guards,
-      holdRow,
-      h('div.ms-field', {}, h('label', {}, 'What the player sees'), h('div.ms-objective', {}, objectiveText(state, p))),
-      details,
-      h('button', { style: { width: '100%', marginTop: '10px' }, onclick: () => { removePlace(state, p.id); selectedId = null; renderInspector(); renderStrip(); updateChrome(); draw(); } }, 'Remove this place'),
-    ];
-    side.replaceChildren(...rows.filter((x): x is HTMLElement => !!x));
-  }
-
-  function renderStrip(): void {
-    const route = studioRoute(state);
-    const main = route.filter((p) => !p.optional);
-    const sides = route.filter((p) => p.optional);
-    const cardFor = (p: StudioPlace, i: number, side: boolean): HTMLElement => {
-      const parent = side ? (placeById(state, p.parent ?? null) ?? previousMainGoal(state, p)) : null;
-      const className = `div.ms-card${p.id === selectedId ? '.active' : ''}${side ? '.side' : ''}`;
-      return h(className as 'div', {
-        draggable: !side && p.kind === 'goal',
-        onclick: () => select(p.id, true),
-        ondragstart: (e: DragEvent) => { if (!side && p.kind === 'goal') e.dataTransfer?.setData('text/plain', p.id); },
-        ondragover: (e: DragEvent) => { if (!side && p.kind !== 'start') e.preventDefault(); },
-        ondrop: (e: DragEvent) => {
-          e.preventDefault();
-          if (side) return;
-          const id = e.dataTransfer?.getData('text/plain');
-          if (!id || id === p.id) return;
-          const from = state.places.findIndex((x) => x.id === id);
-          const to = state.places.findIndex((x) => x.id === p.id);
-          if (from < 0 || to < 0) return;
-          const moved = state.places[from];
-          if (moved.kind !== 'goal' || moved.optional || p.kind === 'start') return;
-          state.places.splice(from, 1);
-          const at = state.places.findIndex((x) => x.id === p.id);
-          state.places.splice(at, 0, moved);
-          renderStrip(); draw();
-        },
-      },
-      h('span.ms-index', {}, side ? 'OPT' : String(i + 1)),
-      h('span.ms-card-name', {}, p.name || (p.kind === 'start' ? 'Start' : p.kind === 'exit' ? 'Extraction' : 'Objective')),
-      h('span.ms-card-goal', {}, p.kind === 'start' ? 'Spawn' : p.kind === 'exit' ? 'Victory' : (side ? 'Optional · ' : '') + objectiveText(state, p)),
-      side && parent ? h('span.ms-card-after', {}, `after ${parent.name}`) : null,
-      !side && p.kind === 'goal' ? h('span.ms-move', {},
-        h('button', { title: 'Move earlier', onclick: (e: Event) => { e.stopPropagation(); moveRoutePlace(state, p.id, -1); renderStrip(); draw(); } }, '<'),
-        h('button', { title: 'Move later', onclick: (e: Event) => { e.stopPropagation(); moveRoutePlace(state, p.id, 1); renderStrip(); draw(); } }, '>'),
-        h('button', { title: 'Add an optional side objective after this', onclick: (e: Event) => { e.stopPropagation(); beginSide(p.id); } }, '+')) : null);
+  function initVariants(): void {
+    const base = { difficulty: state.difficulty, length: state.length, enemy: state.enemy };
+    const fresh = () => {
+      const draft = tuneDraft(generateMissionDraft(playBounds(), { ...base, seed: Math.floor(Math.random() * 1e6) + 1 }));
+      return { layout: makeTerrain(layout.size), state: cloneStudio(draft) };
     };
-    const mainRow = h('div.ms-strip-main');
-    main.forEach((p, i) => {
-      mainRow.append(cardFor(p, i, false));
-      if (i < main.length - 1) mainRow.append(h('span.ms-arrow', {}, '→'));
-    });
-    mainRow.append(h('button.ms-add', {
-      onclick: () => { tool = 'place'; sideParent = null; renderRail(); renderStamps(); updateChrome(); draw(); },
-    }, '+ Add objective'));
-    const rows: HTMLElement[] = [mainRow];
-    if (sides.length) {
-      const sideRow = h('div.ms-strip-side', {}, h('span.ms-strip-label', {}, 'Optional'));
-      for (const p of sides) sideRow.append(cardFor(p, 0, true));
-      rows.push(sideRow);
-    }
-    strip.replaceChildren(...rows);
+    variants = [
+      { layout: cloneLayout(layout), state: cloneStudio(state) },
+      fresh(), fresh(),
+    ];
+    activeVariant = 0;
   }
-  function updateChrome(): void {
-    summary.textContent = studioSummary(state);
-    const brushInfo = WORLD_STYLES.find((s) => s.id === brushStyle) ?? WORLD_STYLES[0];
-    const hint = tool === 'start' ? 'Click the map to place the player start.'
-      : tool === 'place' && sideParent ? `Pick a goal, then click the map to add an optional side objective after ${placeById(state, sideParent)?.name ?? 'the selected objective'}.`
-      : tool === 'place' ? `Click the map to place a ${GOAL_INFO[armedGoal].label} objective - ${GOAL_INFO[armedGoal].subtitle}. Right-click removes it.`
-      : tool === 'world' ? (brushLoading ? `Building the ${brushInfo.label} preview…` : `Click the map to place a ${brushInfo.label} area - ${brushInfo.hint}. Right-click or Escape cancels.`)
-      : tool === 'enemy' ? 'Click the map to add an extra enemy group.'
-      : tool === 'exit' ? 'Click the map to place the extraction point.'
-      : tool === 'erase' ? 'Click a place to remove it.'
-      : studioHint(state);
-    hintEl.textContent = hint;
-    if (tool === 'world' && view !== '2d' && brushPreview && !brushSuppressed) {
-      areaPreview.setPosition(new Vector3(brushPos[0], brushPos[1], brushZ));
-      areaPreview.show();
-    } else {
-      areaPreview.hide();
-    }
-    view2d.classList.toggle('active', view === '2d');
-    viewTop.classList.toggle('active', view === 'top');
-    view3d.classList.toggle('active', view === '3d');
-    scaleBtn.classList.toggle('active', showScale);
-    spaceBtn.classList.toggle('active', spaceOn);
-    spaceLegend.hidden = !spaceOn;
-    syncMapChip();
-    for (const b of rail.querySelectorAll<HTMLElement>('button[data-tool]')) b.classList.toggle('active', b.dataset.tool === tool);
-    canvas.style.cursor = tool === 'select' ? 'default' : tool === 'erase' ? 'not-allowed' : 'crosshair';
-    renderStamps();
+  function switchVariant(i: number): void {
+    if (i === activeVariant) return;
+    saveVariant();
+    const v = variants[i];
+    if (!v) return;
+    activeVariant = i;
+    layout = cloneLayout(v.layout);
+    grown = grow(layout);
+    Object.assign(state, cloneStudio(v.state));
+    selected = null; selectedPlace = null; road = null; placePoint = null; placeBeat = null;
+    placeOptional = false; scoutPlacingId = null; beatPicker = null; addMenuOpen = false; missionMenuOpen = false;
+    missionPanel = null; rightTab = '3d'; surveyOn = false;
+    regrow(); renderBar(); renderSide(); updateChrome(); paintNow();
+    toast(editor.container, `Switched to draft ${(['A', 'B', 'C'] as const)[i]}`, 1600);
   }
 
   // ---------- apply ----------
@@ -1390,9 +1643,8 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     const madeSolids: MapSolid[] = [];
     const madeEnts: MapEntity[] = [];
     editor.history.group('Apply Mission Studio', () => {
-      const ground = (x: number, y: number): number => {
-        const ray = new Raycaster(new Vector3(x, y, 4096), new Vector3(0, 0, -1));
-        const hit = editor.world.raycast(ray);
+      const datum = (x: number, y: number): number => {
+        const hit = editor.world.raycast(new Raycaster(new Vector3(x, y, 4096), new Vector3(0, 0, -1)));
         return hit ? Math.round(hit.point.z) : 0;
       };
       const makeDetail = (p: StudioPlace, z: number): MapEntity => {
@@ -1412,15 +1664,14 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
         return out;
       };
       for (const p of state.places) {
-        const z = ground(p.x, p.y);
+        const z = datum(p.x, p.y);
         const at = new Vector3(Math.round(p.x), Math.round(p.y), z);
-        if (p.kind === 'start') { kit('sp_start', at, { faction: 'rebels', squad: 'rebel:6', yaw: 0 }); continue; }
+        if (p.kind === 'start') { kit('sp_start', at, { faction: 'rebels', squad: loadoutSquad(state), yaw: 0 }); continue; }
         if (p.kind === 'exit') { kit('capture_point', at.clone().setZ(z + 4), { name: p.id + '_flag', radius: p.radius, owner: '0', time: 15 }); continue; }
         if (p.kind === 'enemy') {
           kit('unit_group', at.clone().setZ(z + 4), { unit: state.enemy === 'zombies' ? 'zombie' : 'combine', count: effectiveGuards(state, p), owner: state.enemy === 'zombies' ? '1' : '3', spacing: 64, name: p.id + '_guards' });
           continue;
         }
-        // architecture
         if (p.stamp === 'outpost' || p.stamp === 'compound') {
           const e = makeDetail(p, z), r = p.radius, th = 24, hgt = 160, gate = 160;
           wall(e, p.x, p.y + r, r * 2, th, z, hgt);
@@ -1428,7 +1679,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
           wall(e, p.x + r, p.y, th, r * 2, z, hgt);
           wall(e, p.x - (r + gate) / 2, p.y - r, r - gate, th, z, hgt);
           wall(e, p.x + (r + gate) / 2, p.y - r, r - gate, th, z, hgt);
-          for (const [dx, dy] of [[-r, -r], [r, -r], [-r, r], [r, r]]) wall(e, p.x + dx, p.y + dy, 80, 80, z, 230, 'CONCRETE/CONCRETEWALL071A');
+          for (const [dx, dy] of [[-r, -r], [r, -r], [-r, r], [r, r]]) wall(e, p.x + dx, p.y + dy, 80, 80, z, 230);
         } else if (p.stamp === 'village') {
           const e = makeDetail(p, z), r = p.radius;
           for (const [dx, dy] of [[-r * 0.62, -r * 0.62], [r * 0.62, -r * 0.62], [-r * 0.62, r * 0.62], [r * 0.62, r * 0.62]]) {
@@ -1443,9 +1694,8 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
           const e = makeDetail(p, z);
           wall(e, p.x, p.y, 190, 190, z, 220, 'METAL/METALCOMBINE001');
         } else if (p.stamp === 'forest') {
-          const seed = Math.abs(Math.round(p.x * 13 + p.y * 7)) + 1;
           for (let i = 0; i < 12; i++) {
-            const a = (i / 12) * Math.PI * 2 + (seed % 7) * 0.1, rr = p.radius * (0.28 + (i % 4) * 0.15);
+            const a = (i / 12) * Math.PI * 2 + (Math.abs(Math.round(p.x * 13 + p.y * 7)) % 7) * 0.1, rr = p.radius * (0.28 + (i % 4) * 0.15);
             const e = editor.doc.addEntity(entityNode(editor, 'prop_static', new Vector3(Math.round(p.x + Math.cos(a) * rr), Math.round(p.y + Math.sin(a) * rr), z), {
               model: i % 3 ? 'models/props_foliage/tree_pine06.mdl' : 'models/props_foliage/tree_deciduous_03a.mdl',
               angles: `0 ${Math.round((a * 180) / Math.PI)} 0`, solid: '0', she_studio: '1',
@@ -1453,15 +1703,9 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
             madeEnts.push(e);
           }
         }
-        if (p.goal === 'capture') {
-          kit('capture_point', at.clone().setZ(z + 4), { name: p.id + '_flag', radius: p.radius, owner: '0', time: 15 });
-        }
-        if (p.goal === 'destroy') {
-          kit('unit_group', at.clone().setZ(z + 4), { unit: state.enemy === 'zombies' ? 'zombie' : 'combine', count: 1, owner: state.enemy === 'zombies' ? '1' : '3', spacing: 64, name: p.id + '_target' });
-        }
-        if (p.goal === 'protect') {
-          kit('unit_group', at.clone().setZ(z + 4), { unit: 'rebel', count: 1, owner: '2', spacing: 64, name: p.id + '_vip' });
-        }
+        if (p.goal === 'capture') kit('capture_point', at.clone().setZ(z + 4), { name: p.id + '_flag', radius: p.radius, owner: '0', time: 15 });
+        if (p.goal === 'destroy') kit('unit_group', at.clone().setZ(z + 4), { unit: state.enemy === 'zombies' ? 'zombie' : 'combine', count: 1, owner: state.enemy === 'zombies' ? '1' : '3', spacing: 64, name: p.id + '_target' });
+        if (p.goal === 'protect') kit('unit_group', at.clone().setZ(z + 4), { unit: 'rebel', count: 1, owner: '2', spacing: 64, name: p.id + '_vip' });
         const guards = effectiveGuards(state, p);
         if (guards > 0) {
           kit('unit_group', at.clone().add(new Vector3(p.radius * 0.38, -p.radius * 0.22, 4)), {
@@ -1470,8 +1714,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
           });
         }
         if (p.goal === 'hold') {
-          const from = at.clone().add(new Vector3(-p.radius * 0.9, 0, 4));
-          kit('wave', from, {
+          kit('wave', at.clone().add(new Vector3(-p.radius * 0.9, 0, 4)), {
             name: p.id + '_wave_1', unit: state.enemy === 'zombies' ? 'zombie' : 'combine',
             count: Math.max(4, guards * 2), live: Math.max(2, Math.round(guards)), freq: 4,
             owner: state.enemy === 'zombies' ? '1' : '3', goal: Math.round(p.radius * 0.9), goaly: 0, disabled: true,
@@ -1484,9 +1727,8 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     editor.emit('mission');
     editor.dirty = true;
     editor.changed();
-    toast(editor.container, `Mission applied to the map: ${studioRoute(state).length} places`, 3500);
-    spaceDirty = true;
-    draw();
+    toast(editor.container, `Mission applied to the map: ${state.places.filter((p) => p.kind !== 'enemy').length} places`, 3500);
+    paintNow();
   }
 
   function applyToSketch(): boolean {
@@ -1497,67 +1739,58 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     editor.emit('mission');
     editor.dirty = true;
     editor.changed();
-    toast(editor.container, `Mission applied to ${editor.mapName.endsWith('.vmf') && editor.mapName !== 'untitled.vmf' ? 'the sketch' : 'a new sketch'}: ${studioRoute(state).length} places. Press Play to generate and compile.`, 4500);
-    draw();
+    toast(editor.container, `Mission applied to the sketch: ${state.places.filter((p) => p.kind !== 'enemy').length} places. Press Play to compile.`, 4200);
+    paintNow();
     return true;
   }
 
   function apply(play: boolean): void {
-    if (!studioRoute(state).length) { toast(editor.container, 'Place a start, at least one objective and an exit first.', 3000); return; }
+    if (!state.places.some((p) => p.kind === 'goal')) { toast(editor.container, 'Place at least one mission beat first.', 2800); return; }
     const hasSketch = !!editor.sketch;
     if (hasSketch || !editor.doc.allSolids().length) {
       applyToSketch();
-      if (play) { if (view !== '2d') setView('2d'); backdrop.hidden = true; hooks.play(false); }
+      if (play) { backdrop.hidden = true; hooks.play(false); }
     } else {
       applyToMap();
-      if (play) { if (view !== '2d') setView('2d'); backdrop.hidden = true; hooks.play(true); }
+      if (play) { backdrop.hidden = true; hooks.play(true); }
     }
   }
 
-  // ---------- open ----------
-  function seedExample(): void {
-    if (seeded || state.places.length) return;
-    seeded = true;
-    const b = playable ?? bounds;
-    const w = b.maxX - b.minX, hgt = b.maxY - b.minY;
-    const y = (b.minY + b.maxY) / 2;
-    const xs = [b.minX + w * 0.14, b.minX + w * 0.42, b.minX + w * 0.68, b.minX + w * 0.88];
-    addPlace(state, 'start', [xs[0], y]);
-    addPlace(state, 'goal', [xs[1], y - hgt * 0.08], 'capture');
-    addPlace(state, 'goal', [xs[2], y + hgt * 0.06], 'clear');
-    addPlace(state, 'exit', [xs[3], y]);
-    const side = addPlace(state, 'goal', [xs[1], y + hgt * 0.22], 'destroy');
-    side.optional = true;
-    side.parent = state.places[1]?.id;
-    selectedId = state.places[1]?.id ?? null;
-    tool = 'select';
-  }
+  // ---------- shell ----------
+  dialog.append(
+    h('div.modal-head', {}, h('b', {}, 'Mission creator'),
+      h('span.hint', {}, 'Sketch the mission’s shape on the field sheet, then build it with Apply mission.'), summary,
+      h('button', { onclick: close, 'aria-label': 'Close' }, '✕')),
+    bar,
+    hint,
+    h('div.layout-body', {}, side, stage, holder),
+    dock,
+  );
 
-  function open(): void {
-    if (view !== '2d') setView('2d');
-    sideParent = null;
-    brushSuppressed = false;
-    brushCommitScreen = null;
+  const open = (): void => {
     backdrop.hidden = false;
     readMap();
-    if (!playable) playable = { ...worldBounds };
-    const b = playBounds();
-    setBrushPosition((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, groundAt((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2));
-    if (tool === 'world') { ensureBrushPreview(); if (view !== '2d') areaPreview.show(); }
-    resize();
-    if (!state.places.length) seedExample();
-    fitView();
-    renderRail();
-    renderInspector();
-    renderStrip();
+    if (!initialized) {
+      initialized = true;
+      const draft = tuneDraft(generateMissionDraft(playBounds(), {
+        difficulty: state.difficulty, length: state.length, enemy: state.enemy,
+        seed: Math.floor(Math.random() * 1e6) + 1,
+      }));
+      Object.assign(state, draft);
+      layout = makeTerrain(initialSize());
+      grown = grow(layout);
+      initVariants();
+    } else {
+      grown = grow(layout);
+    }
+    window.addEventListener('keydown', onKey, true);
+    renderBar();
+    renderSide();
     updateChrome();
-    requestAnimationFrame(() => { resize(); fitView(); draw(); });
-  }
-
-  new ResizeObserver(() => { if (!backdrop.hidden) { resize(); draw(); } }).observe(wrap);
-
-  return {
-    open,
-    dialog,
+    updateHoloToggle();
+    paintNow();
+    requestAnimationFrame(() => { if (!backdrop.hidden) { regrow(); renderBar(); renderSide(); if (in3d) ensureHolo(); } });
   };
+
+  return { open, dialog };
 }

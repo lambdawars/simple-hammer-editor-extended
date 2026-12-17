@@ -38,6 +38,7 @@ export function breencast(k: PoiKit, x: number, y: number, h = 288): void {
  * crates (and an APC) on the Combine side. Drag it so its long side runs across the road.
  */
 export const CHECKPOINT: PoiType = {
+  combine: true,
   id: 'checkpoint', label: 'Combine checkpoint', icon: '🛂', hint: 'A chokepoint across a street with one gap: a natural capture point.',
   landscapes: ['city'], minSize: [896, 512], maxSize: [2560, 1024], defaultSize: [1536, 640],
   params: [
@@ -149,6 +150,7 @@ export const BARRICADE: PoiType = {
  * screen over the square, crates of rations and guard posts.
  */
 export const RATIONS: PoiType = {
+  combine: true,
   id: 'rations', label: 'Ration distribution', icon: '📦', hint: 'Funnel lanes to a Combine booth; a story set piece.',
   landscapes: ['city'], minSize: [768, 768], maxSize: [2048, 2048], defaultSize: [1024, 1024],
   params: [

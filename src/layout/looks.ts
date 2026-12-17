@@ -194,7 +194,7 @@ function silhouette(c: Ctx, b: Building, to: To, k: number, u: number): void {
 }
 
 /** Pictures of what stands somewhere, seen from the side as the posters draw them. Drawn about (0,0), 40 wide. */
-function pictogram(c: Ctx, what: Fill | 'tank' | 'base' | 'monument'): void {
+export function pictogram(c: Ctx, what: Fill | 'tank' | 'base' | 'monument'): void {
   c.fillStyle = c.strokeStyle = P.ink;
   c.lineCap = 'butt'; c.lineJoin = 'miter';
   const poly = (...p: number[]) => { c.beginPath(); for (let i = 0; i < p.length; i += 2) { if (i) c.lineTo(p[i], p[i + 1]); else c.moveTo(p[i], p[i + 1]); } c.closePath(); c.fill(); };
@@ -239,6 +239,15 @@ function pictogram(c: Ctx, what: Fill | 'tank' | 'base' | 'monument'): void {
     c.fillStyle = P.paper; c.fillRect(-3, 4, 6, 10);
     if (what === 'blocks') { c.fillRect(-15, 1, 6, 5); c.fillRect(9, 1, 6, 5); }
   }
+}
+
+/** Draw one of the poster's ink pictograms onto another canvas (mission beat markers). */
+export function layoutPictogram(c: Ctx, what: Fill | 'tank' | 'base' | 'monument', x: number, y: number, scale: number): void {
+  c.save();
+  c.translate(x, y);
+  c.scale(scale, scale);
+  pictogram(c, what);
+  c.restore();
 }
 
 export const poster: Look = (c, l, grown, marked, small) => {
@@ -520,15 +529,11 @@ export const survey: Look = (c, l, grown, marked, small) => {
     }
   }
   if (small) return;
-  // The ruled border, and the key with its scale in whichever top corner is emptier.
+  // The ruled border, and the key with its scale in a fixed corner: it must stay put while the sheet is edited.
   c.lineJoin = 'miter';
   c.strokeStyle = 'rgba(52,51,47,0.85)'; c.lineWidth = 2 * u; c.strokeRect(10 * u, 10 * u, s - 20 * u, s - 20 * u);
-  // (The corner where the key hides the least.)
   const w = 196 * u, tall = 132 * u, edge = 22 * u;
-  const stands = [...(l.show.points ? l.points : []), ...grown.buildings, ...grown.walls.map((v) => ({ x: v.a[0], y: v.a[1] }))].map((t) => to(t.x, t.y));
-  const hides = ([cx, cy]: [number, number]) => stands.filter(([px, py]) => px > cx - 40 * u && px < cx + w + 40 * u && py > cy - 40 * u && py < cy + tall + 40 * u).length;
-  const corners: [number, number][] = [[s - w - edge, edge], [edge, edge], [s - w - edge, s - tall - edge], [edge, s - tall - edge]];
-  const [x, y] = corners.reduce((best, corner) => (hides(corner) < hides(best) ? corner : best));
+  const x = edge, y = edge;
   c.fillStyle = 'rgba(228,228,218,0.94)'; c.fillRect(x, y, w, tall);
   c.lineWidth = 1.4 * u; c.strokeRect(x, y, w, tall);
   const row = (i: number) => y + (16 + i * 18) * u;
@@ -541,8 +546,13 @@ export const survey: Look = (c, l, grown, marked, small) => {
   ];
   c.textAlign = 'left'; c.textBaseline = 'middle'; c.font = `${13 * u}px ${PRINT}`;
   key.forEach(([label, sign], i) => { sign(); c.fillStyle = S.line; c.fillText(label, x + 62 * u, row(i)); });
-  const bar = 1024 * k;
+  // (Pick a scale step whose two alternating bars and label fit inside the key.)
+  const maxBar = (w - 64 * u) / 2;
+  const steps = [128, 256, 512, 1024, 2048, 4096];
+  let units = steps[0];
+  for (const step of steps) if (step * k <= maxBar) units = step;
+  const bar = units * k;
   for (let i = 0; i < 2; i++) { c.fillStyle = i % 2 ? S.paper : S.line; c.fillRect(x + 10 * u + i * bar, row(5) + 2 * u, bar, 6 * u); }
   c.strokeRect(x + 10 * u, row(5) + 2 * u, bar * 2, 6 * u);
-  c.fillStyle = S.line; c.fillText('2048', x + 16 * u + bar * 2, row(5) + 5 * u);
+  c.fillStyle = S.line; c.fillText(String(units * 2), x + 16 * u + bar * 2, row(5) + 5 * u);
 };

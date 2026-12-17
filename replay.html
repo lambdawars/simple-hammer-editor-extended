@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Lambda Wars replay</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#070b12;--panel:#0d1420ee;--line:#1d2a3d;--tx:#d4deee;--mut:#7f8da3;--acc:#4ec1ff;--P0:#4aa3ff;--P1:#ff5b5b;--P2:#4cd08a;--P3:#ffb454}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:13px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+#view{position:absolute;inset:44px 0 80px 0}#view canvas{display:block}
+#top{position:absolute;inset:0 0 auto 0;height:44px;display:flex;align-items:center;gap:14px;padding:0 16px;background:#080d16;border-bottom:1px solid var(--line);z-index:3}
+#top .brand{letter-spacing:.14em;font-weight:600}#top .brand b{color:var(--acc);font-weight:600}
+#top .map{color:var(--acc);border-bottom:1px dotted var(--acc)}#top .vs{color:var(--mut)}
+.card{position:absolute;top:52px;z-index:2;width:calc((100% - 358px) / 2 - 16px);container-type:inline-size;padding:6px 12px;background:var(--panel);border:1px solid var(--line);border-radius:4px;pointer-events:none}
+.card .n{font-weight:600}.card .s{color:var(--mut);font-family:Consolas,monospace;font-size:12px}.card .chips{margin-top:2px;display:flex;gap:6px;flex-wrap:wrap}
+.chip{background:#16233a;border-radius:3px;padding:1px 6px;font-size:11px;color:#b9c8de}
+#c0{left:8px;border-left:3px solid var(--P0)}#c1{right:366px;border-right:3px solid var(--P1)}.cg{display:grid;grid-template-columns:190px minmax(0,1.05fr) minmax(0,1fr);grid-template-areas:"a b d";gap:0 16px}
+.ca{grid-area:a}.cb{grid-area:b}.cd{grid-area:d}.cc{min-width:0}
+.rs b,.rs b i{white-space:nowrap}.rg{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@container (max-width: 640px){.cg{grid-template-columns:172px minmax(0,1fr);grid-template-areas:"a b" "a d";gap:0 14px}}
+#bottom{position:absolute;inset:auto 0 0 0;height:80px;background:#080d16;border-top:1px solid var(--line);z-index:3;padding:6px 14px}
+.res{display:flex;gap:18px;align-items:center;font-family:Consolas,monospace;font-size:14px}
+.res .p{font-family:"Segoe UI";font-weight:600}.res .m{color:var(--mut);font-size:12px}.res .sp{flex:1}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;column-gap:10px;row-gap:4px;margin-top:0}
+button{background:#111c2e;color:var(--tx);border:1px solid var(--line);padding:4px 10px;border-radius:3px;cursor:pointer;font:inherit}
+button.on{background:var(--acc);color:#04101c;border-color:var(--acc);font-weight:600}
+#play{width:42px}
+#time{font-family:Consolas,monospace;min-width:110px}
+#tl{position:relative;order:-1;flex:0 0 100%;height:30px}
+#tl input{position:absolute;inset:9px 0 auto 0;height:18px;cursor:pointer;width:100%;accent-color:var(--acc);margin:0}
+#tl .bm{position:absolute;top:0;width:4px;height:7px;border-radius:2px;background:#ff8a4e;opacity:.9}
+#side{position:absolute;top:44px;right:0;bottom:80px;width:358px;background:var(--panel);border-left:1px solid var(--line);z-index:2;display:flex;flex-direction:column}
+#tabs{display:flex;border-bottom:1px solid var(--line)}#tabs button{flex:1;border:0;border-radius:0;background:none;color:var(--mut);padding:10px 4px;letter-spacing:.08em;font-size:11px;text-transform:uppercase}
+#tabs button.on{color:var(--acc);box-shadow:inset 0 -2px var(--acc);background:none}
+#body{flex:1;overflow:auto;padding:10px 12px}
+h3{margin:14px 0 6px;font-size:11px;letter-spacing:.1em;color:var(--mut);text-transform:uppercase;font-weight:600}h3:first-child{margin-top:0}
+table{width:100%;border-collapse:collapse}td,th{padding:3px 4px;text-align:left;border-top:1px solid #121c2c}th{color:var(--mut);font-weight:500;font-size:11px}
+td.r,th.r{text-align:right;font-family:Consolas,monospace}.c0{color:var(--P0)}.c1{color:var(--P1)}.c2{color:var(--P2)}.c3{color:var(--P3)}
+tr.go{cursor:pointer}tr.go:hover td{background:#111c2e}tr.now td{background:#13253f}tr.future td{opacity:.45}
+.kv{display:grid;grid-template-columns:1fr auto auto;gap:3px 14px;font-size:13px}.kv .h{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.08em}
+.kv .lab{color:var(--mut)}.kv b{font-family:Consolas,monospace;font-weight:500;text-align:right}
+.pill{display:inline-block;padding:0 6px;border-radius:9px;font-size:10px;font-weight:700;color:#07101c;margin-right:6px}.pill.build{background:var(--acc)}.pill.flag{background:#e6d15a}.pill.unit{background:#5a6a85;color:#e8eef9}
+#labels{position:absolute;inset:44px 0 80px 0;pointer-events:none;overflow:hidden;z-index:1}
+.bl{position:absolute;transform:translate(-50%,-110%);background:#000c;border:1px solid #fff8;color:#fff;padding:2px 8px;border-radius:3px;font:12px Consolas,monospace;white-space:nowrap}
+#msg{position:absolute;inset:44px 0 80px 0;display:flex;align-items:center;justify-content:center;z-index:4;background:#070b12;color:var(--mut);font-size:15px;text-align:center;white-space:pre-line}
+.fl{position:absolute;transform:translate(-50%,-100%);font:700 11px Consolas,monospace;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
+.rg{display:grid;grid-template-columns:1fr 1fr;gap:3px 12px;margin:4px 0}
+.rs{display:grid;grid-template-columns:auto 1fr;align-items:baseline;gap:0 8px;font-size:12px}.rs .rl{color:var(--mut);text-transform:uppercase;font-size:10px;letter-spacing:.08em}
+.rs b{text-align:right;font:600 15px Consolas,monospace}.rs b i{color:var(--mut);font-style:normal;font-weight:400;font-size:12px}
+.rs .ri{grid-column:1/3;text-align:right;color:var(--mut);font:11px Consolas,monospace;margin-top:-2px}
+.rs .bar{grid-column:1/3;height:4px;background:#16233a;border-radius:2px;margin-top:2px}.rs .bar div{height:4px;border-radius:2px;background:#4ec1ff}
+.rs.rq b{color:#e6d15a}.rs.sc b{color:#d49a6a}.rs.pw b{color:#6fd1ff}.rs.sup b{color:#d4deee}.rs.dim{opacity:.4}
+
+.fb{position:absolute;transform:translate(-50%,-100%);background:#0a111ccc;border:1.5px solid;border-radius:4px;padding:1px 7px;font:11px Consolas,monospace;white-space:nowrap;letter-spacing:.02em}
+.fb b{color:#fff}.fb .lv{font-weight:700;margin-left:3px}.fb .pp{margin-left:5px;color:#ffd23f}.fb em{color:#ffd23f;font-style:normal;margin-left:4px}
+.fb.neutral{opacity:.75}.fb.l1{box-shadow:0 0 6px #ffd23f66}.fb.l2{box-shadow:0 0 10px #ffd23f,inset 0 0 6px #ffd23f66;border-width:2px}
+.fb .cap{display:block;font-weight:700;margin-top:1px}.fb .pb{display:block;height:4px;background:#1b2740;border-radius:2px;margin-top:2px;min-width:90px}.fb .pb i{display:block;height:4px;border-radius:2px}
+.rgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.rpc{display:block;text-decoration:none;color:inherit;background:#0d1420;border:1px solid var(--line);border-radius:6px;padding:12px 14px}.rpc:hover{border-color:var(--acc);background:#111c2e}
+.rpc .rt{font:600 22px Consolas,monospace;color:var(--acc)}.rpc .rm{color:var(--mut);margin-bottom:4px}.rpc .rp{font-weight:600}.rpc .rp small{font-weight:400;color:var(--mut)}.rpc .rp i{color:var(--mut);font-style:normal;font-weight:400}.rpc .rs2{margin-top:6px;font-size:11px;color:var(--mut)}
+#top a.back{color:var(--mut);text-decoration:none;margin-left:auto}#top a.back:hover{color:var(--acc)}
+.flags{pointer-events:auto;display:flex;flex-wrap:wrap;gap:5px 6px;margin:6px 0 2px}
+.fi{position:relative;display:inline-flex;align-items:center;justify-content:center;width:25px;height:25px;border-radius:50%;margin-bottom:11px}
+.fi .in{display:flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;font:700 11px Consolas,monospace;color:#04101c;text-shadow:0 0 2px #fff6}
+.fi small{position:absolute;bottom:-12px;left:0;right:0;text-align:center;font:9px Consolas,monospace;color:#7f8da3}
+.fi.l2{box-shadow:0 0 8px #ffd23f}.nof{color:#7f8da3;font-size:11px}
+.prod{margin:0;border:0;padding:0}
+.ph{display:flex;justify-content:space-between;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);margin-bottom:3px}.ph span{letter-spacing:0;text-transform:none}.ph b{font-weight:600}.ph b.idl{color:#ffb454}
+.pr{display:grid;grid-template-columns:62px 1fr 26px;gap:6px;align-items:center;font-size:11px;padding:1px 0}
+.pbld{color:#8aa0bf;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.pcur{position:relative;display:block;color:#d4deee;overflow:hidden;white-space:nowrap}
+.pbar{display:block;height:3px;background:#16233a;border-radius:2px;margin-top:2px}.pbar i{display:block;height:3px;border-radius:2px;background:#4ec1ff}
+.pnext{color:#7f8da3;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#c1 .pr{direction:ltr;text-align:left}
+.rs{display:block!important}.rs .rl{display:block}.rs b{display:inline;text-align:left!important}.rs .ri{display:inline!important;margin:0 0 0 6px!important;grid-column:auto!important}
+.rs .bar{margin-top:1px}.rg{gap:2px 10px!important}
+.uc{display:grid;grid-template-columns:1fr 1fr;gap:2px 5px;margin-top:5px}.uc .chip{padding:0 5px;font-size:10.5px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:#13203a}.uc .chip b{color:#fff;margin-right:2px}
+.fb .qt{display:block;color:#ffb454;font-weight:700}
+.rpc .ago{font:11px Segoe UI;color:var(--mut);margin-left:10px}.rdb{color:#ffb454}.rfil{display:flex;gap:8px;align-items:center;margin-bottom:14px}.rfil button.on{background:var(--acc);color:#04101c}
+.fb .rd{display:block;color:#ff8a4e;font-weight:700}
+#minimap{position:absolute;left:8px;bottom:88px;width:256px;height:256px;z-index:2;background:#05080e;border:2px solid #2a3b57;border-radius:4px;cursor:crosshair}
+.wt{position:absolute;transform:translate(-50%,-100%);font:700 10px/12px Consolas,monospace;background:#070b12d9;border:1px solid;border-radius:3px;padding:0 4px;white-space:nowrap}
+#legend{position:absolute;left:280px;bottom:88px;z-index:2;background:#0a111cee;border:1px solid var(--line);border-radius:4px;padding:8px 12px;font-size:12px;line-height:1.7;pointer-events:none}
+#legend i{display:inline-block;width:26px;height:0;border-top:3px solid;vertical-align:middle;margin-right:8px}#legend b{display:inline-block;width:26px;margin-right:8px;text-align:center}#legend .none{display:none}
+#tip{display:none;position:absolute;z-index:3;pointer-events:none;background:#0a111cee;border:1.5px solid;border-radius:4px;padding:4px 8px;font:11px Consolas,monospace;white-space:nowrap}#tip small{color:#7f8da3}
+</style></head><body>
+<div id="top"><span class="brand">LAMBDA<b>WARS</b> / <b>REPLAY</b></span><span class="map" id="mapname"></span><span id="vs"></span><a class="back" href="replay.html">&#9664; all replays</a></div>
+<div id="view"></div><div id="labels"></div>
+<div class="card" id="c0"></div><div class="card" id="c1"></div>
+<div id="side"><div id="tabs"><button data-t="sum" class="on">Summary</button><button data-t="bo">Build order</button><button data-t="bat">Battles</button><button data-t="flag">Flags</button></div><div id="body"></div></div>
+<div id="bottom">
+ <div class="ctl"><button id="play">&#9654;</button><button data-s="1">1x</button><button data-s="2">2x</button><button data-s="4">4x</button><button data-s="8" class="on">8x</button>
+  <span id="time">0:00 / 0:00</span><div id="tl"><input id="scrub" type="range" min="0" max="100" step="0.1" value="0"></div>
+  <button id="combat" title="Lines: a unit to the enemy it is shooting. Red pulse: took damage since the last sample. Cross: destroyed.">Combat</button><button id="orders" title="A line from each fighter to where it was told to go">Order lines</button><button id="key" title="What the lines and marks mean">Key</button><button id="army">Army overlay</button><button id="fog">Fog: both players</button><button id="tags" title="Name each fighter's weapon">Weapon tags</button><button id="cam" title="The in-game camera angle, or a free camera">Camera: game</button><button id="follow" title="Follow the biggest fight">Follow action</button><button id="fit">Fit</button><span id="hint" style="color:#7f8da3;font-size:11px;margin-left:8px">WASD fly · Q/E down/up · Shift fast · right-drag look · middle-drag pan</span></div>
+</div>
+<div id="tip"></div>
+<div id="legend">
+ <div><i style="color:#39e06a"></i>Move order (walks, does not stop to fight)</div>
+ <div><i style="color:#ff9d2e"></i>Attack-move order (fights what it meets)</div>
+ <div><i style="color:#4aa3ff"></i><i style="color:#ff5b5b;margin-left:-8px"></i>Short flickering line in a player's colour: shooting at that enemy</div>
+ <div><b>&#9711;</b>Large ring: what that army is aiming at</div>
+ <div><b>&#9670;</b>Diamond: where that army gathers before attacking</div>
+ <div id="legend-trail"><i style="color:#7f8da3;border-top-style:dashed"></i>With order lines off: army trail (solid) and heading (dashed)</div>
+ <div><b style="color:#ff3b30">&#9675;</b>Red pulse: just took damage &nbsp; &#10005; destroyed</div>
+ <div id="legend-none" style="color:#ffb454"></div>
+</div>
+<canvas id="minimap" title="Click or drag to move the camera"></canvas>
+<div id="msg">Loading…</div>
+<script type="module" src="/src/replay/main.ts"></script>
+</body></html>

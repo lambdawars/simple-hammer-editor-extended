@@ -88,7 +88,18 @@ export class Editor {
 
   constructor(container: HTMLElement) {
     this.container = container;
-    this.renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const attempts: { antialias: boolean; powerPreference: WebGLPowerPreference }[] = [
+      { antialias: true, powerPreference: 'high-performance' },
+      { antialias: false, powerPreference: 'default' },
+      { antialias: false, powerPreference: 'low-power' },
+    ];
+    let renderer: WebGLRenderer | null = null;
+    for (const options of attempts) {
+      try { renderer = new WebGLRenderer(options); break; }
+      catch { /* try a less demanding context */ }
+    }
+    if (!renderer) throw new Error('WebGL is unavailable: the browser could not create a 3D context. Close other 3D/WebGL tabs or restart the browser, then reload.');
+    this.renderer = renderer;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = ACESFilmicToneMapping;

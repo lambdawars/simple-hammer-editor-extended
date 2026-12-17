@@ -6,6 +6,9 @@
 import { FURNITURE, LAMP } from '../interiorDressing.ts';
 
 export const MODEL_BOUNDS: Record<string, [number, number, number, number, number, number, 0 | 1]> = {
+  'props_combine/breenchair': [-17, -15, 0, 17, 15, 55, 0],
+  'props_combine/combine_interface002': [-26, -41, 0, 26, 41, 59, 1],
+  'props_combine/combine_monitorbay': [-39, -99, -54, 39, 130, 65, 1],
   'brush/barricade_concrete_256': [-16, -128, 0, 16, 128, 48, 1],
   'brush/bench_wood_48': [-8, -24, -8, 8, 24, 8, 1],
   'brush/bench_wood_96': [-8, -48, -8, 8, 48, 8, 1],

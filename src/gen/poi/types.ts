@@ -83,6 +83,8 @@ export interface PoiType {
   icon: string;
   hint: string;
   landscapes: Landscape[];
+  /** Listed in the Combine tab. */
+  combine?: boolean;
   /** Local width (x) and depth (y). */
   minSize: [number, number];
   maxSize: [number, number];

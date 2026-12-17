@@ -59,7 +59,14 @@ const viewport = document.getElementById('viewport')!;
 const loading = h('div.loading', { hidden: true });
 viewport.append(loading);
 
-const editor = new Editor(viewport);
+let editor: Editor;
+try { editor = new Editor(viewport); } catch (error) {
+  const box = document.createElement('div');
+  box.className = 'fatal-webgl';
+  box.innerHTML = '<h2>3D view could not start</h2><p>' + (error instanceof Error ? error.message : 'WebGL is unavailable.') + '</p><p>Close other 3D or WebGL browser tabs, or restart the browser and reopen the editor.</p>';
+  viewport.append(box);
+  throw error;
+}
 // Without a map in the address the editor opens on the start screen (startScreen.ts).
 // The dialogs the bar opens are mounted below; the hooks only run on a click.
 const topBar = mountTopBar(editor, document.getElementById('topbar')!, loading, {
@@ -126,6 +133,7 @@ const missionFlow = mountMissionFlow(editor, {
 const missionView = mountMissionViewport(editor, viewport, { openFlow: () => missionFlow.open() });
 tabs.add('Mission', mountMissionPanel(editor, () => missionFlow.open(), () => missionView.toggle()));
 tabs.add('POI', mountPoiPanel(editor, () => tabs.follow('POI')));
+tabs.add('Combine', mountPoiPanel(editor, () => tabs.follow('Combine'), true));
 tabs.add('Cinema', mountCinemaPanel(editor));
 tabs.add('Entities', mountEntityPalette(editor, () => document.querySelector<HTMLButtonElement>('#toolbar button[aria-label^="Entity"]')?.click()));
 const mapPanel = h('div');

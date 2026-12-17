@@ -8,16 +8,22 @@
 import { Feature, SKETCH_CELL, Surface, type Sketch, type SketchMarker } from './sketch.ts';
 import { Rng } from './rng.ts';
 import type { Condition, MissionGraph, Stage, StageAction } from '../lw/mission.ts';
+import { UNITS } from '../lw/units.ts';
 
 type Pt = [number, number];
 
-export type StudioTool = 'select' | 'start' | 'place' | 'world' | 'enemy' | 'exit' | 'erase';
+export type StudioTool = 'select' | 'start' | 'place' | 'grow' | 'world' | 'enemy' | 'exit' | 'erase';
 export type PlaceKind = 'start' | 'goal' | 'enemy' | 'exit';
 export type PlaceStamp = 'outpost' | 'village' | 'compound' | 'checkpoint' | 'flag' | 'relay' | 'forest';
 export type GoalKind = 'capture' | 'clear' | 'hold' | 'reach' | 'destroy' | 'protect';
 export type Difficulty = 'easy' | 'normal' | 'hard';
 export type MissionLength = 'short' | 'normal' | 'long';
 export type StudioEnemy = 'combine' | 'zombies' | 'mixed';
+export type BeatKind =
+  | 'assault' | 'defend' | 'capture' | 'traverse' | 'explore' | 'story' | 'hub' | 'setpiece'
+  | 'clear' | 'holdout' | 'escort' | 'scout' | 'retrieve' | 'sabotage' | 'escape';
+export type DialogueSlot = 'approach' | 'start' | 'escalate' | 'success' | 'failure';
+export type MissionTone = 'grim' | 'urgent' | 'defensive' | 'mysterious' | 'dark-comic';
 
 export interface StudioPlace {
   id: string;
@@ -30,6 +36,16 @@ export interface StudioPlace {
   radius: number;
   name: string;
   goal: GoalKind;
+  /** Player-facing beat archetype; derived from the goal when omitted. */
+  beat?: BeatKind;
+  /** The chosen mini-game preset for the beat (e.g. Scout in Jeep, Clear guards). */
+  preset?: string;
+  /** Objective requires the player to be in a vehicle for this beat. */
+  requiresVehicle?: boolean;
+  /** Marked scout spots this objective asks the player to visit (world units). */
+  scoutPoints?: [number, number][];
+  /** How many scout spots the current preset/Inspector asks for. */
+  scoutPointGoal?: number;
   /** Guards before the mission's difficulty is applied. */
   guards: number;
   /** Seconds to hold, for a hold goal. */
@@ -38,17 +54,77 @@ export interface StudioPlace {
   optional?: boolean;
   /** The main objective this side objective hangs off. */
   parent?: string;
+  /** Kept when rerolling the mission around locked pieces. */
+  locked?: boolean;
+  /** Message shown when the stage starts (legacy single-message field). */
   message?: string;
+  /** Who says the beat's lines. */
+  speaker?: string;
+  /** Extra dialogue slots attached to this beat. */
+  dialogue?: Partial<Record<DialogueSlot, string>>;
+}
+
+export interface LoadoutUnit {
+  /** Actual unit id from the Lambda Wars unit catalog (e.g. rebel, unit_rebel_scout, unit_jeep). */
+  unit: string;
+  count: number;
+}
+export interface StudioLoadout {
+  units: LoadoutUnit[];
+  resources: number;
+}
+const FACTION_ORDER = [
+  ['rebels', 'Rebels'], ['other', 'Other'], ['combine', 'Combine'], ['citizens', 'Citizens'],
+  ['zombies', 'Zombies'], ['antlions', 'Antlions'], ['mission', 'Mission'],
+] as const;
+const startUnits = UNITS.filter((u) => !u.variant && !/destroyhq|^tutorial_|_test$|^enemy_unit_/.test(u.id));
+/** Every real unit in the game's catalog, grouped by faction, for the Start roster picker. */
+export const START_UNIT_GROUPS: { faction: string; label: string; units: { id: string; label: string }[] }[] =
+  FACTION_ORDER.map(([faction, label]) => ({
+    faction, label,
+    units: startUnits.filter((u) => u.faction === faction)
+      .map((u) => ({ id: u.id, label: u.label }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+  })).filter((g) => g.units.length > 0);
+export const defaultLoadout = (): StudioLoadout => ({ units: [{ unit: 'rebel', count: 4 }], resources: 100 });
+export function setLoadout(s: StudioState, units: LoadoutUnit[], resources?: number): void {
+  s.loadout = {
+    units: units.filter((u) => u.unit && u.count > 0).map((u) => ({ unit: u.unit, count: Math.max(1, Math.min(40, Math.round(u.count))) })),
+    resources: resources ?? s.loadout?.resources ?? 100,
+  };
+}
+export function loadoutOf(s: StudioState): StudioLoadout {
+  if (!s.loadout) s.loadout = defaultLoadout();
+  return s.loadout;
+}
+const loadoutUnitLabel = (id: string): string =>
+  UNITS.find((u) => u.id === id || u.unittype === id)?.label ?? id;
+export function loadoutSummary(s: StudioState): string {
+  const l = loadoutOf(s);
+  const parts = l.units.filter((u) => u.count > 0).map((u) => `${u.count}× ${loadoutUnitLabel(u.unit)}`);
+  return `${parts.length ? parts.join(', ') : 'No starting units'} · ${l.resources} scrap`;
+}
+export function loadoutSquad(s: StudioState): string {
+  const l = loadoutOf(s);
+  return l.units.filter((u) => u.count > 0 && loadoutUnitLabel(u.unit) !== u.unit)
+    .map((u) => `${u.unit}:${Math.round(u.count)}`).join(', ');
 }
 
 export interface StudioState {
   places: StudioPlace[];
+  loadout: StudioLoadout;
   difficulty: Difficulty;
   length: MissionLength;
   enemy: StudioEnemy;
   seed: number;
   nextId: number;
   intro: string;
+  /** Mission brief, kept alongside the route. */
+  title?: string;
+  premise?: string;
+  tone?: MissionTone;
+  /** Global reroll locks. Per-place locks live on StudioPlace.locked. */
+  locks?: { beats?: boolean; story?: boolean };
 }
 
 export interface GoalInfo {
@@ -76,6 +152,261 @@ export const GOAL_ORDER: GoalKind[] = ['capture', 'clear', 'hold', 'reach', 'des
 export const GOAL_RADIUS: Record<GoalKind, number> = { capture: 480, clear: 700, hold: 800, reach: 520, destroy: 500, protect: 480 };
 const GOAL_GUARDS: Record<GoalKind, number> = { capture: 2, clear: 4, hold: 4, reach: 0, destroy: 0, protect: 0 };
 
+export interface BeatPreset {
+  id: string;
+  label: string;
+  /** Plain-language rule lines shown in the Objective Inspector. */
+  playerDoes: string;
+  winWhen: string;
+  failsIf: string;
+  whenDone: string;
+  /** Optional overrides for existing goal/guard/hold/radius machinery. */
+  goal?: GoalKind;
+  guards?: number;
+  hold?: number;
+  radius?: number;
+  requiresVehicle?: boolean;
+  /** Number of marked spots the player visits for a scout objective. */
+  scoutPoints?: number;
+}
+export interface BeatInfo {
+  id: BeatKind;
+  label: string;
+  icon: string;
+  color: string;
+  goal: GoalKind;
+  guards: number;
+  radius: number;
+  subtitle: string;
+  hint: string;
+  defaultName: string;
+  category: 'combat' | 'traverse' | 'explore' | 'story' | 'hub';
+  intensity: number;
+  presets: BeatPreset[];
+}
+
+const preset = (
+  id: string, label: string, playerDoes: string, winWhen: string, failsIf: string, whenDone: string,
+  extra: Partial<BeatPreset> = {},
+): BeatPreset => ({ id, label, playerDoes, winWhen, failsIf, whenDone, ...extra });
+
+/** Player-facing mini-game cards. Each card maps onto the existing goal/guard/radius machinery. */
+export const BEAT_INFO: Record<BeatKind, BeatInfo> = {
+  clear: {
+    id: 'clear', label: 'Clear', icon: '⚔', color: '#c0663f', goal: 'clear', guards: 4, radius: 300, subtitle: 'clear the area',
+    hint: 'Destroy the marked guards or a target in the area', defaultName: 'Outpost', category: 'combat', intensity: 4,
+    presets: [
+      preset('guards', 'Clear guards', 'Move into the area and destroy every marked guard.', 'No marked guards remain.', 'All player units are lost.', 'The next objective unlocks.',
+        { goal: 'clear', guards: 4, radius: 300 }),
+      preset('target', 'Destroy target', 'Fight through the guards and destroy the marked target.', 'The marked target is destroyed.', 'All player units are lost.', 'The next objective unlocks.',
+        { goal: 'destroy', guards: 2, radius: 280 }),
+    ],
+  },
+  capture: {
+    id: 'capture', label: 'Capture', icon: '⚑', color: '#ffa630', goal: 'capture', guards: 2, radius: 260, subtitle: 'take the point',
+    hint: 'Take and hold the control point', defaultName: 'Flag', category: 'combat', intensity: 3,
+    presets: [
+      preset('take', 'Take flag', 'Push to the point, clear nearby guards and capture the flag.', 'The flag is secured.', 'All player units are lost.', 'The next objective unlocks.',
+        { goal: 'capture', guards: 2, radius: 260 }),
+      preset('hold', 'Keep the point', 'Capture the point, then keep control while the enemy counter-attacks.', 'The point stays captured through the counter-attack.', 'The enemy takes the point back.', 'Reinforcements arrive and the next objective unlocks.',
+        { goal: 'capture', guards: 4, radius: 280, hold: 90 }),
+    ],
+  },
+  holdout: {
+    id: 'holdout', label: 'Hold out', icon: '🛡', color: '#a05ad0', goal: 'hold', guards: 4, radius: 320, subtitle: 'defend until relief',
+    hint: 'Defend the area for a timer while waves attack', defaultName: 'Defence', category: 'combat', intensity: 5,
+    presets: [
+      preset('timer', 'Survive timer', 'Reach the point, dig in and survive the timer while waves attack.', 'The timer reaches zero.', 'All player units are lost.', 'Reinforcements arrive and the next objective unlocks.',
+        { goal: 'hold', guards: 4, radius: 320 }),
+      preset('relief', 'Defend until relief', 'Hold the point long enough for the relief column to arrive.', 'The relief timer completes.', 'The defenders are overrun.', 'The relief column opens the next route.',
+        { goal: 'hold', guards: 5, radius: 340 }),
+    ],
+  },
+  escort: {
+    id: 'escort', label: 'Escort', icon: '🚚', color: '#5f9bd1', goal: 'protect', guards: 2, radius: 260, subtitle: 'keep it moving',
+    hint: 'Protect a convoy or VIP until it reaches the destination', defaultName: 'Convoy', category: 'traverse', intensity: 3,
+    presets: [
+      preset('convoy', 'Convoy', 'Keep the convoy alive while it moves along the route.', 'The convoy reaches the destination.', 'The convoy is destroyed.', 'The next objective unlocks.',
+        { goal: 'protect', guards: 2, radius: 260 }),
+      preset('jeep', 'Jeep escort', 'Keep the Jeep and its crew alive on the way to the destination.', 'The Jeep reaches the destination.', 'The Jeep is destroyed.', 'The route opens and the next objective unlocks.',
+        { goal: 'protect', guards: 2, radius: 260, requiresVehicle: true }),
+    ],
+  },
+  scout: {
+    id: 'scout', label: 'Scout', icon: '🔎', color: '#7fd1c1', goal: 'reach', guards: 0, radius: 300, subtitle: 'visit marked points',
+    hint: 'Visit the marked scout points and report back', defaultName: 'Scout route', category: 'explore', intensity: 2,
+    presets: [
+      preset('foot', 'On foot', 'Move to the area and visit every marked scout point.', 'All scout points are visited.', 'The squad is lost.', 'The scout report unlocks the next objective.',
+        { goal: 'reach', guards: 0, radius: 300, scoutPoints: 3 }),
+      preset('jeep', 'In Jeep', 'Drive the Jeep along the coast and visit every marked scout point.', 'All scout points are visited with the Jeep.', 'The Jeep is destroyed.', 'The scout report unlocks the next objective.',
+        { goal: 'reach', guards: 0, radius: 320, requiresVehicle: true, scoutPoints: 3 }),
+      preset('silent', 'Stay unseen', 'Sneak to each marked point without raising the alarm.', 'All scout points are visited without an alarm.', 'The alarm is raised or the squad is lost.', 'The quiet report unlocks the next objective.',
+        { goal: 'reach', guards: 1, radius: 300, scoutPoints: 3 }),
+    ],
+  },
+  retrieve: {
+    id: 'retrieve', label: 'Retrieve', icon: '📦', color: '#e8c45a', goal: 'reach', guards: 1, radius: 260, subtitle: 'grab and bring back',
+    hint: 'Pick up the cache or vehicle and bring it back', defaultName: 'Cache', category: 'explore', intensity: 2,
+    presets: [
+      preset('cache', 'Recover cache', 'Reach the cache, pick it up and carry it to the drop-off.', 'The cache reaches the drop-off.', 'All player units are lost.', 'The recovered supplies unlock the next objective.',
+        { goal: 'reach', guards: 1, radius: 260 }),
+      preset('vehicle', 'Recover vehicle', 'Reach the abandoned vehicle and bring it back to the rendezvous.', 'The vehicle reaches the rendezvous.', 'The vehicle is destroyed.', 'The recovered vehicle helps with the next objective.',
+        { goal: 'reach', guards: 2, radius: 280 }),
+    ],
+  },
+  sabotage: {
+    id: 'sabotage', label: 'Sabotage', icon: '✹', color: '#d07030', goal: 'destroy', guards: 3, radius: 260, subtitle: 'destroy the target',
+    hint: 'Destroy a specific target or relay', defaultName: 'Relay', category: 'combat', intensity: 4,
+    presets: [
+      preset('relay', 'Destroy relay', 'Fight to the marked relay and destroy it.', 'The relay is destroyed.', 'All player units are lost.', 'The sabotage unlocks the next objective.',
+        { goal: 'destroy', guards: 3, radius: 260 }),
+      preset('charges', 'Plant charges', 'Clear the target area and plant charges on the marked installation.', 'The charges detonate and the target is destroyed.', 'The charges are defused or the squad is lost.', 'The explosion opens the next route.',
+        { goal: 'destroy', guards: 4, radius: 280 }),
+    ],
+  },
+  escape: {
+    id: 'escape', label: 'Escape', icon: '🏃', color: '#8fcf98', goal: 'reach', guards: 1, radius: 260, subtitle: 'get out under pressure',
+    hint: 'Break out to the extraction point under pressure', defaultName: 'Escape route', category: 'traverse', intensity: 3,
+    presets: [
+      preset('fire', 'Escape under fire', 'Break through the guards and get the survivors to Extraction.', 'The survivors reach Extraction.', 'All player units are lost.', 'Mission complete.',
+        { goal: 'reach', guards: 1, radius: 260 }),
+      preset('breakout', 'Breakout', 'Push through the cordon before it closes and reach Extraction.', 'The squad breaks out to Extraction.', 'The cordon closes or the squad is lost.', 'Mission complete.',
+        { goal: 'reach', guards: 4, radius: 280 }),
+    ],
+  },
+  // Older beat ids stay valid for saved drafts and tests.
+  assault: { id: 'assault', label: 'Assault', icon: '⚔', color: '#c0663f', goal: 'clear', guards: 4, radius: 700, subtitle: 'push in and clear', hint: 'Push into the area and clear the guards', defaultName: 'Strongpoint', category: 'combat', intensity: 4,
+    presets: [preset('standard', 'Clear guards', 'Move into the area and clear the guards.', 'No guards remain.', 'All player units are lost.', 'The next objective unlocks.', { goal: 'clear', guards: 4, radius: 700 })] },
+  defend: { id: 'defend', label: 'Defend', icon: '🛡', color: '#a05ad0', goal: 'hold', guards: 4, radius: 800, subtitle: 'hold out', hint: 'Reach the area, hold it and survive the timer while waves arrive', defaultName: 'Defence', category: 'combat', intensity: 5,
+    presets: [preset('standard', 'Hold out', 'Reach the area, hold it and survive the timer while waves arrive.', 'The timer reaches zero.', 'All player units are lost.', 'The next objective unlocks.', { goal: 'hold', guards: 4, radius: 800 })] },
+  traverse: { id: 'traverse', label: 'Traverse', icon: '➜', color: '#5f9bd1', goal: 'reach', guards: 0, radius: 520, subtitle: 'get through', hint: 'Move through a route, chokepoint or open stretch', defaultName: 'Crossing', category: 'traverse', intensity: 1,
+    presets: [preset('standard', 'Move through', 'Move through the area and keep the route open.', 'The area is reached.', 'All player units are lost.', 'The next objective unlocks.', { goal: 'reach', guards: 0, radius: 520 })] },
+  explore: { id: 'explore', label: 'Explore', icon: '🔎', color: '#7fd1c1', goal: 'reach', guards: 0, radius: 620, subtitle: 'search and find', hint: 'Search an area for a cache, route or clue', defaultName: 'Search area', category: 'explore', intensity: 2,
+    presets: [preset('standard', 'Search area', 'Search the area for a cache, route or clue.', 'The area is searched.', 'All player units are lost.', 'The clue unlocks the next objective.', { goal: 'reach', guards: 0, radius: 620 })] },
+  story: { id: 'story', label: 'Story', icon: '💬', color: '#c77ddb', goal: 'reach', guards: 0, radius: 440, subtitle: 'arrive and listen', hint: 'A quiet narrative beat: arrival, radio message, reveal or listen', defaultName: 'Radio source', category: 'story', intensity: 1,
+    presets: [preset('standard', 'Radio moment', 'Move to the area and listen to the radio message.', 'The message is received.', 'All player units are lost.', 'The next objective unlocks.', { goal: 'reach', guards: 0, radius: 440 })] },
+  hub: { id: 'hub', label: 'Hub', icon: '⌂', color: '#e8c45a', goal: 'reach', guards: 0, radius: 560, subtitle: 'regroup and resupply', hint: 'A safe pause: resupply, heal, regroup or talk', defaultName: 'Safehouse', category: 'hub', intensity: 1,
+    presets: [preset('standard', 'Resupply', 'Fall back to the safehouse, regroup and resupply.', 'The squad regroups and resupplies.', 'All player units are lost.', 'The next objective unlocks.', { goal: 'reach', guards: 0, radius: 560 })] },
+  setpiece: { id: 'setpiece', label: 'Set piece', icon: '✹', color: '#d07030', goal: 'destroy', guards: 5, radius: 760, subtitle: 'climax or breakthrough', hint: 'A major encounter: destroy a target, break a line or trigger a spectacle', defaultName: 'Strongpoint', category: 'combat', intensity: 5,
+    presets: [preset('standard', 'Break the position', 'Break the strongpoint and destroy the marked target.', 'The position is broken.', 'All player units are lost.', 'The next objective unlocks.', { goal: 'destroy', guards: 5, radius: 760 })] },
+};
+
+export const BEAT_ORDER: BeatKind[] = ['clear', 'capture', 'holdout', 'escort', 'scout', 'retrieve', 'sabotage', 'escape'];
+
+export const presetOf = (beat: BeatKind, id?: string): BeatPreset => {
+  const b = BEAT_INFO[beat];
+  return b.presets.find((p) => p.id === id) ?? b.presets[0];
+};
+
+/** Apply a beat preset to a place, updating its derived goal, guards, hold time and requirements. */
+export function applyPresetToPlace(s: StudioState, p: StudioPlace, beat: BeatKind, presetId?: string, keepRadius = false): void {
+  const b = BEAT_INFO[beat];
+  const pr = presetOf(beat, presetId ?? p.preset);
+  p.beat = beat;
+  p.preset = pr.id;
+  p.goal = pr.goal ?? b.goal;
+  p.guards = pr.guards ?? b.guards;
+  p.hold = pr.hold ?? LENGTH_INFO[s.length].hold;
+  if (!keepRadius) p.radius = pr.radius ?? b.radius;
+  p.requiresVehicle = pr.requiresVehicle ? true : undefined;
+  if (pr.scoutPoints) {
+    p.scoutPointGoal = pr.scoutPoints;
+    p.scoutPoints = (p.scoutPoints ?? []).slice(0, pr.scoutPoints);
+    scatterScoutPoints(p, pr.scoutPoints);
+  } else {
+    p.scoutPoints = undefined;
+    p.scoutPointGoal = undefined;
+  }
+}
+
+/** Fill missing scout points around a place in a readable arc, so a Scout beat is usable straight away. */
+export function scatterScoutPoints(p: StudioPlace, count: number): void {
+  const target = Math.max(0, Math.min(8, count));
+  const points = p.scoutPoints ?? [];
+  while (points.length < target) {
+    const i = points.length;
+    const angle = -Math.PI * 0.75 + (i / Math.max(1, target - 1)) * Math.PI * 1.5;
+    const r = Math.max(160, p.radius) * (0.85 + (i % 2) * 0.18);
+    points.push([Math.round(p.x + Math.cos(angle) * r), Math.round(p.y + Math.sin(angle) * r)]);
+  }
+  p.scoutPoints = points.slice(0, target);
+}
+
+/** The current rules for a place, in plain language. */
+export function placeRules(p: StudioPlace): Pick<BeatPreset, 'playerDoes' | 'winWhen' | 'failsIf' | 'whenDone'> {
+  const pr = presetOf(beatInfoFor(p).id, p.preset);
+  return { playerDoes: pr.playerDoes, winWhen: pr.winWhen, failsIf: pr.failsIf, whenDone: pr.whenDone };
+}
+
+/** Short line under a bottom-bar objective card. */
+export function beatCardLine(s: StudioState, p: StudioPlace): string {
+  const b = beatInfoFor(p);
+  if (p.kind !== 'goal') return b.subtitle;
+  const pr = presetOf(b.id, p.preset);
+  const parts: string[] = [b.label];
+  const pl = pr.label.toLowerCase(), bl = b.label.toLowerCase();
+  if (pr.label && !pl.includes(bl) && !bl.includes(pl)) parts.push(pr.label);
+  if (p.requiresVehicle && !parts.some((x) => /jeep/i.test(x))) parts.push('Jeep');
+  if (p.scoutPoints?.length) parts.push(`${p.scoutPoints.length} point${p.scoutPoints.length === 1 ? '' : 's'}`);
+  if (p.optional) parts.push(`Optional${p.parent ? ` after ${s.places.find((q) => q.id === p.parent)?.name ?? ''}` : ''}`);
+  if (parts.length === 1) return `${b.label} · ${b.subtitle}`;
+  return parts.join(' · ');
+}
+
+export const TONE_INFO: Record<MissionTone, { label: string; hint: string }> = {
+  grim: { label: 'Grim', hint: 'Terse, exhausted, low on hope' },
+  urgent: { label: 'Urgent', hint: 'Fast, clipped, under pressure' },
+  defensive: { label: 'Defensive', hint: 'Protective, steady, matter-of-fact' },
+  mysterious: { label: 'Mysterious', hint: 'Unclear signals, fragments, unease' },
+  'dark-comic': { label: 'Darkly comic', hint: 'Dry understatement in a bleak situation' },
+};
+
+export const toneInfo = (t: MissionTone | undefined): { label: string; hint: string } => TONE_INFO[t ?? 'grim'] ?? TONE_INFO.grim;
+
+export const beatInfoFor = (p: Pick<StudioPlace, 'beat' | 'goal'>): BeatInfo => {
+  if (p.beat) return BEAT_INFO[p.beat];
+  switch (p.goal) {
+    case 'clear': return BEAT_INFO.assault;
+    case 'hold': return BEAT_INFO.defend;
+    case 'capture': return BEAT_INFO.capture;
+    case 'destroy': return BEAT_INFO.setpiece;
+    case 'protect': return BEAT_INFO.hub;
+    default: return BEAT_INFO.traverse;
+  }
+};
+
+/** What the player actually does at this place, in one plain sentence. */
+export function playerLoopText(s: StudioState, p: StudioPlace): string {
+  if (p.kind === 'start') return 'Spawn with the starting squad and get oriented.';
+  if (p.kind === 'exit') return 'Reach the extraction point and leave the area.';
+  if (p.kind === 'enemy') return `Fight the extra enemy group guarding the route (${effectiveGuards(s, p)}).`;
+  const b = beatInfoFor(p);
+  const guards = effectiveGuards(s, p);
+  if (b.id === 'scout') {
+    const n = p.scoutPoints?.length ?? 3;
+    return `${p.requiresVehicle ? 'Drive the Jeep to' : 'Move to'} ${p.name}, visit the ${n} marked scout point${n === 1 ? '' : 's'}, and report back.`;
+  }
+  if (b.id === 'escort') return `Keep the convoy alive on the way to ${p.name} and clear the route ahead.`;
+  if (b.id === 'holdout') return `Reach ${p.name}, dig in and hold it for ${mmss(p.hold)} while the defenders push back.`;
+  if (b.id === 'retrieve') return `Reach ${p.name}, recover the cache and carry it back to the drop-off.`;
+  if (b.id === 'sabotage') return `Fight to ${p.name}, reach the marked target and destroy it.`;
+  if (b.id === 'escape') return `Break through the guards at ${p.name} and get the survivors to Extraction.`;
+  if (b.id === 'clear') return `Move into ${p.name} and clear ${guards > 0 ? `${guards} guard${guards === 1 ? '' : 's'}` : 'the area'}.`;
+  switch (p.goal) {
+    case 'capture': return `Push to ${p.name}, clear ${guards > 0 ? `${guards} guard${guards === 1 ? '' : 's'}` : 'the point'}, then capture the flag and keep it.`;
+    case 'clear': return `Move into ${p.name}, clear ${guards > 0 ? `${guards} guard${guards === 1 ? '' : 's'}` : 'the area'}${b.id === 'setpiece' ? ' and break the strongpoint' : ''}.`;
+    case 'hold': return `Reach ${p.name}, dig in and hold it for ${mmss(p.hold)} while the defenders push back.`;
+    case 'reach': {
+      if (b.id === 'story') return `Move to ${p.name}, listen to the story beat and pick up the next lead.`;
+      if (b.id === 'hub') return `Fall back to ${p.name}, take a breath, resupply and regroup before moving on.`;
+      if (b.id === 'explore') return `Search ${p.name} for a cache, route or clue, then continue.`;
+      return `Move through ${p.name} and keep the route open.`;
+    }
+    case 'destroy': return `Fight to ${p.name}, reach the marked target and destroy it.`;
+    case 'protect': return `Reach ${p.name} and keep the friendly target alive while under attack.`;
+  }
+}
+
 export const DIFFICULTY_INFO: Record<Difficulty, { label: string; factor: number }> = {
   easy: { label: 'Easy', factor: 0.7 },
   normal: { label: 'Normal', factor: 1 },
@@ -89,7 +420,8 @@ export const LENGTH_INFO: Record<MissionLength, { label: string; hold: number }>
 };
 
 export const emptyStudio = (): StudioState => ({
-  places: [], difficulty: 'normal', length: 'normal', enemy: 'combine', seed: 1, nextId: 1, intro: '',
+  places: [], loadout: defaultLoadout(), difficulty: 'normal', length: 'normal', enemy: 'combine', seed: 1, nextId: 1, intro: '',
+  title: '', premise: '', tone: 'grim', locks: {},
 });
 
 export const studioRoute = (s: StudioState): StudioPlace[] => s.places.filter((p) => p.kind !== 'enemy');
@@ -126,7 +458,7 @@ function placeName(s: StudioState, base: string): string {
 }
 
 /** Adds a place in route order: start first, the exit last, goals before the exit, enemies at the end. */
-export function addPlace(s: StudioState, kind: PlaceKind, at: Pt, goal: GoalKind = 'capture', stamp?: PlaceStamp): StudioPlace {
+export function addPlace(s: StudioState, kind: PlaceKind, at: Pt, goal: GoalKind = 'capture', stamp?: PlaceStamp, beat?: BeatKind): StudioPlace {
   const existingStart = s.places.find((p) => p.kind === 'start');
   const existingExit = s.places.find((p) => p.kind === 'exit');
   // One start and one exit: placing another moves the one there is.
@@ -139,15 +471,18 @@ export function addPlace(s: StudioState, kind: PlaceKind, at: Pt, goal: GoalKind
     return existingExit;
   }
   const isGoal = kind === 'goal';
-  const info = GOAL_INFO[goal];
+  const b = beat ? BEAT_INFO[beat] : null;
+  const actualGoal = b ? b.goal : goal;
+  const info = GOAL_INFO[actualGoal];
   const place: StudioPlace = {
     id: 'p' + s.nextId++,
-    kind, stamp, x: Math.round(at[0]), y: Math.round(at[1]),
-    radius: kind === 'enemy' ? 320 : isGoal ? GOAL_RADIUS[goal] : 480,
-    name: kind === 'start' ? 'Start' : kind === 'exit' ? 'Extraction' : kind === 'enemy' ? placeName(s, 'Guards') : placeName(s, info.defaultName),
-    goal: kind === 'start' || kind === 'exit' || kind === 'enemy' ? 'reach' : goal,
-    guards: kind === 'enemy' ? 4 : isGoal ? GOAL_GUARDS[goal] : 0,
+    kind, stamp, x: Math.round(at[0]), y: Math.round(at[1]), beat: isGoal ? beat : undefined,
+    radius: kind === 'enemy' ? 320 : isGoal ? (b?.radius ?? GOAL_RADIUS[actualGoal]) : 480,
+    name: kind === 'start' ? 'Start' : kind === 'exit' ? 'Extraction' : kind === 'enemy' ? placeName(s, 'Guards') : placeName(s, b?.defaultName ?? info.defaultName),
+    goal: kind === 'start' || kind === 'exit' || kind === 'enemy' ? 'reach' : actualGoal,
+    guards: kind === 'enemy' ? 4 : isGoal ? (b?.guards ?? GOAL_GUARDS[actualGoal]) : 0,
     hold: LENGTH_INFO[s.length].hold,
+    ...(isGoal ? { speaker: 'Commander' } : {}),
   };
   if (kind === 'enemy') s.places.push(place);
   else {
@@ -155,6 +490,7 @@ export function addPlace(s: StudioState, kind: PlaceKind, at: Pt, goal: GoalKind
     if (exitAt >= 0) s.places.splice(exitAt, 0, place);
     else s.places.push(place);
   }
+  if (isGoal && beat) applyPresetToPlace(s, place, beat, undefined);
   return place;
 }
 
@@ -188,6 +524,17 @@ export const objectiveText = (s: StudioState, p: StudioPlace): string => {
   if (p.kind === 'exit') return 'Reach the extraction point';
   if (p.kind === 'enemy') return `Clear the guards (${effectiveGuards(s, p)})`;
   const n = p.name || 'the place';
+  if (p.beat === 'scout') return `Scout ${n}`;
+  if (p.beat === 'escort') return `Escort the convoy to ${n}`;
+  if (p.beat === 'holdout') return `Hold ${n} for ${mmss(p.hold)}`;
+  if (p.beat === 'retrieve') return `Recover the cache at ${n}`;
+  if (p.beat === 'sabotage') return `Sabotage ${n}`;
+  if (p.beat === 'escape') return `Escape through ${n}`;
+  if (p.goal === 'reach') {
+    if (p.beat === 'explore') return `Search ${n}`;
+    if (p.beat === 'hub') return `Regroup at ${n}`;
+    if (p.beat === 'story') return `Reach ${n}`;
+  }
   switch (p.goal) {
     case 'capture': return `Capture ${n}`;
     case 'clear': return effectiveGuards(s, p) > 0 ? `Clear ${n}` : `Reach ${n}`;
@@ -262,7 +609,11 @@ export function studioMission(s: StudioState, sketch?: Sketch): MissionGraph {
     const next = i + 1 < chain.length ? stageId(chain[i + 1]) : 'victory';
     const messages: Stage['messages'] = [];
     if (i === 0 && s.intro.trim()) messages.push({ text: s.intro.trim(), speaker: 'Commander' });
-    if (p.message?.trim()) messages.push({ text: p.message.trim(), speaker: 'Commander' });
+    const speaker = p.speaker ?? 'Commander';
+    if (p.dialogue?.approach?.trim()) messages.push({ text: p.dialogue.approach.trim(), speaker });
+    if (p.message?.trim()) messages.push({ text: p.message.trim(), speaker });
+    if (p.goal === 'hold' && p.dialogue?.escalate?.trim()) messages.push({ text: p.dialogue.escalate.trim(), speaker });
+    if (p.dialogue?.success?.trim()) messages.push({ text: p.dialogue.success.trim(), speaker });
     const actions: StageAction[] = [];
     if (p.goal === 'hold') actions.push({ id: stageId(p) + '_enable', target: p.id + '_wave_1', input: 'Enable', param: '', delay: 0.5 });
     const transitions: Stage['transitions'] = [
@@ -300,6 +651,14 @@ export function conditionFor(s: StudioState, p: StudioPlace, _sketch?: Sketch): 
   const r = Math.round(p.radius);
   const reach: Condition = { kind: 'reach', area: [p.x - r, p.y - r, p.x + r, p.y + r], z: 0, owner: '2' };
   if (p.kind === 'exit') return reach;
+  if (p.beat === 'scout' && p.scoutPoints?.length) {
+    return {
+      kind: 'all',
+      conditions: p.scoutPoints.map(([x, y]) => ({
+        kind: 'reach', area: [x - 220, y - 220, x + 220, y + 220], z: 0, owner: '2',
+      })),
+    };
+  }
   switch (p.goal) {
     case 'capture': return { kind: 'capture', target: p.id + '_flag', owner: '2' };
     case 'clear': return effectiveGuards(s, p) > 0 ? { kind: 'destroy', target: p.id + '_guards' } : reach;
@@ -332,7 +691,7 @@ export function studioMarkers(s: StudioState, sketch: Sketch): SketchMarker[] {
     const at: Pt = [p.x, p.y];
     const unit = enemyUnit(s, n++);
     if (p.kind === 'start') {
-      add('sp_start', at, { faction: 'rebels', squad: 'rebel:6' });
+      add('sp_start', at, { faction: 'rebels', squad: loadoutSquad(s), resources: loadoutOf(s).resources });
       continue;
     }
     if (p.kind === 'exit') {
@@ -485,3 +844,427 @@ export function studioHint(s: StudioState): string {
 
 /** A stable seed from the state, so previews and markers agree. */
 export const studioSeed = (s: StudioState): number => s.seed;
+
+// ---------- Mission layout creator: drafts, brief, dialogue, survey ----------
+
+export interface StudioBounds { minX: number; minY: number; maxX: number; maxY: number }
+
+const TITLES = ['Last Convoy', 'The Canal Line', 'Signal Lost', 'No Clean Exit', 'The Long Cordon', 'Cold Receipt', 'Half-Light', 'Borrowed Time', 'The Quiet Sector', 'Blackout Protocol', 'Holding Pattern', 'Last Light'];
+
+const PLACE_NAMES: Record<BeatKind, string[]> = {
+  clear: ['Outpost', 'Checkpoint', 'Pump station', 'Depot', 'Toll gate'],
+  holdout: ['Bridge', 'Canal lock', 'Pump station', 'Old yard', 'Crossing'],
+  escort: ['Convoy route', 'Bridge road', 'Supply road', 'Canal crossing', 'Lighthouse road'],
+  scout: ['Coast road', 'Headland', 'Overlook', 'Lighthouse', 'Fishing village'],
+  retrieve: ['Supply shed', 'Crash site', 'Depot', 'Train yard', 'Flooded cellar'],
+  sabotage: ['Relay tower', 'Signal mast', 'Checkpoint', 'Pump station', 'Radio source'],
+  escape: ['Escape road', 'Underpass', 'Rail cut', 'Canal path', 'Service road'],
+  assault: ['Checkpoint', 'Pump station', 'Guard post', 'Depot', 'Toll gate'],
+  defend: ['Bridge', 'Canal lock', 'Pump station', 'Old yard', 'Crossing'],
+  capture: ['Flag', 'Square', 'Overlook', 'Signal mast', 'Rooftop'],
+  traverse: ['Alley', 'Underpass', 'Canal path', 'Rail cut', 'Service road'],
+  explore: ['Storehouse', 'Ruined block', 'Back lot', 'Tunnel mouth', 'Flooded cellar'],
+  story: ['Radio source', 'Relay tower', 'Safehouse', 'Dead drop', 'Civilian shelter'],
+  hub: ['Safehouse', 'Workshop', 'Cellar', 'Clinic', 'Hideout'],
+  setpiece: ['Strongpoint', 'Train yard', 'Cordon gate', 'Combine post', 'Tower base'],
+};
+
+const BEAT_STAMPS: Record<BeatKind, PlaceStamp[]> = {
+  clear: ['checkpoint', 'outpost', 'relay'],
+  holdout: ['outpost', 'checkpoint', 'flag'],
+  escort: ['flag', 'village', 'checkpoint'],
+  scout: ['forest', 'flag', 'relay'],
+  retrieve: ['relay', 'forest', 'village'],
+  sabotage: ['relay', 'outpost', 'compound'],
+  escape: ['checkpoint', 'village', 'flag'],
+  assault: ['checkpoint', 'outpost', 'relay'],
+  defend: ['outpost', 'checkpoint', 'flag'],
+  capture: ['flag', 'village', 'relay'],
+  traverse: ['checkpoint', 'flag', 'village'],
+  explore: ['forest', 'relay', 'flag'],
+  story: ['relay', 'village', 'flag'],
+  hub: ['village', 'flag', 'outpost'],
+  setpiece: ['compound', 'outpost', 'checkpoint'],
+};
+
+const BEAT_SEQUENCES: BeatKind[][] = [
+  ['scout', 'clear', 'capture', 'holdout'],
+  ['escort', 'clear', 'holdout', 'escape'],
+  ['scout', 'retrieve', 'capture', 'escape'],
+  ['clear', 'sabotage', 'holdout', 'escape'],
+  ['capture', 'holdout', 'escort', 'escape'],
+  ['scout', 'retrieve', 'sabotage', 'escape'],
+];
+
+const pickFrom = <T>(arr: readonly T[], r: number): T => arr[Math.floor(r * arr.length) % arr.length];
+
+const TONE_INTRO: Record<MissionTone, string[]> = {
+  grim: ['Command to ground team: we are out of time and out of favours. Move.', 'No reinforcements. No clean way out. Get it done.'],
+  urgent: ['All units, we are short on time. Move now and keep the channel open.', 'They are closing the cordon. Every minute counts.'],
+  defensive: ['Ground team, the corridor is in your hands. Hold what matters and bring everyone back.', 'Keep the line steady. We have people behind you.'],
+  mysterious: ['The signal is coming from inside the sector. Find it before it moves again.', 'There is something wrong with the readings. Proceed carefully.'],
+  'dark-comic': ['We have a plan, a schedule and no spare parts. Try to look surprised.', 'Command says this is straightforward. Command is also very far away.'],
+};
+
+/** Generate a title, one-line premise, opening radio line and tone from the current beats. */
+export function missionBrief(s: StudioState, seed = s.seed): { title: string; premise: string; intro: string; tone: MissionTone } {
+  const rng = new Rng(seed * 7919 + 17);
+  const tone = (Object.keys(TONE_INFO) as MissionTone[])[rng.int(0, Object.keys(TONE_INFO).length - 1)];
+  const main = mainRoute(s).filter((p) => p.kind === 'goal');
+  const first = main[0], last = main[main.length - 1];
+  const exit = studioRoute(s).find((p) => p.kind === 'exit');
+  const title = TITLES[rng.int(0, TITLES.length - 1)];
+  let premise: string;
+  if (!first) {
+    premise = 'A new operation in a decaying sector. Decide what the player does here.';
+  } else {
+    const at = last?.name ?? first.name;
+    const out = exit?.name ? ` then reach ${exit.name}` : '';
+    switch (last ? beatInfoFor(last).id : null) {
+      case 'holdout': case 'defend':
+        premise = `Hold ${at} while the last convoy loads, then fall back${out || ' before the cordon seals'}.`; break;
+      case 'capture':
+        premise = `Take ${at} long enough to move the civilians through${out || ' and get out'}.`; break;
+      case 'escort':
+        premise = `Keep the convoy alive through ${at}${out || ' and get it out of the sector'}.`; break;
+      case 'scout':
+        premise = `Take the Jeep along the coast, scout the marked points around ${at}${out || ', and report back'}.`; break;
+      case 'retrieve':
+        premise = `Recover the cache at ${at}${out || ' before the occupation moves it'}.`; break;
+      case 'sabotage': case 'setpiece': case 'clear': case 'assault':
+        premise = `Break ${at} and its defences${out || ' before the Combine can regroup'}.`; break;
+      case 'escape':
+        premise = `Break out through ${at}${out || ' while the cordon closes'}.`; break;
+      default:
+        premise = `Move through ${at}${out || ''} while the occupation closes in.`;
+    }
+  }
+  const intro = pickFrom(TONE_INTRO[tone], rng.next());
+  return { title, premise, intro, tone };
+}
+
+const DIALOGUE: Record<DialogueSlot, Partial<Record<BeatKind, string[]>> & { default: string[] }> = {
+  approach: {
+    assault: ['{name} is crawling with patrols. Keep low until you are on top of them.', 'Eyes on {name}. They have not seen us yet.'],
+    defend: ['{name} is the only crossing we have. Get there before they do.', 'We need {name} held, not just visited.'],
+    capture: ['The flag at {name} is still down. Change that.', 'Get to {name} and plant our colours.'],
+    traverse: ['Keep moving through {name}; do not stop for the view.', 'The route through {name} is open for now.'],
+    explore: ['There is something in {name} the scanners cannot explain. Look closely.', 'Check {name}. The last team did not report back.'],
+    story: ['Pick up the signal at {name}.', 'Someone is broadcasting from {name}. Listen before you move.'],
+    hub: ['{name} is quiet for now. Take five.', 'You are clear to regroup at {name}.'],
+    setpiece: ['{name} is the hard part. They know we are coming.', 'All units: {name} is the lock on this whole sector.'],
+    default: ['Move to {name}.'],
+  },
+  start: {
+    assault: ['Clear {name} and keep the pressure on.', '{obj}.'],
+    defend: ['Dig in at {name}. They will come in waves.', '{obj}. Get set before the first push.'],
+    capture: ['Get the flag up at {name}.', '{obj}.'],
+    traverse: ['Keep the route open through {name}.', '{obj}.'],
+    explore: ['Sweep {name} and report what you find.', '{obj}.'],
+    story: ['Keep the channel open and listen.', '{obj}.'],
+    hub: ['Take a breath. Check your kit.', '{obj}.'],
+    setpiece: ['Break the position at {name}.', '{obj}.'],
+    default: ['{obj}.'],
+  },
+  escalate: {
+    assault: ['More of them from the north side! Keep pushing.', 'They are digging in. Do not let them reset.'],
+    defend: ['Movement at the perimeter. Here they come.', 'They are pushing the east side. Hold the line!'],
+    capture: ['They are trying to take the flag back. Keep it.', 'Reinforcements inbound. Hold the point.'],
+    setpiece: ['Everything they have left is converging on {name}.', 'The position is waking up. Finish it before it locks down.'],
+    default: ['Pressure is building. Stay sharp.'],
+  },
+  success: {
+    assault: ['{name} is clear. Move before they regroup.', 'Guards down. {name} is ours for now.'],
+    defend: ['They are falling back. {name} held.', 'The line is still standing. Good work.'],
+    capture: ['Flag is up. {name} is ours.', 'Point secured. Keep moving.'],
+    traverse: ['You are through {name}. Do not get comfortable.', 'Route is open. Advance.'],
+    explore: ['That is what we needed from {name}.', 'Signal located. Keep it close.'],
+    story: ['Message received. Keep moving.', 'That explains a few things. Move on.'],
+    hub: ['Resupply done. Back to work.', 'Time is up. Move out when ready.'],
+    setpiece: ['The position is down. Get clear before the response arrives.', 'That broke their line. Move while they are still deaf.'],
+    default: ['{name} is done. Move on.'],
+  },
+  failure: {
+    default: ['We lost {name}. Pull back and try again.', '{name} is not secure. Regroup and retry.'],
+  },
+};
+
+/** A generated line for one dialogue slot of a beat. */
+export function dialogueLine(s: StudioState, p: StudioPlace, slot: DialogueSlot, variant = 0): string {
+  const beat = beatInfoFor(p).id;
+  const table = DIALOGUE[slot];
+  const list = table[beat] ?? table.default;
+  const rng = new Rng(s.seed * 131 + (p.id.length * 17 + p.id.charCodeAt(p.id.length - 1)) * 31 + slot.length * 7 + variant * 97);
+  const raw = list[rng.int(0, list.length - 1)];
+  return raw.replaceAll('{name}', p.name || 'the area').replaceAll('{obj}', objectiveText(s, p)).replaceAll('{guards}', String(effectiveGuards(s, p))).replaceAll('{hold}', mmss(p.hold));
+}
+
+/** Fill all empty dialogue slots on a place from the brief's tone and its beat type. */
+export function fillDialogue(s: StudioState, p: StudioPlace, variant = 0): void {
+  if (p.kind !== 'goal') return;
+  const d = p.dialogue ?? (p.dialogue = {});
+  if (!p.speaker) p.speaker = 'Commander';
+  if (!p.message?.trim()) p.message = dialogueLine(s, p, 'start', variant);
+  if (!d.approach?.trim()) d.approach = dialogueLine(s, p, 'approach', variant);
+  if (!d.success?.trim()) d.success = dialogueLine(s, p, 'success', variant);
+  if (!d.failure?.trim()) d.failure = dialogueLine(s, p, 'failure', variant);
+  if ((p.goal === 'hold' || p.goal === 'clear' || p.goal === 'capture') && !d.escalate?.trim()) d.escalate = dialogueLine(s, p, 'escalate', variant);
+}
+
+/** Build a complete playable mission draft across the playable bounds. */
+export function generateMissionDraft(bounds: StudioBounds, opts: Partial<Pick<StudioState, 'difficulty' | 'length' | 'enemy' | 'tone'>> & { seed?: number; story?: boolean } = {}): StudioState {
+  const seed = opts.seed ?? Math.floor(Math.random() * 1e6) + 1;
+  const rng = new Rng(seed);
+  const s = emptyStudio();
+  s.seed = seed;
+  const starter = rng.int(0, 3);
+  const rosters: LoadoutUnit[][] = [
+    [{ unit: 'rebel', count: 4 }],
+    [{ unit: 'unit_rebel_scout', count: 2 }, { unit: 'unit_jeep', count: 1 }],
+    [{ unit: 'unit_rebel_engineer', count: 1 }, { unit: 'rebel', count: 2 }],
+    [{ unit: 'rebel', count: 2 }, { unit: 'unit_jeep', count: 1 }],
+  ];
+  setLoadout(s, rosters[starter], 100 + starter * 25);
+  s.difficulty = opts.difficulty ?? 'normal';
+  s.length = opts.length ?? 'normal';
+  s.enemy = opts.enemy ?? (rng.chance(0.18) ? 'mixed' : 'combine');
+  const tone = opts.tone ?? (Object.keys(TONE_INFO) as MissionTone[])[rng.int(0, Object.keys(TONE_INFO).length - 1)];
+  const w = bounds.maxX - bounds.minX, hgt = bounds.maxY - bounds.minY;
+  const marginX = Math.max(600, w * 0.12), marginY = Math.max(500, hgt * 0.16);
+  const x0 = bounds.minX + marginX, x1 = bounds.maxX - marginX;
+  const cy = (bounds.minY + bounds.maxY) / 2;
+  const spanY = Math.max(0, hgt / 2 - marginY);
+  const seqAll = BEAT_SEQUENCES[rng.int(0, BEAT_SEQUENCES.length - 1)];
+  // A small playable area gets a compact draft: fewer beats and smaller footprints so labels do not pile up.
+  const seq = Math.min(w, hgt) < 6000 ? seqAll.slice(0, 2) : seqAll;
+  const radiusScale = Math.max(0.4, Math.min(1, Math.min(w, hgt) / 9000));
+  const steps = seq.length + 2;
+  const routePoint = (i: number, lane = 0): Pt => {
+    const t = i / (steps - 1);
+    const y = cy + Math.sin(t * Math.PI * 1.4 + rng.next() * 0.7) * spanY * 0.55 + lane * spanY * 0.55;
+    return [Math.round(x0 + (x1 - x0) * t), Math.round(Math.max(bounds.minY + marginY, Math.min(bounds.maxY - marginY, y)))];
+  };
+  addPlace(s, 'start', routePoint(0));
+  const main: StudioPlace[] = [];
+  for (let i = 0; i < seq.length; i++) {
+    const beat = seq[i];
+    const p = addPlace(s, 'goal', routePoint(i + 1), BEAT_INFO[beat].goal, BEAT_STAMPS[beat][rng.int(0, BEAT_STAMPS[beat].length - 1)], beat);
+    p.radius = Math.max(160, Math.round((BEAT_INFO[beat].radius * radiusScale) / 16) * 16);
+    p.name = PLACE_NAMES[beat][rng.int(0, PLACE_NAMES[beat].length - 1)];
+    // Avoid duplicate names in the same draft.
+    const used = new Set(s.places.filter((q) => q.id !== p.id).map((q) => q.name.toLowerCase()));
+    for (let n = 2; used.has(p.name.toLowerCase()); n++) p.name = `${PLACE_NAMES[beat][rng.int(0, PLACE_NAMES[beat].length - 1)]} ${n}`;
+    main.push(p);
+  }
+  const exit = addPlace(s, 'exit', routePoint(seq.length + 1));
+  // One optional detour hanging off a middle beat.
+  const parent = main[Math.min(main.length - 1, rng.int(0, Math.max(0, main.length - 2)))] ?? main[0];
+  if (parent) {
+    const sideBeat: BeatKind = pickFrom(['explore', 'story', 'hub', 'assault'] as const, rng.next());
+    const at = routePoint(Math.min(seq.length, 1 + rng.int(0, Math.max(0, seq.length - 1))), rng.chance(0.5) ? 1 : -1);
+    const side = addPlace(s, 'goal', at, BEAT_INFO[sideBeat].goal, BEAT_STAMPS[sideBeat][0], sideBeat);
+    side.radius = Math.max(160, Math.round((BEAT_INFO[sideBeat].radius * radiusScale) / 16) * 16);
+    side.name = PLACE_NAMES[sideBeat][rng.int(0, PLACE_NAMES[sideBeat].length - 1)];
+    side.optional = true;
+    side.parent = parent.id;
+    main.push(side);
+  }
+  if (opts.story !== false) {
+    const brief = missionBrief(s, seed);
+    s.title = brief.title; s.premise = brief.premise; s.intro = brief.intro; s.tone = opts.tone ?? brief.tone;
+    for (const p of s.places) fillDialogue(s, p, 0);
+  } else {
+    s.title = ''; s.premise = ''; s.intro = ''; s.tone = tone;
+  }
+  void exit;
+  return s;
+}
+
+export type MissionTemplateId = 'coastal-scout' | 'convoy-run' | 'breakout' | 'prisoner-rescue';
+export interface MissionTemplateInfo { id: MissionTemplateId; label: string; hint: string }
+export const MISSION_TEMPLATES: MissionTemplateInfo[] = [
+  { id: 'coastal-scout', label: 'Coastal Scout', hint: 'Jeep scout along the coast, capture the village, hold until the ferry arrives' },
+  { id: 'convoy-run', label: 'Convoy Run', hint: 'Escort a convoy across the bridge, clear the ambush and get it out' },
+  { id: 'breakout', label: 'Breakout', hint: 'Sabotage a relay, hold until the charges blow and break out' },
+  { id: 'prisoner-rescue', label: 'Prisoner Rescue', hint: 'Scout the prison, protect the prisoners and escape with them' },
+];
+
+/** Build a complete playable starter mission from one of the mission blueprints. */
+export function missionFromTemplate(id: MissionTemplateId, bounds: StudioBounds, seed = 7717): StudioState {
+  const s = emptyStudio();
+  s.seed = seed;
+  s.difficulty = 'normal';
+  s.length = 'normal';
+  s.enemy = 'combine';
+  const w = bounds.maxX - bounds.minX, hgt = bounds.maxY - bounds.minY;
+  const mx = Math.max(420, w * 0.09), my = Math.max(380, hgt * 0.12);
+  const at = (fx: number, fy: number): Pt => [
+    Math.round(bounds.minX + mx + (w - mx * 2) * fx),
+    Math.round(bounds.minY + my + (hgt - my * 2) * fy),
+  ];
+  const put = (kind: PlaceKind, fx: number, fy: number, opts: { beat?: BeatKind; preset?: string; name?: string; optional?: boolean; parent?: string } = {}): StudioPlace => {
+    const [x, y] = at(fx, fy);
+    const p = addPlace(s, kind, [x, y], opts.beat ? BEAT_INFO[opts.beat].goal : 'capture', opts.beat ? BEAT_STAMPS[opts.beat][0] : undefined, opts.beat);
+    if (opts.beat && kind === 'goal') applyPresetToPlace(s, p, opts.beat, opts.preset);
+    if (opts.name) p.name = opts.name;
+    if (opts.optional) { p.optional = true; p.parent = opts.parent; }
+    return p;
+  };
+  if (id === 'coastal-scout') {
+    setLoadout(s, [{ unit: 'unit_rebel_scout', count: 2 }, { unit: 'unit_jeep', count: 1 }], 150);
+    put('start', 0.06, 0.35, { name: 'Start' });
+    const scout = put('goal', 0.32, 0.52, { beat: 'scout', preset: 'jeep', name: 'Scout the coast' });
+    scout.requiresVehicle = true;
+    scout.scoutPoints = [at(0.25, 0.72), at(0.4, 0.78), at(0.54, 0.64)];
+    put('goal', 0.62, 0.4, { beat: 'capture', preset: 'take', name: 'Capture the fishing village' });
+    const hold = put('goal', 0.78, 0.6, { beat: 'holdout', preset: 'relief', name: 'Hold until the ferry arrives' });
+    hold.hold = 120;
+    put('exit', 0.92, 0.76, { name: 'Extraction' });
+    scout.scoutPointGoal = 3;
+    s.title = 'Coastal Scout';
+    s.premise = 'Take the Jeep along the coast, visit three landing spots, capture the fishing village and hold it until the ferry arrives.';
+    s.intro = 'Command to ground team: the Jeep is fueled. Keep to the coast road and find us a landing.';
+    s.tone = 'urgent';
+  } else if (id === 'convoy-run') {
+    setLoadout(s, [{ unit: 'rebel', count: 2 }, { unit: 'unit_jeep', count: 1 }], 200);
+    put('start', 0.06, 0.48, { name: 'Start' });
+    const escort = put('goal', 0.3, 0.46, { beat: 'escort', preset: 'convoy', name: 'Escort the convoy to the bridge' });
+    escort.requiresVehicle = true;
+    put('goal', 0.52, 0.58, { beat: 'clear', preset: 'guards', name: 'Clear the ambush' });
+    put('goal', 0.76, 0.46, { beat: 'escape', preset: 'fire', name: 'Get the convoy out' });
+    put('exit', 0.92, 0.52, { name: 'Extraction' });
+    s.title = 'Convoy Run';
+    s.premise = 'Keep the convoy alive through the bridge, break the ambush and get the supplies back to Extraction.';
+    s.intro = 'Convoy is rolling. They will hit it on the bridge road. Keep it moving and keep it alive.';
+    s.tone = 'urgent';
+  } else if (id === 'breakout') {
+    setLoadout(s, [{ unit: 'unit_rebel_engineer', count: 1 }, { unit: 'rebel', count: 3 }], 150);
+    put('start', 0.06, 0.32, { name: 'Start' });
+    put('goal', 0.3, 0.46, { beat: 'sabotage', preset: 'charges', name: 'Sabotage the relay' });
+    const hold = put('goal', 0.54, 0.36, { beat: 'holdout', preset: 'timer', name: 'Hold until the charges blow' });
+    hold.hold = 120;
+    put('goal', 0.76, 0.62, { beat: 'escape', preset: 'breakout', name: 'Break out to Extraction' });
+    put('exit', 0.92, 0.66, { name: 'Extraction' });
+    s.title = 'Breakout';
+    s.premise = 'Sabotage the relay, hold the yard until the charges detonate, then break out through the cordon.';
+    s.intro = 'Charges are set. Hold the yard until they blow, then get out before the cordon closes.';
+    s.tone = 'grim';
+  } else {
+    setLoadout(s, [{ unit: 'unit_rebel_scout', count: 2 }, { unit: 'unit_jeep', count: 1 }], 150);
+    put('start', 0.06, 0.65, { name: 'Start' });
+    const scout = put('goal', 0.28, 0.56, { beat: 'scout', preset: 'foot', name: 'Find the prison' });
+    scout.scoutPoints = [at(0.23, 0.34), at(0.35, 0.38)];
+    scout.scoutPointGoal = 2;
+    const scoutId = scout.id;
+    put('goal', 0.36, 0.8, { beat: 'retrieve', preset: 'cache', name: 'Grab medical supplies', optional: true, parent: scoutId });
+    put('goal', 0.54, 0.42, { beat: 'escort', preset: 'convoy', name: 'Protect the prisoners' });
+    put('goal', 0.76, 0.58, { beat: 'escape', preset: 'fire', name: 'Escape with the prisoners' });
+    put('exit', 0.92, 0.55, { name: 'Extraction' });
+    s.title = 'Prisoner Rescue';
+    s.premise = 'Scout the prison, protect the prisoners on the way out and escape with them through the cordon.';
+    s.intro = 'The prisoners are still inside. Find a way in, keep them alive and bring them home.';
+    s.tone = 'defensive';
+  }
+  for (const p of s.places) fillDialogue(s, p, 0);
+  return s;
+}
+
+/** Re-roll the brief and all unlocked dialogue, keeping the beats. */
+export function rerollStory(s: StudioState, seed = Math.floor(Math.random() * 1e6) + 1): void {
+  s.seed = seed;
+  const brief = missionBrief(s, seed);
+  s.title = brief.title; s.premise = brief.premise; s.intro = brief.intro; s.tone = brief.tone;
+  for (const p of s.places) {
+    if (p.locked || p.kind !== 'goal') continue;
+    p.message = '';
+    p.dialogue = {};
+    fillDialogue(s, p, 1);
+  }
+}
+
+/** Re-roll one beat's details while keeping it in place. */
+export function rerollBeat(s: StudioState, p: StudioPlace, seed = Math.floor(Math.random() * 1e6) + 1): void {
+  if (p.kind !== 'goal') return;
+  const rng = new Rng(seed);
+  const beat = beatInfoFor(p).id;
+  p.name = PLACE_NAMES[beat][rng.int(0, PLACE_NAMES[beat].length - 1)];
+  for (let n = 2; s.places.some((q) => q.id !== p.id && q.name.toLowerCase() === p.name.toLowerCase()); n++) p.name = `${PLACE_NAMES[beat][rng.int(0, PLACE_NAMES[beat].length - 1)]} ${n}`;
+  p.stamp = BEAT_STAMPS[beat][rng.int(0, BEAT_STAMPS[beat].length - 1)];
+  p.radius = Math.round(BEAT_INFO[beat].radius * (0.85 + rng.next() * 0.3) / 16) * 16;
+  p.guards = Math.max(0, Math.round(BEAT_INFO[beat].guards * (0.7 + rng.next() * 0.7)));
+  p.message = ''; p.dialogue = {};
+  fillDialogue(s, p, rng.int(1, 5));
+}
+
+/** Deep copy of a mission draft for A/B/C variants. */
+export function cloneStudio(s: StudioState): StudioState {
+  return JSON.parse(JSON.stringify(s)) as StudioState;
+}
+
+export interface BeatSurvey {
+  id: string; name: string; beat: BeatKind; label: string; color: string; category: BeatInfo['category'];
+  seconds: number; intensity: number; optional: boolean;
+}
+
+export interface MissionSurvey {
+  beats: BeatSurvey[];
+  seconds: number;
+  minutes: number;
+  mix: Record<BeatInfo['category'], number>;
+  warnings: string[];
+}
+
+/** Rough playtime, category mix, intensity and warnings for the survey/pacing view. */
+export function missionSurvey(s: StudioState): MissionSurvey {
+  const route = studioRoute(s);
+  const beats: BeatSurvey[] = [];
+  const mix: Record<BeatInfo['category'], number> = { combat: 0, traverse: 0, explore: 0, story: 0, hub: 0 };
+  let seconds = 0;
+  let prev: StudioPlace | null = null;
+  for (const p of route) {
+    let t = 0;
+    if (prev) {
+      const dist = Math.hypot(p.x - prev.x, p.y - prev.y);
+      t += (dist * 1.15) / 224;
+    }
+    const b = p.kind === 'start' ? { id: 'traverse' as BeatKind, label: 'Start', color: '#8fe0ff', category: 'traverse' as const, intensity: 1 } : p.kind === 'exit' ? { id: 'traverse' as BeatKind, label: 'Exit', color: '#8fcf98', category: 'traverse' as const, intensity: 1 } : p.kind === 'enemy' ? { id: 'assault' as BeatKind, label: 'Enemy', color: '#e0524a', category: 'combat' as const, intensity: 3 } : beatInfoFor(p);
+    if (p.kind === 'goal') {
+      const g = effectiveGuards(s, p);
+      switch (p.goal) {
+        case 'hold': t += p.hold + g * 4; break;
+        case 'clear': t += 12 + g * 9; break;
+        case 'capture': t += 18 + g * 8; break;
+        case 'destroy': t += 14 + g * 7; break;
+        case 'protect': t += 26 + g * 7; break;
+        case 'reach': t += p.beat === 'explore' ? 24 : p.beat === 'hub' ? 14 : p.beat === 'story' ? 12 : 6; break;
+      }
+    } else if (p.kind === 'enemy') t += 18;
+    t = Math.round(t);
+    seconds += t;
+    const category = p.kind === 'goal' ? beatInfoFor(p).category : b.category;
+    mix[category] += t;
+    beats.push({ id: p.id, name: p.name, beat: b.id, label: b.label, color: b.color, category, seconds: t, intensity: b.intensity, optional: !!p.optional });
+    prev = p;
+  }
+  const warnings: string[] = [];
+  const main = route.filter((p) => !p.optional);
+  if (!main.some((p) => p.kind === 'start')) warnings.push('No player start placed.');
+  if (!main.some((p) => p.kind === 'goal')) warnings.push('No objective beat placed.');
+  if (!main.some((p) => p.kind === 'exit')) warnings.push('No extraction point placed.');
+  for (let i = 1; i < main.length; i++) {
+    const a = main[i - 1], b = main[i];
+    const gap = (Math.hypot(b.x - a.x, b.y - a.y) * 1.15) / 224;
+    if (gap > 25) warnings.push(`${Math.round(gap)} s walk between ${a.name} and ${b.name}: consider a traverse or story beat between them.`);
+  }
+  for (let i = 1; i < main.length; i++) {
+    if (main[i - 1].goal === 'hold' && main[i].goal === 'hold') warnings.push('Two hold/defend beats back to back: add breathing room before the next one.');
+  }
+  const mainGoals = main.filter((p) => p.kind === 'goal');
+  if (mainGoals.length && !mainGoals.some((p) => p.beat === 'story' || p.dialogue?.approach || p.message)) warnings.push('No story/dialogue beat on the main route.');
+  const optional = route.filter((p) => p.optional).length;
+  if (optional > mainGoals.length) warnings.push('More optional beats than main beats: the mission may feel diffuse.');
+  if (!s.title?.trim() || !s.premise?.trim()) warnings.push('Mission brief has no title or premise yet.');
+  return { beats, seconds, minutes: Math.max(1, Math.round(seconds / 60)), mix, warnings };
+}
+
+export const beatSuggestedNames = (beat: BeatKind): string[] => PLACE_NAMES[beat];

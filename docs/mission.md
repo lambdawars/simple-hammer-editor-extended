@@ -119,25 +119,37 @@ hint.
 
 ## Mission Studio (prototype)
 
-The **Mission Studio** button in the top bar opens a minimal, goal-based designer. It is the sketch-like
-alternative to the staged route planner: a mission is a start, a short list of objectives and an exit.
+The **Mission Studio** button opens the place-based mission layout creator. It is the sketch-like alternative to
+the staged route planner: a mission is a set of beats on the map, with a start, an extraction and optional side beats.
 
-- The tool rail has Select, Start, **Objective**, Enemy, Exit and Erase. **Objective** opens the palette of goals:
-  **Capture**, **Clear**, **Hold**, **Reach**, **Destroy** and **Protect**. Each has a one-line explanation under
-  its name; the palette is about what the player does, not what the location is called.
-- The objective's name is generated from the goal ("Flag", "Enemy post", "Defence", "Rally point", "Target",
-  "VIP") and can be renamed. **Look (optional)** in the inspector adds simple set dressing (Open, Roadside, Walled,
-  Built-up, Woods); it does not change the mission goal, and the map's own architecture is usually enough.
-- Every objective derives its text, guard group, capture point, target, VIP, wave and the stage graph. There are
-  no transitions or conditions in the UI; **Mission flow** still shows the generated graph if it needs editing.
-- **Optional side objectives** branch off a main objective. Use the little **+** on a main strip card, pick a goal,
-  then click the map. Side objectives appear on an **Optional** row, are drawn as dashed teal branches, and never
-  block the main route. Several side objectives under one main objective are alternative detours: doing one enters
-  its stage and the others are skipped. The inspector can make any goal optional and choose its parent.
-- The strip and map also show the green Space path for the compulsory route only; optional branches are not part
-  of that path check yet. All-of merges and required choices are the next step.
-- The bottom strip is the route. Drag a goal card to reorder it; the exit stays last. The inspector changes the
-  name, goal, guards, hold time and message, plus the mission-wide difficulty, length, enemies and opening text.
+- **Mission draft:** opening starts with a generated draft, or use **Surprise me**. Every draft has a title, tone,
+  one-line premise, opening radio line, beat areas and generated dialogue. **Lock route** / **Lock story** keep
+  parts while rerolling, and the **A / B / C** tabs hold alternative drafts to compare.
+- **Layout Creator style surface:** the left side holds the **Draw with** beat palette above the brief/selected-area
+  settings, the map field sheet sits in the middle, and the game/map views remain in the header. The bottom graph
+  strip is gone: the sheet is the editing surface.
+- **Beats:** the palette cards are **Assault, Defend, Capture, Traverse, Explore, Story, Hub** and **Set piece**,
+  plus special **Start, Extract, Enemies** and **World** buttons. Each beat maps onto the existing goal/guards/radius
+  logic (`assault` → clear, `defend` → hold, `capture` → capture, `explore`/`story`/`hub` → reach, `set piece` →
+  destroy). Each beat has a plain-language **player loop** in the inspector.
+- **Draw tools:** **Draw (D)** drags a freehand loop round a patch of ground to make a beat area; clicking a beat
+  changes it to the chosen beat card. **Grow (B)** drags out from a beat to resize its area. **Erase (E)** removes
+  beats by click or drag. **Move (V)** drags beats, start, extraction and enemies around the sheet. **Blank sheet**
+  clears the draft; **Surprise me** generates a new one.
+- **Story and dialogue:** each beat has a speaker and five editable slots: on approach, on start, on escalation,
+  on success and on failure, with **Reroll lines**. The brief's tone and beat type generate a first draft of every
+  line. Existing stage messages and flowchart generation use these lines when the mission is applied.
+- **Survey:** the Survey panel and **Survey** view show estimated playtime, beat-by-beat timing, a combat /
+  traverse / explore / story / hub mix, and warnings such as long walks, back-to-back holds, too many optional
+  beats, or missing brief/dialogue.
+- **Rerolling:** **Reroll route** keeps the brief and regenerates the route; **Reroll story** regenerates the
+  brief and unlocked dialogue; each beat also has **Reroll beat** and **Lock this beat**. **Surprise me** respects
+  the global locks. The **A / B / C** tabs hold alternative drafts to compare.
+- **Optional side beats:** next to a selected beat's Route settings, toggle **Optional side objective** and choose
+  its parent, or use the plus on an optional add; side beats draw dashed branches and never block the main route.
+- The selected-beat panel edits name, beat (via the palette), player loop, speaker, approach/start/escalation/success/
+  failure dialogue, guards, hold time, optional parent, look, lock and reroll, plus mission-wide difficulty,
+  length, enemies and brief. **Apply** writes the route and generated graph; **Play** applies and launches the build.
 - **World brush** (World tool): pick **Forest**, **Village**, **City grid**, **Landscape**, **Industrial**,
   **Combine**, **Ruins** or **Xen (blockout)** in the vertical brush palette, set size and seed, then click the map.
   The brush builds a local patch with the normal Sketch/generator pipeline and shows it before placement: in 2D as

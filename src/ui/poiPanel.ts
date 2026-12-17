@@ -79,13 +79,16 @@ export function selectedPoi(editor: Editor): MapEntity | null {
 }
 
 /** The POI tab: type picker by landscape, settings for the next POI, and the selected POI's settings. */
-export function mountPoiPanel(editor: Editor, showTab: () => void): HTMLElement {
+export function mountPoiPanel(editor: Editor, showTab: () => void, combine = false): HTMLElement {
   const panel = h('div');
   const tool = () => editor.tools.tools.poi as PoiTool;
   const render = () => {
     const t = tool();
     const current = t.type;
-    const groups = LANDSCAPES.map((l) => ({ l, types: POI_TYPES.filter((p) => p.landscapes[0] === l.id) })).filter((g) => g.types.length);
+    // the Combine tab lists only what belongs to the occupation, its structures first
+    const groups = combine
+      ? [{ l: { id: 'city' as Landscape, label: 'Structures' }, types: POI_TYPES.filter((p) => p.combine && p.id.startsWith('cmb-')) }, { l: { id: 'city' as Landscape, label: 'Areas' }, types: POI_TYPES.filter((p) => p.combine && !p.id.startsWith('cmb-')) }]
+      : LANDSCAPES.map((l) => ({ l, types: POI_TYPES.filter((p) => p.landscapes[0] === l.id && !p.id.startsWith('cmb-')) })).filter((g) => g.types.length);
     const pickType = (p: PoiType, l: Landscape) => {
       t.typeId = p.id;
       t.landscape = l;
@@ -93,8 +96,8 @@ export function mountPoiPanel(editor: Editor, showTab: () => void): HTMLElement 
       editor.emit('toolchange');
       render();
     };
-    const sections: HTMLElement[] = [h('div.section', {}, h('h3', {}, 'Points of interest'),
-      h('p.hint', {}, 'Pick a type, then drag a rectangle on the ground with the POI tool (P). A click places one at its default size. Select a POI to change it.'))];
+    const sections: HTMLElement[] = [h('div.section', {}, h('h3', {}, combine ? 'Combine occupation' : 'Points of interest'),
+      h('p.hint', {}, combine ? 'Pick a structure, then drag a rectangle on the ground: long side along the wall or across the street. A click places one at its default size. Select it to change it.' : 'Pick a type, then drag a rectangle on the ground with the POI tool (P). A click places one at its default size. Select a POI to change it.'))];
     const sel = selectedPoi(editor);
     const ed = sel ? poiEditor(editor, sel) : null;
     if (ed) sections.push(ed);
@@ -102,7 +105,7 @@ export function mountPoiPanel(editor: Editor, showTab: () => void): HTMLElement 
       sections.push(h('div.section', {}, h('h3', {}, g.l.label),
         h('div.kits', {}, ...g.types.map((p) => h((p.id === current?.id ? 'button.kit.active' : 'button.kit') as 'button', { title: p.hint, onclick: () => pickType(p, g.l.id) }, h('span.icon', {}, p.icon), p.label)))));
     }
-    if (current) {
+    if (current && (!combine || current.combine) && (combine || !current.id.startsWith('cmb-'))) {
       const values = t.paramsFor(current);
       const seed = h('input', { type: 'number', value: String(t.seed) }) as HTMLInputElement;
       seed.addEventListener('change', () => { t.seed = Number(seed.value) || 1; seed.blur(); });
@@ -127,7 +130,8 @@ export function mountPoiPanel(editor: Editor, showTab: () => void): HTMLElement 
   };
   for (const ev of ['selection', 'poi', 'document']) editor.on(ev, render);
   editor.on('toolchange', () => {
-    if (editor.tools.current.name === 'poi') showTab();
+    // (the Combine structures have their own tab)
+    if (editor.tools.current.name === 'poi' && !!tool().type?.id.startsWith('cmb-') === combine) showTab();
     render();
   });
   render();
