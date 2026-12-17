@@ -3,8 +3,9 @@ import { GAME_VIEW, clampGameDistance, gameCameraPosition, gameGroundAxes, gameP
 
 /**
  * Editor camera for a Z-up world.
- * - Right mouse drag: look around; while it is held WASD flies, E/Space up, Q down (as in Unity, so the same
- *   letters pick the gizmo mode otherwise). Arrow keys fly at any time. Shift is faster.
+ * - Right mouse drag (or Shift + middle drag where a host pane doesn't pass right drags): look around; while it
+ *   is held WASD flies, E/Space up, Q down (as in Unity, so the same letters pick the gizmo mode otherwise).
+ *   Arrow keys fly at any time. Shift is faster.
  * - Middle mouse drag: pan. Alt + left drag: orbit around the point under the cursor.
  * - Wheel: dolly towards the cursor.
  */
@@ -158,7 +159,7 @@ export class CameraControls {
       if (e.button === 2 || e.button === 1) this.mode = 'pan';
       else return;
     } else if (e.button === 2) this.mode = 'look';
-    else if (e.button === 1) this.mode = 'pan';
+    else if (e.button === 1) this.mode = e.shiftKey ? 'look' : 'pan';
     else if (e.button === 0 && e.altKey) {
       this.mode = 'orbit';
       const hit = this.pick(this.ndc(e));
@@ -168,7 +169,7 @@ export class CameraControls {
     e.preventDefault();
     this.last.set(e.clientX, e.clientY);
     try { this.dom.setPointerCapture(e.pointerId); } catch { /* the pointer may be gone already */ }
-    if (!this.game && this.mode === 'look' && e.shiftKey) lockForShiftDrag(this.dom);
+    if (!this.game && this.mode === 'look' && e.button === 2 && e.shiftKey) lockForShiftDrag(this.dom);
   };
 
   private onMove = (e: PointerEvent) => {

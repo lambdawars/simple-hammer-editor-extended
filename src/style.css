@@ -905,6 +905,23 @@ input.switch:checked::before { transform: translateX(14px); background: var(--ac
 .view-seg-label { font: 600 11px var(--font-cond); letter-spacing: 0.12em; text-transform: uppercase; color: #7c8285; padding: 0 4px 0 2px; }
 .view-seg button { height: 24px; padding: 0 10px; border: 0; border-radius: 3px; font: 600 12px var(--font-cond); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
 .view-seg button.active { background: var(--accent-tint); color: var(--accent-text); }
+/* Game view: clickable pan/zoom pad (fallback for panes that don't pass WASD or right-drag to the page). */
+.game-pad { position: absolute; left: 12px; bottom: 12px; z-index: 4; display: flex; align-items: flex-end; gap: 6px; user-select: none; pointer-events: auto; }
+.game-pad[hidden] { display: none; }
+.game-pad-arrows, .game-pad-zoom { display: grid; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 6px; background: rgba(11, 12, 13, 0.78); }
+.game-pad-arrows { grid-template-columns: repeat(3, 26px); grid-template-rows: repeat(2, 26px); }
+.game-pad-arrows button:nth-child(1) { grid-column: 2; grid-row: 1; }
+.game-pad-arrows button:nth-child(2) { grid-column: 1; grid-row: 2; }
+.game-pad-arrows button:nth-child(3) { grid-column: 2; grid-row: 2; }
+.game-pad-arrows button:nth-child(4) { grid-column: 3; grid-row: 2; }
+.game-pad-zoom { grid-template-columns: 26px; grid-auto-rows: 26px; }
+.game-pad button {
+  display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 3px;
+  background: rgba(255, 255, 255, 0.07); color: var(--text-2); font: 600 14px var(--font-cond); cursor: pointer;
+}
+.game-pad button:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.game-pad button:active { background: var(--accent-tint); color: var(--accent-text); }
+body.mission-preview3d #viewport > .game-pad { display: none !important; }
 .grid-pick { display: inline-flex; align-items: center; gap: 1px; }
 .grid-pick button { height: 18px; min-width: 20px; padding: 0 4px; border: 0; border-radius: 2px; font: 11.5px var(--font-mono); color: var(--text-2); }
 .grid-pick button:hover { background: rgba(255, 255, 255, 0.08); }

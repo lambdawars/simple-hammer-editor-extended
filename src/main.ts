@@ -1,6 +1,7 @@
 import { Editor } from './editor.ts';
 import { mountTopBar } from './ui/viewBar.ts';
 import { mountStats } from './ui/stats.ts';
+import { mountGameControls } from './ui/gameControls.ts';
 import { mountDocumentPanel } from './ui/documentPanel.ts';
 import { mountToolbar } from './ui/toolbar.ts';
 import { installTooltips } from './ui/tooltip.ts';
@@ -86,6 +87,7 @@ const startScreen = mountStartScreen(editor, topBar, recover);
 if (!skipsStartScreen(new URL(location.href))) startScreen.show();
 const hover = new Hover(editor);
 const status = mountStats(editor, viewport, document.getElementById('statusbar')!, () => hover.label);
+mountGameControls(editor, viewport);
 const help = mountHelp();
 installTooltips();
 mountToolbar(editor, document.getElementById('toolbar')!, { hoverPoint: () => hover.point, help: () => help.toggle() });

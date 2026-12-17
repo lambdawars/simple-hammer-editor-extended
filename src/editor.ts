@@ -6,7 +6,7 @@ import { VmfDocument } from './vmf/map.ts';
 import { WorldRenderer, type BrushHit } from './render/worldRenderer.ts';
 import { MaterialLibrary } from './render/materials.ts';
 import { CameraControls } from './render/cameraControls.ts';
-import { GAME_VIEW, clampGameDistance, gamePitch, gameYaw } from './render/gameView.ts';
+import { GAME_VIEW, clampGameDistance, gameGroundAxes, gamePitch, gameYaw } from './render/gameView.ts';
 import { TopView } from './render/topView.ts';
 import { QuadView } from './render/quadView.ts';
 import { getPref } from './ui/prefs.ts';
@@ -123,6 +123,11 @@ export class Editor {
     this.camera = new PerspectiveCamera(EDITOR_FOV, 1, 8, 120000);
     this.camera.position.set(-1500, -1500, 1500);
     this.controls = new CameraControls(this.camera, this.renderer.domElement, container);
+    this.renderer.domElement.addEventListener('pointerdown', () => {
+      // Keep keyboard shortcuts with the viewport after a click on the canvas: an embedded browser pane only sends
+      // key events once its page has focus, and a text field left active in a side panel would keep them.
+      if (document.activeElement !== this.container) this.container.focus({ preventScroll: true });
+    });
     this.controls.pick = (ndc) => this.pickBrush(ndc)?.point ?? null;
     this.topView = new TopView(this.renderer.domElement);
     this.quad = new QuadView(this);
@@ -324,6 +329,21 @@ export class Editor {
       this.controls.pitch = gamePitch();
     }
     this.controls.apply();
+  }
+
+  /** Pans Game view across the ground by screen-forward and screen-right world distances. */
+  panGame(forward: number, right: number): void {
+    if (!this.gameView) return;
+    const dirs = gameGroundAxes();
+    this.controls.gameTarget.addScaledVector(dirs.forward, forward).addScaledVector(dirs.right, right);
+    this.controls.applyGame();
+  }
+
+  /** Zooms Game view by a distance factor (less than 1 zooms in). */
+  zoomGame(factor: number): void {
+    if (!this.gameView) return;
+    this.controls.gameDist = clampGameDistance(this.controls.gameDist * factor);
+    this.controls.applyGame();
   }
 
   /** Switches to the in-game camera view looking at `target` from `distance`, e.g. a mission place. */

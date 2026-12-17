@@ -2,9 +2,9 @@ import { h } from './dom.ts';
 
 const SHORTCUTS: [string, string][] = [
   ['Right drag (+ WASD · E/Q)', 'Look; hold the right button to fly with WASD, E up, Q down (arrows fly any time)'],
-  ['Middle drag · Alt+left drag', 'Pan · orbit'],
+  ['Middle drag · Shift+middle drag · Alt+left drag', 'Pan · look (when right drag isn’t passed through, or as a second look control) · orbit'],
   ['T', 'Toggle the top view (right drag pans, wheel zooms); View › Quad shows Camera, Top, Front and Side at once'],
-  ['Shift+T', 'Toggle Game view: the in-game RTS camera angle and lens (pitch 65°, yaw 135°); WASD or arrows pan, drag pans, wheel zooms'],
+  ['Shift+T', 'Toggle Game view: the in-game RTS camera angle and lens (pitch 65°, yaw 135°); WASD or arrows pan, drag pans, wheel zooms, or use the on-screen pad'],
   ['F9', 'Compile & test'],
   ['F4', 'Map checklist: what the game mode still needs'],
   ['Q', 'Select tool'],

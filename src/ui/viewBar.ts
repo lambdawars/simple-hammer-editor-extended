@@ -295,7 +295,7 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
 function viewSwitch(editor: Editor): HTMLElement {
   const modes = [
     ['3d', '3D', 'Perspective 3D view (T switches to Top; Shift+T toggles the in-game Game view)'],
-    ['game', 'Game', 'In-game RTS camera view: pitch 65°, yaw 135°, game lens; WASD/arrows pan, drag pans, wheel zooms (Shift+T)'],
+    ['game', 'Game', 'In-game RTS camera view: pitch 65°, yaw 135°, game lens; WASD/arrows or the pad pan, drag pans, wheel zooms (Shift+T)'],
     ['top', 'Top', 'Orthographic top-down view (T)'],
     ['quad', 'Quad', 'Camera, Top, Front and Side at once, as in Hammer (Shift+Z maximises the pane under the mouse)'],
   ] as const;
