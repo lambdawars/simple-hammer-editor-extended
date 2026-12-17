@@ -40,12 +40,13 @@ describe('3D skybox', () => {
     expect(camera.get('scale')).toBe('16');
     expect(skyboxLine(small)).toBeNull();
     expect(camera.origin!.z).toBeLessThan(-1000);
-    // Nothing is left out past the map's edge: what was 6144 beyond it now lies within the sky room.
+    // Nothing is left out past the map's edge: what was 24,576 beyond it now lies within the sky room.
     expect(full.max.x).toBeGreaterThan(9000);
     expect(bounds(small).max.x).toBeLessThanOrEqual(4096);
-    const card = small.entities.find((e) => /card_cluster/.test(e.get('model') ?? ''))!;
-    expect(card.get('modelscale')).toBeUndefined();
-    expect(Math.abs(card.origin!.y)).toBeLessThan(800);
+    const model = small.entities.find((e) => e.classname === 'prop_static' && /skybox|short_building|long_building|row_industrial/.test(e.get('model') ?? ''))!;
+    expect(model).toBeTruthy();
+    expect(model.get('modelscale')).toBeUndefined();
+    expect(Math.abs(model.origin!.y)).toBeLessThan(1500);
   });
 
   it('keeps a hand-made brush past the edge as scenery, and leaves a map without a skybox alone', () => {
@@ -62,7 +63,7 @@ describe('3D skybox', () => {
     const made = addSkybox(doc, huge)!;
     const materials = made.solids.map((s) => s.sides.map((x) => x.material.toLowerCase()).join(' '));
     expect(materials.some((m) => m.includes('nature/mountainrange_far_02'))).toBe(true);
-    expect(materials.some((m) => m.includes('nature/treeline001a'))).toBe(true);
+    expect(materials.some((m) => m.includes('pg_tex/pg_forest/pg_bg_forest'))).toBe(true);
     expect(materials.some((m) => m.includes('nature/trees_skybox01'))).toBe(true);
     expect(materials.some((m) => m.includes('effects/building_card01'))).toBe(true);
     const models = made.entities.map((e) => e.get('model') ?? '');
@@ -87,5 +88,31 @@ describe('3D skybox', () => {
     const out = compiledSkybox(doc.serialize())!;
     expect(out.note).toContain('models shrunk');
     expect(out.note).not.toContain('left out');
+  });
+
+  it('stands the backdrop cards on one round ring, facing the middle across every style', () => {
+    const doc = map();
+    const made = addSkybox(doc, { sides: { n: 'forest', e: 'city', s: 'coast', w: 'forest' }, seed: 5 })!;
+    const far = made.solids.filter((s) => s.sides.some((x) => /mountainrange_far_02/i.test(x.material)));
+    expect(far.length).toBe(40); // Two concentric rings (16 far panels and 24 nearer ridge panels) all the way round.
+    const offsets: number[] = [];
+    let turned = 0;
+    for (const s of far) {
+      const box = new Box3();
+      for (const f of buildBrushFaces(s)) for (const v of f.verts) box.expandByPoint(v);
+      const center = box.getCenter(new Vector3());
+      const angle = Math.atan2(center.y, center.x);
+      // Distance past the square map's edge (test map is -4096..4096), which should match around the ring.
+      offsets.push(Math.hypot(center.x, center.y) - 4096 / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle))));
+      // The broad face looking at the middle has a horizontal normal pointing back along the ray.
+      const inward = buildBrushFaces(s).some((f) => {
+        const n = f.plane.normal;
+        return Math.abs(n.z) < 0.01 && (-n.x * center.x - n.y * center.y) / Math.hypot(center.x, center.y) > 0.98;
+      });
+      expect(inward).toBe(true);
+      if (Math.abs(center.x) > 1 && Math.abs(center.y) > 1) turned++;
+    }
+    expect(turned).toBe(far.length); // Fan around the map rather than sitting on four flat walls.
+    expect(Math.min(...offsets)).toBeGreaterThan(12000);
   });
 });

@@ -24,6 +24,11 @@ export interface MaterialInfo {
 /** Tool textures that render in game (everything else under tools/ is invisible). */
 const VISIBLE_TOOLS = new Set(['tools/toolsblack', 'tools/toolsblack_noportal', 'tools/toolsblack_nodraw']);
 const TOOL_FLAGS = ['%compilenodraw', '%compileclip', '%compileplayerclip', '%compilenpcclip', '%compiletrigger', '%compileskip', '%compilehint', '%compileorigin', '%compileareaportal', '%compileinvisible', '%compilenochop'];
+/**
+ * Painted backdrop/skybox card textures: shown unlit in the editor so the sun doesn't turn the sides facing away
+ * from it almost black. (They have their shading painted into the image.)
+ */
+const BACKDROP = /^(nature\/(mountainrange_far|trees_skybox|treeline|snowy_treeline)|pg_tex\/pg_forest\/(pg_bg_forest|pg_poplar_skyline)|effects\/(building_card|rubble_card))/;
 
 export function classify(name: string, vmt?: Vmt | null): MaterialKind {
   const n = name.toLowerCase();
@@ -292,6 +297,12 @@ export class MaterialLibrary {
         mat.depthWrite = false;
       }
       if (p.get('$nocull') === '1') mat.side = DoubleSide;
+      // Unlit paints and backdrop cards carry their own light; draw them full brightness rather than Lambert-shaded.
+      if (vmt.shader.startsWith('unlitgeneric') || BACKDROP.test(info.name)) {
+        mat.color.set(0x000000);
+        mat.emissive.set(0xffffff);
+        mat.emissiveMap = map;
+      }
       mat.needsUpdate = true;
     } catch (e) {
       console.warn(`[materials] ${info.name}:`, e);

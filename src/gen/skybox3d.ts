@@ -5,12 +5,16 @@
  * (`she_skybox3d`). Any brush or model whose middle is past the line is scenery, whether it was generated or made by
  * hand. `shrinkSkybox` (run by the compile, never on the saved map) scales all of it to 1/16, puts it in a sealed room
  * under the map and adds the `sky_camera`.
+ *
+ * The generated scenery is laid out in circular rings around the middle of the map. Every section stands on the same
+ * ring of backdrop cards (bent around the map in short panels) so the horizon stays lined up where one style of
+ * countryside turns into another.
  */
-import { Box3, Vector3 } from 'three';
+import { Box3, Vector2, Vector3 } from 'three';
 import { KVNode, KVPair } from '../vmf/keyvalues.ts';
-import { VmfDocument, type MapEntity, type MapSolid } from '../vmf/map.ts';
+import { VmfDocument, type MapEntity, type MapSolid, type TexAxis } from '../vmf/map.ts';
 import { buildBrushFaces } from '../geom/brush.ts';
-import { boxFaces, solidNode } from '../edit/brushes.ts';
+import { boxFaces, prismFaces, solidNode, worldAlignedAxes, type FaceSpec, type PrismMaterials } from '../edit/brushes.ts';
 import { entity, shellSolids, terrainPatch } from './layout.ts';
 import { encodeIds, idTest } from './buildingStore.ts';
 
@@ -34,11 +38,6 @@ export const SCALE = 16;
 const FAR = 24576, PATCH = 2048, OUTER = 6144;
 const NODRAW = 'TOOLS/TOOLSNODRAW', SKY = 'TOOLS/TOOLSSKYBOX';
 const WATER = 'NATURE/WATER_CANALS_WATER2';
-const TREES = [
-  'models/props_foliage/tree_pine_card_cluster_01_skybox.mdl',
-  'models/props_foliage/tree_pine_card_cluster_02_skybox.mdl',
-  'models/props_foliage/tree_deciduous_card_01_skybox.mdl',
-];
 const FACADES = ['BUILDING_TEMPLATE/BUILDING_TEMPLATE012B', 'BUILDING_TEMPLATE/BUILDING_TEMPLATE002B', 'BUILDING_TEMPLATE/BUILDING_TEMPLATE003E'];
 /** Models made for skyboxes (besides those named so): the only ones that can stand in one. */
 const SKY_MODEL = /_skybox[^/]*\.mdl$|props_buildings\/(long_building|short_building|row_industrial|project_building)/i;
@@ -50,7 +49,7 @@ const CARD = {
   mtnB: { material: 'nature/mountainrange_far_02b', w: 1024, h: 256 },
   mtnC: { material: 'nature/mountainrange_far_02c', w: 1024, h: 256 },
   mtnD: { material: 'nature/mountainrange_far_02d', w: 1024, h: 512 },
-  treeline: { material: 'nature/treeline001a', w: 512, h: 512 },
+  forest: { material: 'pg_tex/pg_forest/pg_bg_forest', w: 1024, h: 512 },
   cliff: { material: 'nature/trees_skybox01', w: 512, h: 256 },
   ruin: { material: 'effects/building_card01', w: 512, h: 512 },
 } as const satisfies Record<string, CardTex>;
@@ -112,6 +111,12 @@ export function mapLine(doc: VmfDocument): Line | null {
 
 // --- Making it --------------------------------------------------------------------------------------------------
 
+const TAU = Math.PI * 2;
+const SIDE_ORDER: Side[] = ['e', 'n', 'w', 's'];
+/** Where each side's quarter of the circle lies (East 0, North 90, West 180, South 270 degrees). */
+const SIDE_ANGLE: Record<Side, number> = { e: 0, n: Math.PI / 2, w: Math.PI, s: (Math.PI * 3) / 2 };
+const normAngle = (a: number) => ((a % TAU) + TAU) % TAU;
+
 const hash = (...n: number[]) => {
   let h = 2166136261;
   for (const v of n) h = Math.imul(h ^ (Math.round(v) | 0), 16777619);
@@ -125,7 +130,7 @@ function noise(x: number, y: number, salt: number): number {
 }
 const smooth = (t: number) => { const c = Math.max(0, Math.min(1, t)); return c * c * (3 - 2 * c); };
 
-/** The ground's height past one side, `d` out from the line. */
+/** The ground's height `d` out from the map's edge, for one side's style. */
 function rise(kind: Backdrop, d: number, x: number, y: number, seed: number): number {
   if (kind === 'forest') {
     const big = noise(x / 5200, y / 5200, seed);
@@ -136,51 +141,78 @@ function rise(kind: Backdrop, d: number, x: number, y: number, seed: number): nu
   return 0;
 }
 
-/** Low shore falling into water, with scattered islands and headlands far out. */
+/** Low shore falling into water, with scattered low islands and headlands far out. */
 function coastRise(d: number, x: number, y: number, seed: number): number {
   const shore = -260 * smooth(d / 1600);
-  const island = smooth((noise(x / 6800, y / 6800, seed + 1) - 0.55) / 0.2);
+  const island = smooth((noise(x / 6800, y / 6800, seed + 1) - 0.54) / 0.34);
   const ridge = noise(x / 3100, y / 3100, seed + 2);
-  const far = smooth((d - 3000) / 5000);
-  const hills = smooth((d - 9000) / 11000) * (noise(x / 8000, y / 8000, seed + 4) * 900);
-  return shore + far * island * (700 + ridge * 1200) + hills;
+  const far = smooth((d - 3200) / 6200);
+  const hills = smooth((d - 9000) / 11000) * noise(x / 8000, y / 8000, seed + 4) * 700;
+  return shore + far * island * (360 + ridge * 780) + hills;
 }
 
-/** One vertical card brush facing the map, with the texture mapped once across it. */
-function cardSolid(doc: VmfDocument, axis: 'x' | 'y', from: number, to: number, at: number, z0: number, z1: number, tex: CardTex): KVNode {
-  const min = axis === 'x' ? new Vector3(from, at - CARD_THICK / 2, z0) : new Vector3(at - CARD_THICK / 2, from, z0);
-  const max = axis === 'x' ? new Vector3(to, at + CARD_THICK / 2, z1) : new Vector3(at + CARD_THICK / 2, to, z1);
-  const faces = boxFaces(min, max, tex.material);
-  const span = Math.max(1, to - from);
-  const uScale = span / tex.w;
-  const u = { axis: axis === 'x' ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0), shift: -from / uScale, scale: uScale };
-  const vScale = Math.max(1, z1 - z0) / tex.h;
-  const v = { axis: new Vector3(0, 0, -1), shift: z1 / vScale, scale: vScale };
-  for (const f of faces) { f.u = u; f.v = v; }
-  return solidNode(doc, faces, '0 180 220');
+/** Which side's quarter of the circle a direction falls in. */
+function sideAt(angle: number): Side {
+  const a = normAngle(angle), q = Math.PI / 4;
+  if (a < q || a >= TAU - q) return 'e';
+  if (a < 3 * q) return 'n';
+  if (a < 5 * q) return 'w';
+  return 's';
+}
+
+/** The sides whose styles meet at an angle, blended with a smooth seam over a few degrees either side. */
+function sideWeights(angle: number): [Side, number][] {
+  const q = Math.PI / 4, fade = 0.14, out: [Side, number][] = [];
+  for (const side of SIDE_ORDER) {
+    const diff = Math.abs(Math.atan2(Math.sin(angle - SIDE_ANGLE[side]), Math.cos(angle - SIDE_ANGLE[side])));
+    if (diff >= q + fade) continue;
+    const w = diff <= q - fade ? 1 : smooth((q + fade - diff) / (2 * fade));
+    if (w > 0) out.push([side, w]);
+  }
+  return out;
+}
+
+/** An axis-aligned box turned by `yaw` around its middle, keeping its textures straight on the turned walls. */
+function placedBoxFaces(cx: number, cy: number, yaw: number, wide: number, deep: number, z0: number, z1: number, mats: PrismMaterials): FaceSpec[] {
+  const raw = boxFaces(new Vector3(-wide / 2, -deep / 2, z0), new Vector3(wide / 2, deep / 2, z1), mats);
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const turn = (v: Vector3) => new Vector3(v.x * c - v.y * s + cx, v.x * s + v.y * c + cy, v.z);
+  const turnAxis = (t: TexAxis): TexAxis => ({ axis: new Vector3(t.axis.x * c - t.axis.y * s, t.axis.x * s + t.axis.y * c, t.axis.z), shift: t.shift, scale: t.scale });
+  return raw.map((f) => {
+    const [a, b, d] = f.points;
+    const n = new Vector3().subVectors(d, a).cross(new Vector3().subVectors(b, a)).normalize();
+    const axes = worldAlignedAxes(n, 0.25);
+    return { points: [turn(a), turn(b), turn(d)] as [Vector3, Vector3, Vector3], material: f.material, u: turnAxis(axes.u), v: turnAxis(axes.v) };
+  });
 }
 
 /** The scenery's brushes and entities for a map whose edge is `line`, not yet added to the document. */
 export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground: string): { solids: KVNode[]; entities: KVNode[] } {
   const { x0, y0, x1, y1 } = line, { sides, seed } = spec;
   const solids: KVNode[] = [], entities: KVNode[] = [];
-  const outX = (x: number) => Math.max(x0 - x, x - x1, 0), outY = (y: number) => Math.max(y0 - y, y - y1, 0);
-  const sideX = (x: number): Backdrop => (x < (x0 + x1) / 2 ? sides.w : sides.e), sideY = (y: number): Backdrop => (y < (y0 + y1) / 2 ? sides.s : sides.n);
-  /** Even across the corners, and nothing at the line itself, so that it meets the map's ground. */
-  const height = (x: number, y: number) => {
-    const dx = outX(x), dy = outY(y);
-    return dx + dy ? (rise(sideX(x), dx, x, y, seed) * dx + rise(sideY(y), dy, x, y, seed) * dy) / (dx + dy) : 0;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hw = Math.max(1, (x1 - x0) / 2), hh = Math.max(1, (y1 - y0) / 2);
+  /** Distance from the map's middle to its edge along a ray. */
+  const rEdge = (angle: number) => 1 / Math.max(Math.abs(Math.cos(angle)) / hw, Math.abs(Math.sin(angle)) / hh);
+  /** A point `d` past the map's edge along a ray from its middle. */
+  const ringPoint = (angle: number, d: number): [number, number] => {
+    const r = rEdge(angle) + d;
+    return [cx + r * Math.cos(angle), cy + r * Math.sin(angle)];
   };
-  const at = (side: Side, along: number, d: number): [number, number] =>
-    side === 'n' ? [along, y1 + d] : side === 's' ? [along, y0 - d] : side === 'e' ? [x1 + d, along] : [x0 - d, along];
-  const span = (side: Side, d: number): [number, number] =>
-    side === 'n' || side === 's' ? [x0 - d - 512, x1 + d + 512] : [y0 - d - 512, y1 + d + 512];
-  const yawOf = (side: Side): number => (side === 'n' ? 0 : side === 's' ? 180 : side === 'e' ? -90 : 90);
-  /** Lays a vertical panel along one side, `d` beyond the line. */
-  const sideCard = (side: Side, from: number, to: number, d: number, z0: number, z1: number, tex: CardTex) => {
-    const level = side === 'n' || side === 's';
-    if (level) solids.push(cardSolid(doc, 'x', from, to, side === 'n' ? y1 + d : y0 - d, z0, z1, tex));
-    else solids.push(cardSolid(doc, 'y', from, to, side === 'e' ? x1 + d : x0 - d, z0, z1, tex));
+  /** How far outside the line a point is along its ray from the map's middle. */
+  const outDist = (x: number, y: number) => {
+    const dx = x - cx, dy = y - cy, r = Math.hypot(dx, dy);
+    return r ? r - rEdge(Math.atan2(dy, dx)) : 0;
+  };
+  const inLine = (x: number, y: number) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+  const kindAt = (angle: number) => sides[sideAt(angle)];
+  /** Height at a point: each side's ground style rises from the map's edge, blending smoothly round the corners. */
+  const height = (x: number, y: number): number => {
+    const d = outDist(x, y);
+    if (d <= 0) return 0;
+    const angle = Math.atan2(y - cy, x - cx);
+    let z = 0, sum = 0;
+    for (const [side, w] of sideWeights(angle)) { z += w * rise(sides[side], d, x, y, seed); sum += w; }
+    return sum ? z / sum : 0;
   };
   const prop = (model: string, x: number, y: number, z: number, yaw: number): void => {
     entities.push(entity(doc, 'prop_static', new Vector3(Math.round(x), Math.round(y), Math.round(z)), {
@@ -197,171 +229,183 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
       ...Array.from({ length: ring }, (_, i) => hi + (i + 1) * OUTER),
     ];
   };
+  const active = (x: number, y: number) => {
+    const angle = Math.atan2(y - cy, x - cx);
+    return sideWeights(angle).some(([side]) => sides[side] !== 'none');
+  };
   const xs = breaks(x0, x1), ys = breaks(y0, y1);
   for (let i = 0; i + 1 < xs.length; i++) {
     for (let j = 0; j + 1 < ys.length; j++) {
-      const cx = (xs[i] + xs[i + 1]) / 2, cy = (ys[j] + ys[j + 1]) / 2, dx = outX(cx), dy = outY(cy);
-      if (!dx && !dy) continue;
-      if (!((dx && sideX(cx) !== 'none') || (dy && sideY(cy) !== 'none'))) continue;
-      solids.push(terrainPatch(doc, xs[i], ys[j], xs[i + 1] - xs[i], ground, height, () => 0, 3, 0, ys[j + 1] - ys[j]));
+      const px0 = xs[i], px1 = xs[i + 1], py0 = ys[j], py1 = ys[j + 1];
+      const mx = (px0 + px1) / 2, my = (py0 + py1) / 2;
+      if (inLine(mx, my)) continue;
+      // Include a patch touching a styled quarter even if its middle is over a "none" quarter.
+      const near = [[mx, my], [px0 + 1, py0 + 1], [px1 - 1, py0 + 1], [px1 - 1, py1 - 1], [px0 + 1, py1 - 1]];
+      if (!near.some(([x, y]) => active(x, y))) continue;
+      solids.push(terrainPatch(doc, px0, py0, px1 - px0, ground, height, () => 0, 3, 0, py1 - py0));
     }
   }
 
-  const water = (a: number, b: number, c: number, d: number) => solids.push(solidNode(doc, boxFaces(new Vector3(a, b, -256), new Vector3(c, d, -24), { top: WATER, bottom: NODRAW, sides: NODRAW })));
-  if (sides.n === 'coast') water(x0 - FAR, y1, x1 + FAR, y1 + FAR);
-  if (sides.s === 'coast') water(x0 - FAR, y0 - FAR, x1 + FAR, y0);
-  // (East and west take the corners the north and south strips do not.)
-  for (const [kind, a, b] of [[sides.e, x1, x1 + FAR], [sides.w, x0 - FAR, x0]] as const) {
-    if (kind === 'coast') water(a, sides.s === 'coast' ? y0 : y0 - FAR, b, sides.n === 'coast' ? y1 : y1 + FAR);
-  }
-
-  // --- Backdrop cards: two overlapping mountain layers round the horizon of every side.
-  const mountainWall = (side: Side, n: number, texes: CardTex[], distMul: number, maxFrac: number) => {
-    const d = Math.round(FAR * distMul);
-    const [from, to] = span(side, d);
-    const total = to - from;
-    const parts = Math.max(1, Math.round(total / (FAR * 1.35)));
-    const cardW = total / parts;
-    for (let i = 0; i < parts; i++) {
-      const tex = texes[Math.floor(hash(seed, n, i, 71) * texes.length) % texes.length];
-      const ratio = tex.w / tex.h;
-      const h = Math.min(FAR * maxFrac, Math.max(FAR * 0.16, cardW / ratio)) * (0.9 + hash(seed, n, i, 72) * 0.18);
-      const a = from + i * cardW - (i ? 700 : 0), b = from + (i + 1) * cardW + (i < parts - 1 ? 700 : 0);
-      sideCard(side, a, b, d + Math.round((hash(seed, n, i, 73) - 0.5) * 512), -512, -512 + Math.round(h), tex);
-    }
+  // --- A round card bent around the map in short straight panels. Cards face the map; top/ends are nodraw so they
+  // never show up as black slivers from above. The texture is cropped (not stretched) to the panel's shape.
+  const card = (from: number, to: number, d: number, z0: number, z1: number, tex: CardTex, variant: number) => {
+    const t = CARD_THICK / 2;
+    const [aix, aiy] = ringPoint(from, d - t), [aox, aoy] = ringPoint(from, d + t);
+    const [box, boy] = ringPoint(to, d + t), [bix, biy] = ringPoint(to, d - t);
+    const footprint = [new Vector2(aix, aiy), new Vector2(aox, aoy), new Vector2(box, boy), new Vector2(bix, biy)];
+    // Footprint edges: 3 is the broad face looking at the map, 1 the outer back.
+    const faces = prismFaces(footprint, z0, z1, { top: NODRAW, bottom: NODRAW, sides: [NODRAW, tex.material, NODRAW, tex.material] });
+    const left = footprint[3], right = footprint[0];
+    const dx = right.x - left.x, dy = right.y - left.y, w = Math.max(1, Math.hypot(dx, dy));
+    const dir = new Vector3(dx / w, dy / w, 0);
+    const h = Math.max(1, z1 - z0), scale = h / tex.h, uUsed = w / scale;
+    // A small random horizontal crop varies big backdrop cards; when the card is a whole texture tile, keep its
+    // edges lined up with its neighbours so the row reads as one continuous panorama.
+    const uStart = tex.w - uUsed > tex.w * 0.12 ? hash(seed, variant, 811) * (tex.w - uUsed) : 0;
+    const u: TexAxis = { axis: dir, shift: uStart - (left.x * dir.x + left.y * dir.y) / scale, scale };
+    const v: TexAxis = { axis: new Vector3(0, 0, -1), shift: z1 / scale, scale };
+    for (const f of faces) { f.u = u; f.v = v; }
+    solids.push(solidNode(doc, faces, '0 180 220'));
   };
+  /** A card centred on `angle`, spanning `span` radians, `d` past the map's edge. */
+  const ringCard = (angle: number, span: number, d: number, z0: number, z1: number, tex: CardTex, variant: number) =>
+    card(angle - span / 2, angle + span / 2, d, z0, z1, tex, variant);
+  const chord = (angle: number, d: number, span: number) => 2 * (rEdge(angle) + d) * Math.sin(span / 2);
 
-  /** A wall of tree-line cards following the side, buried a little into the rising ground. */
-  const treeLine = (side: Side, n: number, distMul: number, panelH: number) => {
-    const d = Math.round(FAR * distMul);
-    const [from, to] = span(side, d);
-    let along = from + hash(seed, n, 81) * panelH;
-    for (let i = 0; along < to; i++) {
-      const h = panelH * (0.82 + hash(seed, n, i, 82) * 0.42);
-      const w = h * CARD.treeline.w / CARD.treeline.h;
-      const dd = d + Math.round((hash(seed, n, i, 83) - 0.5) * 700);
-      const [cx, cy] = at(side, along + w / 2, dd);
-      const base = height(cx, cy);
-      const z0 = base - h * 0.28;
-      sideCard(side, along, along + w, dd, z0, z0 + h, CARD.treeline);
-      along += w * (0.72 + hash(seed, n, i, 84) * 0.16);
-    }
-  };
-
-  /** Grass-covered rock and pines running along the coast as broken headlands with open bays between. */
-  const cliffLine = (side: Side, n: number, layer: number, distMul: number, panelH: number, gap: number) => {
-    const d = Math.round(FAR * distMul);
-    const [from, to] = span(side, d);
-    let along = from + hash(seed, n, layer, 91) * panelH;
-    for (let i = 0; along < to; i++) {
-      const h = panelH * (0.8 + hash(seed, n, layer, i, 92) * 0.45);
-      const w = h * CARD.cliff.w / CARD.cliff.h;
-      if (hash(seed, n, layer, i, 93) >= gap) {
-        const dd = d + Math.round((hash(seed, n, layer, i, 94) - 0.5) * 900);
-        const [cx, cy] = at(side, along + w / 2, dd);
-        const base = Math.max(height(cx, cy), -160);
-        const z0 = base - h * 0.22;
-        sideCard(side, along, along + w, dd, z0, z0 + h, CARD.cliff);
-      }
-      along += w * 0.72;
-    }
-  };
-  const coastSide = (side: Side, n: number) => {
-    cliffLine(side, n, 0, 0.30, 1400, 0.26);
-    cliffLine(side, n, 1, 0.52, 2500, 0.44);
-  };
-
-  // --- Forest: card tree-lines up the hills, backed by real tree-card models for parallax.
-  const forestSide = (side: Side, n: number) => {
-    treeLine(side, n, 0.22, 1300);
-    treeLine(side, n, 0.42, 2200);
-    const rows = [1300, 3200, 6200, 10500];
-    rows.forEach((d, row) => {
-      const [from, to] = span(side, d);
-      const step = 2800 + row * 600;
-      for (let along = from + hash(seed, n, row, 11) * step, i = 0; along <= to; along += step, i++) {
-        const lot = (k: number) => hash(seed, n, row, i, k + 10);
-        const dd = d + (lot(2) - 0.5) * 600;
-        const [x, y] = at(side, along + (lot(1) - 0.5) * 600, dd);
-        if (height(x, y) < -60) continue;
-        const level = side === 'n' || side === 's';
-        // (The cards' long side lies along y, so it is turned to run along a north or south edge.)
-        prop(TREES[Math.floor(lot(3) * TREES.length)], x, y, height(x, y) - 32, (level ? 90 : 0) + (lot(4) < 0.5 ? 180 : 0));
-      }
+  // --- Water: flat panels in the coast quarters (and a few degrees into their neighbours, where the shore blends).
+  // Other quarters' ground sits above the water, so it never shows through there.
+  const SLICES = 48, sliceStep = TAU / SLICES;
+  for (let i = 0; i < SLICES; i++) {
+    const from = i * sliceStep, to = from + sliceStep;
+    const touchesCoast = [from + 0.01, (from + to) / 2, to - 0.01].some((a) => {
+      if (kindAt(a) === 'none') return false;
+      return sideWeights(a).some(([side, w]) => sides[side] === 'coast' && w > 0);
     });
-  };
+    if (!touchesCoast) continue;
+    const wet = [ringPoint(from, 0), ringPoint(from, FAR), ringPoint(to, FAR), ringPoint(to, 0)].map(([x, y]) => new Vector2(x, y));
+    solids.push(solidNode(doc, prismFaces(wet, -256, -24, { top: WATER, bottom: NODRAW, sides: NODRAW })));
+  }
 
-  // --- City: modest street-scale blocks, a few industrial landmarks and a low ruined skyline.
+  // --- Backdrop mountain rings: every quarter shares the same slot grid and distance, so the range lines up where
+  // styles meet. (Panel counts are multiples of eight, putting the quarter joins on panel joints.)
+  const mountainRing = (layer: number, d: number, n: number, targetH: number, capFrac: number) => {
+    const step = TAU / n;
+    for (let i = 0; i < n; i++) {
+      const angle = (i + 0.5) * step, kind = kindAt(angle);
+      if (kind === 'none') continue;
+      const texes = layer === 0
+        ? (kind === 'coast' ? [CARD.mtnD, CARD.mtnC] : [CARD.mtnC, CARD.mtnD])
+        : kind === 'forest' ? [CARD.mtnA, CARD.mtnB] : [CARD.mtnC];
+      const tex = texes[Math.floor(hash(seed, layer, i, 71) * texes.length) % texes.length];
+      const span = step * 1.05;
+      const minH = chord(angle, d, span) * tex.h / tex.w;
+      const h = Math.round(Math.min(FAR * capFrac, Math.max(minH, targetH * (0.88 + hash(seed, layer, i, 72) * 0.24))));
+      const dd = d + Math.round((hash(seed, layer, i, 73) - 0.5) * 256);
+      ringCard(angle, span, dd, -512, -512 + h, tex, layer * 100 + i);
+    }
+  };
+  mountainRing(0, FAR * 0.97, 16, FAR * 0.22, 0.27);
+  mountainRing(1, FAR * 0.82, 24, FAR * 0.14, 0.18);
+
+  // --- Forest: bright green tree-line cards in overlapping layers up the hills. (The old tree-card models use
+  // near-black silhouette textures, which read as black walls in daylight, so the painted forest cards replace them.)
+  const treeLine = (layer: number, d: number, n: number, targetH: number) => {
+    const step = TAU / n;
+    for (let i = 0; i < n; i++) {
+      const angle = (i + 0.5) * step;
+      if (kindAt(angle) !== 'forest') continue;
+      const span = step * 1.12, dd = d + Math.round((hash(seed, 200 + layer, i, 83) - 0.5) * 400);
+      const minH = chord(angle, dd, span) * CARD.forest.h / CARD.forest.w;
+      const h = Math.round(Math.max(minH, targetH * (0.88 + hash(seed, 200 + layer, i, 82) * 0.24)));
+      const [x, y] = ringPoint(angle, dd);
+      const z0 = Math.round(height(x, y) - h * 0.28);
+      ringCard(angle, span, dd, z0, z0 + h, CARD.forest, 200 + layer * 50 + i);
+    }
+  };
+  treeLine(0, FAR * 0.18, 32, 1500);
+  treeLine(1, FAR * 0.30, 32, 1950);
+  treeLine(2, FAR * 0.44, 32, 2400);
+
+  // --- City: modest street-scale blocks turned to face the middle, a few industrial landmarks and ruined skyline.
   const CITY_ROWS = [
-    { d: 1100, step: 2300, w: [480, 860], deep: [400, 680], h: [320, 896] },
-    { d: 2600, step: 3300, w: [680, 1250], deep: [500, 950], h: [576, 1792] },
-    { d: 5200, step: 4700, w: [1000, 1900], deep: [750, 1400], h: [960, 2880] },
-    { d: 9000, step: 6500, w: [1500, 2800], deep: [1000, 2000], h: [1400, 3840] },
+    { d: 1100, n: 24, w: [480, 860], deep: [400, 680], h: [320, 896] },
+    { d: 2600, n: 24, w: [680, 1250], deep: [500, 950], h: [576, 1792] },
+    { d: 5200, n: 16, w: [1000, 1900], deep: [750, 1400], h: [960, 2880] },
+    { d: 9000, n: 16, w: [1500, 2800], deep: [1000, 2000], h: [1400, 3840] },
   ];
-  const citySide = (side: Side, n: number) => {
-    const level = side === 'n' || side === 's';
-    CITY_ROWS.forEach((row, ri) => {
-      const [from, to] = span(side, row.d);
-      for (let along = from + hash(seed, n, ri, 101) * row.step, i = 0; along <= to; along += row.step, i++) {
-        const lot = (k: number) => hash(seed, n, ri, i, k + 100);
-        const [x, y] = at(side, along + (lot(1) - 0.5) * row.step * 0.35, row.d + (lot(2) - 0.5) * 520);
-        const wide = row.w[0] + lot(3) * (row.w[1] - row.w[0]);
-        const deep = row.deep[0] + lot(4) * (row.deep[1] - row.deep[0]);
-        const tall = Math.round((row.h[0] + lot(5) * (row.h[1] - row.h[0])) / 64) * 64;
-        const [w, h] = level ? [wide, deep] : [deep, wide];
-        const top = lot(7) < 0.3 ? 'CONCRETE/CONCRETEFLOOR001A' : 'CONCRETE/CONCRETEWALL001A';
-        solids.push(solidNode(doc, boxFaces(
-          new Vector3(Math.round(x - w / 2), Math.round(y - h / 2), -16),
-          new Vector3(Math.round(x + w / 2), Math.round(y + h / 2), tall),
-          { top, bottom: NODRAW, sides: FACADES[Math.floor(lot(6) * FACADES.length)] },
-        )));
-      }
-    });
-    const sideLo = level ? x0 : y0, sideHi = level ? x1 : y1, len = sideHi - sideLo;
-    const place = (model: string, frac: number, d: number, yaw = yawOf(side)) => {
-      const [x, y] = at(side, sideLo + len * frac, d);
-      prop(model, x, y, height(x, y), yaw);
-    };
-    // Detailed mid-distance landmarks between the rows.
+  CITY_ROWS.forEach((row, ri) => {
+    const step = TAU / row.n;
+    for (let i = 0; i < row.n; i++) {
+      const angle = (i + 0.5) * step;
+      if (kindAt(angle) !== 'city') continue;
+      const lot = (k: number) => hash(seed, 500 + ri, i, k);
+      const dd = row.d + (lot(2) - 0.5) * 520;
+      const [x, y] = ringPoint(angle + (lot(1) - 0.5) * step * 0.2, dd);
+      const wide = row.w[0] + lot(3) * (row.w[1] - row.w[0]);
+      const deep = row.deep[0] + lot(4) * (row.deep[1] - row.deep[0]);
+      const tall = Math.round((row.h[0] + lot(5) * (row.h[1] - row.h[0])) / 64) * 64;
+      const top = lot(7) < 0.3 ? 'CONCRETE/CONCRETEFLOOR001A' : 'CONCRETE/CONCRETEWALL001A';
+      const base = height(x, y);
+      solids.push(solidNode(doc, placedBoxFaces(x, y, angle + Math.PI / 2, wide, deep, -16, Math.round(base + tall), {
+        top, bottom: NODRAW, sides: FACADES[Math.floor(lot(6) * FACADES.length) % FACADES.length],
+      })));
+    }
+  });
+
+  const ruinSlots = 40, ruinStep = TAU / ruinSlots;
+  for (let i = 0; i < ruinSlots; i++) {
+    const angle = (i + 0.5) * ruinStep;
+    if (kindAt(angle) !== 'city') continue;
+    if (hash(seed, 600, i, 118) >= 0.35) continue;
+    const d = Math.round(FAR * (0.74 + hash(seed, 600, i, 119) * 0.12));
+    const span = ruinStep * 1.05;
+    const minH = chord(angle, d, span) * CARD.ruin.h / CARD.ruin.w;
+    const h = Math.round(Math.max(minH, 3900 + hash(seed, 600, i, 120) * 1000));
+    ringCard(angle, span, d, -512, -512 + h, CARD.ruin, 600 + i);
+  }
+
+  SIDE_ORDER.forEach((side, n) => {
+    if (sides[side] !== 'city') return;
+    const center = SIDE_ANGLE[side];
     for (let k = 0; k < 4; k++) {
       const model = SKY_PROPS[Math.floor(hash(seed, n, k, 111) * SKY_PROPS.length) % SKY_PROPS.length];
       const frac = 0.08 + 0.84 * ((k + 0.3 + hash(seed, n, k, 112) * 0.4) / 4);
-      place(model, frac, 3600 + hash(seed, n, k, 113) * 6200);
+      const angle = center - Math.PI / 4 + frac * (Math.PI / 2);
+      const d = 3600 + hash(seed, n, k, 113) * 6200;
+      const [x, y] = ringPoint(angle, d);
+      prop(model, x, y, height(x, y), (angle * 180) / Math.PI - 90);
     }
-    if (hash(seed, n, 116) < 0.55) place(TOWER_MODEL, 0.16 + hash(seed, n, 117) * 0.68, 11500);
-    // Ruined skyline cards rising behind the blocks.
-    for (let k = 0; k < 2; k++) {
-      const frac = 0.22 + k * 0.38 + (hash(seed, n, k, 118) - 0.5) * 0.15;
-      const d = Math.round(FAR * (0.72 + hash(seed, n, k, 119) * 0.1));
-      const h = 3200 + hash(seed, n, k, 120) * 1800;
-      const along = sideLo + len * frac;
-      sideCard(side, along - h / 2, along + h / 2, d, -512, -512 + h, CARD.ruin);
+    if (hash(seed, n, 116) < 0.55) {
+      const angle = center - Math.PI / 4 + (0.16 + hash(seed, n, 117) * 0.68) * (Math.PI / 2);
+      const [x, y] = ringPoint(angle, 11500);
+      prop(TOWER_MODEL, x, y, height(x, y), (angle * 180) / Math.PI - 90);
+    }
+  });
+
+  // --- Coast: rock-and-pine cliff cards along two rings. The farther ring is a continuous shoreline; the nearer
+  // ring is broken into headlands with open bays in front of it. Cards map one whole texture tile so neighbours
+  // meet cleanly, and every card in a ring shares one low base below the waterline so no block hangs in the air.
+  const cliffRing = (layer: number, d: number, n: number, gap: number, baseZ: number) => {
+    const step = TAU / n;
+    for (let i = 0; i < n; i++) {
+      const angle = (i + 0.5) * step;
+      if (kindAt(angle) !== 'coast') continue;
+      if (gap > 0 && hash(seed, 700 + layer, i, 93) < gap) continue;
+      const dd = d + Math.round((hash(seed, 700 + layer, i, 94) - 0.5) * 160);
+      const span = step;
+      const h = Math.round(chord(angle, dd, span) * CARD.cliff.h / CARD.cliff.w);
+      ringCard(angle, span, dd, baseZ, baseZ + h, CARD.cliff, 700 + layer * 50 + i);
     }
   };
+  cliffRing(1, FAR * 0.52, 24, 0, -640);
+  cliffRing(0, FAR * 0.30, 32, 0.16, -360);
 
-  const mountainBack = [CARD.mtnC, CARD.mtnD] as const;
-  const mountainMid = [CARD.mtnA, CARD.mtnB] as const;
-  SIDES.forEach(([side], n) => {
-    const kind = sides[side];
-    if (kind === 'none') return;
-    // A distant range on every built side, with a closer ridge behind forests and cities.
-    mountainWall(side, n, [...mountainBack], 0.97, kind === 'forest' ? 0.32 : kind === 'city' ? 0.30 : 0.26);
-    if (kind === 'forest') mountainWall(side, n, [...mountainMid], 0.80, 0.22);
-    else if (kind === 'city') mountainWall(side, n, [CARD.mtnC], 0.86, 0.24);
-    if (kind === 'forest') forestSide(side, n);
-    else if (kind === 'city') citySide(side, n);
-    else if (kind === 'coast') coastSide(side, n);
-  });
-  // A radio mast on a far hill/rooftop gives the horizon a landmark.
-  const landmark = SIDES.find(([s]) => sides[s] === 'forest' || sides[s] === 'city');
-  if (landmark) {
-    const side = landmark[0], n = SIDES.findIndex(([s]) => s === side);
-    const level = side === 'n' || side === 's';
-    const lo = level ? x0 : y0, hi = level ? x1 : y1;
-    const along = lo + (hi - lo) * (0.2 + hash(seed, n, 131) * 0.6);
-    const d = 12500;
-    const [x, y] = at(side, along, d);
-    prop(TOWER_MODEL, x, y, height(x, y), yawOf(side));
+  // A radio mast on a far hill gives the horizon a landmark.
+  const landmarkSide = SIDE_ORDER.find((s) => sides[s] === 'forest' || sides[s] === 'city');
+  if (landmarkSide) {
+    const angle = SIDE_ANGLE[landmarkSide] + (hash(seed, 900, 131) - 0.5) * (Math.PI / 2) * 0.7;
+    const [x, y] = ringPoint(angle, 12500);
+    prop(TOWER_MODEL, x, y, height(x, y), (angle * 180) / Math.PI - 90);
   }
   return { solids, entities };
 }

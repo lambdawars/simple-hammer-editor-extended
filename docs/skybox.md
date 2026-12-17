@@ -19,17 +19,23 @@ Only what was generated is replaced, so what you added by hand stays.
 
 ## What is generated
 
-The skybox reaches about 24,000 units past the map edge, leaving room for a distant horizon:
+The skybox is laid out in **circular rings** centred on the map, reaching about 24,000 units past its edge. Cards are
+short straight panels facing the middle, and ground, buildings and landmarks follow the same rings, so the horizon
+stays lined up when one style of country turns into another (instead of meeting at mismatched square corners):
 
-- **Forest**: rolling wooded hills, rows of tree-card models, layered tree-line cards and two ranges of mountain cards.
+- **Forest**: rolling wooded hills, overlapping layers of bright green forest-tree-line cards and two rings of far
+  mountain cards.
 - **City**: street-scale blocks stepping up gently into a modest skyline, detailed skybox landmarks (refineries, building
   clusters, radio masts) and low ruined skyline cards, with distant mountain cards behind.
-- **Coast**: water to the horizon, green islands and headlands, rock-and-pine cliff cards and far snow-capped mountain cards.
+- **Coast**: water to the horizon, low green islands, a far rock-and-pine cliff shoreline with nearer broken headlands,
+  and far snow-capped mountain cards.
 
-Mountain, tree-line, cliff and ruin **cards** are ordinary thin brush panels using the game's backdrop textures
-(`nature/mountainrange_far_02a–d`, `nature/treeline001a`, `nature/trees_skybox01`, `effects/building_card01`). They
-shrink with the scenery, so they give a much larger apparent horizon in game. The city landmarks use the game's
-skybox models with `modelscale 16`, so you see their in-game size while editing.
+Mountain, forest, cliff and ruin **cards** are ordinary thin brush panels using the game's backdrop textures
+(`nature/mountainrange_far_02a–d`, `pg_tex/pg_forest/pg_bg_forest`, `nature/trees_skybox01`, `effects/building_card01`),
+cropped to each panel's shape. They shrink with the scenery, so they give a much larger apparent horizon in game.
+Backdrop cards have their lighting painted in and are shown unlit in the editor, so the sides turned away from the sun
+don't turn nearly black. The city landmarks use the game's skybox models with `modelscale 16`, so you see their in-game
+size while editing.
 
 The generated scenery is ordinary map content: every tool works on it, and **Show › 3D skybox** hides it in the view
 only.
