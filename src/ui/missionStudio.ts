@@ -13,14 +13,15 @@ import type { MapEntity, MapSolid } from '../vmf/map.ts';
 import { boxSolid, solidBounds } from '../edit/brushes.ts';
 import { entityNode } from '../edit/actions.ts';
 import { KITS, type ParamValue } from '../lw/kits.ts';
-import { emptySketch, SKETCH_CELL, type Sketch } from '../gen/sketch.ts';
+import { SKETCH_CELL } from '../gen/sketch.ts';
 import {
-  addPlace, applyPresetToPlace, applyStudioToSketch, beatCardLine, BEAT_INFO, BEAT_ORDER, beatInfoFor, cloneStudio,
-  defaultLoadout, DIFFICULTY_INFO, effectiveGuards, emptyStudio, fillDialogue, generateMissionDraft, LENGTH_INFO,
+  addPlace, applyPresetToPlace, beatCardLine, BEAT_INFO, BEAT_ORDER, beatInfoFor, cloneStudio,
+  defaultEscortUnit, defaultLoadout, DIFFICULTY_INFO, effectiveGuards, emptyStudio, ensureEnemyRoster, ensureEscortUnit, ensureTargetUnit,
+  ensureWaveRoster, fillDialogue, generateMissionDraft, LENGTH_INFO, scaledUnits,
   loadoutSquad, loadoutSummary, mainRoute, MISSION_TEMPLATES, missionFromTemplate, missionSurvey,
   objectiveText, placeRules, presetOf, removePlace, rerollBeat, rerollStory, scatterScoutPoints, START_UNIT_GROUPS,
   studioMission, studioSummary, TONE_INFO,
-  type BeatKind, type DialogueSlot, type Difficulty, type MissionLength, type MissionTemplateId, type MissionTone,
+  type BeatKind, type DialogueSlot, type Difficulty, type LoadoutUnit, type MissionLength, type MissionTemplateId, type MissionTone,
   type StudioPlace, type StudioState, type StudioEnemy,
 } from '../gen/missionStudio.ts';
 import {
@@ -29,6 +30,7 @@ import {
   surprise, tidy, type Area, type Arrange, type Edge, type Fill, type Layout, type Point, type Road, type RoadKind, type XY,
 } from '../layout/model.ts';
 import { grow, nothing, type Grown } from '../layout/fill.ts';
+import { buildMap } from '../layout/build.ts';
 import { INSIDES } from '../layout/interiors.ts';
 import { LOOKS as SHEET_LOOKS, drawLayout, layoutShapes, type Look as SheetLook } from '../layout/view.ts';
 import { layoutPictogram } from '../layout/looks.ts';
@@ -774,20 +776,26 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       });
       return field(label, ta);
     };
-    return layoutSection('Story & dialogue',
-      field('Speaker', speaker),
-      slotField('approach', 'On approach', 'Radio line before the player reaches the beat'),
-      slotField('start', 'On start', 'Message when the beat begins'),
-      slotField('escalate', 'On escalation', 'Reinforcements, timer or twist line'),
-      slotField('success', 'On success', 'Line when the beat is completed'),
-      slotField('failure', 'On failure', 'Line if the player fails or pulls back'),
-      h('div.layout-row', {},
-        button('Reroll lines', 'Regenerate dialogue lines', () => {
-          p.message = ''; p.dialogue = {};
-          fillDialogue(state, p, Math.floor(Math.random() * 5) + 1);
-          renderSide(); paintNow();
-        }),
-        p.kind === 'goal' ? button('Reroll beat', 'Reroll name, guards and dialogue', () => { rerollBeat(state, p); renderSide(); paintNow(); }) : null));
+    const lineCount = [p.message, p.dialogue?.approach, p.dialogue?.start, p.dialogue?.escalate, p.dialogue?.success, p.dialogue?.failure]
+      .filter((s) => !!s?.trim()).length;
+    return h('details.ms-settings.ms-radio', {},
+      h('summary', {}, `Radio lines${lineCount ? ` · ${lineCount}` : ''}${p.speaker ? ` · ${p.speaker}` : ''}`),
+      h('div.ms-radio-body', {},
+        field('Speaker', speaker),
+        slotField('approach', 'On approach', 'Radio line before the player reaches the beat'),
+        slotField('success', 'On success', 'Line when the beat is completed'),
+        h('details.ms-radio-more', {},
+          h('summary', {}, 'More lines'),
+          slotField('start', 'On start', 'Message when the beat begins'),
+          slotField('escalate', 'On escalation', 'Reinforcements, timer or twist line'),
+          slotField('failure', 'On failure', 'Line if the player fails or pulls back')),
+        h('div.layout-row', {},
+          button('Reroll lines', 'Regenerate dialogue lines', () => {
+            p.message = ''; p.dialogue = {};
+            fillDialogue(state, p, Math.floor(Math.random() * 5) + 1);
+            renderSide(); paintNow();
+          }),
+          p.kind === 'goal' ? button('Reroll beat', 'Reroll name, guards and dialogue', () => { rerollBeat(state, p); renderSide(); paintNow(); }) : null)));
   }
 
   function applyGoalOrder(fromId: string, toId: string, after = false): boolean {
@@ -992,6 +1000,63 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     seqRow.replaceChildren(...seq.filter((x): x is HTMLElement => !!x));
   }
 
+  function unitSelect(value: string, onChange: (value: string) => void, title = 'Actual Lambda Wars unit'): HTMLSelectElement {
+    const sel = h('select', { title }) as HTMLSelectElement;
+    for (const group of START_UNIT_GROUPS) {
+      const og = h('optgroup', { label: group.label });
+      for (const u of group.units) og.append(h('option', { value: u.id }, u.label));
+      sel.append(og);
+    }
+    sel.value = value;
+    if (sel.value !== value) {
+      sel.append(h('option', { value }, value));
+      sel.value = value;
+    }
+    sel.onchange = () => onChange(sel.value);
+    return sel;
+  }
+
+  const NEXT_UNIT_PREFERRED = ['rebel', 'unit_rebel_scout', 'unit_jeep', 'unit_rebel_engineer'];
+  function enemyPreferredUnits(): string[] {
+    if (state.enemy === 'zombies') return ['zombie', 'fastzombie', 'unit_poisonzombie', 'unit_headcrab'];
+    if (state.enemy === 'mixed') return ['combine', 'zombie', 'metropolice', 'fastzombie'];
+    return ['combine', 'metropolice', 'unit_combine_ar2', 'unit_manhack', 'unit_hunter'];
+  }
+  function nextRosterUnit(units: LoadoutUnit[], preferred: string[] = NEXT_UNIT_PREFERRED): string {
+    for (const id of preferred) if (!units.some((u) => u.unit === id)) return id;
+    for (const g of START_UNIT_GROUPS) for (const u of g.units) if (!units.some((x) => x.unit === u.id)) return u.id;
+    return preferred[0] ?? 'rebel';
+  }
+
+  /** Roster editor shared by Start's starting units and objective forces/waves. */
+  function rosterEditor(units: LoadoutUnit[], changed: () => void, emptyText = 'No units.', preferred: string[] = NEXT_UNIT_PREFERRED): { list: HTMLElement; addRow: HTMLElement } {
+    const list = h('div.ms-roster');
+    const draw = () => {
+      list.replaceChildren(...units.map((entry, idx) => {
+        const sel = unitSelect(entry.unit, (v) => { entry.unit = v; changed(); });
+        const count = h('input', { type: 'number', min: '1', max: '40', value: String(entry.count), title: 'Amount' }) as HTMLInputElement;
+        count.oninput = () => {
+          entry.count = Math.max(1, Math.min(40, Math.round(Number(count.value) || 1)));
+          changed();
+        };
+        const remove = h('button', { title: 'Remove this unit', onclick: () => {
+          units.splice(idx, 1);
+          draw();
+          changed();
+        } }, '✕');
+        return h('div.ms-roster-row', {}, sel, count, remove);
+      }));
+      if (!units.length) list.append(h('p.hint', {}, emptyText));
+    };
+    draw();
+    const addRow = h('div.layout-row', {}, button('＋ Add unit', 'Add another real game unit', () => {
+      units.push({ unit: nextRosterUnit(units, preferred), count: 1 });
+      draw();
+      changed();
+    }));
+    return { list, addRow };
+  }
+
   function refreshStartSummary(): void {
     const sub = dock.querySelector<HTMLElement>('.ms-seq-card.start .ms-seq-text span');
     if (sub) sub.textContent = loadoutSummary(state);
@@ -1013,50 +1078,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       paintNow();
     });
     const summaryLine = h('div.ms-loadout-summary', {}, loadoutSummary(state));
-    const roster = h('div.ms-roster');
-    const preferred = ['rebel', 'unit_rebel_scout', 'unit_jeep', 'unit_rebel_engineer'];
-    const nextUnit = (): string => {
-      for (const id of preferred) {
-        if (!l.units.some((u) => u.unit === id)) return id;
-        if (id === 'rebel' && !l.units.some((u) => u.unit === id)) return id;
-      }
-      for (const g of START_UNIT_GROUPS) for (const u of g.units) if (!l.units.some((x) => x.unit === u.id)) return u.id;
-      return 'rebel';
-    };
-    const drawRoster = () => {
-      roster.replaceChildren(...l.units.map((entry, idx) => {
-        const sel = h('select', { title: 'Actual Lambda Wars unit' }) as HTMLSelectElement;
-        for (const group of START_UNIT_GROUPS) {
-          const og = h('optgroup', { label: group.label });
-          for (const u of group.units) og.append(h('option', { value: u.id }, u.label));
-          sel.append(og);
-        }
-        sel.value = entry.unit;
-        if (sel.value !== entry.unit) {
-          const opt = h('option', { value: entry.unit }, entry.unit);
-          sel.append(opt); sel.value = entry.unit;
-        }
-        sel.onchange = () => { entry.unit = sel.value; refreshStartSummary(); };
-        const count = h('input', { type: 'number', min: '1', max: '40', value: String(entry.count), title: 'Amount' }) as HTMLInputElement;
-        count.oninput = () => {
-          entry.count = Math.max(1, Math.min(40, Math.round(Number(count.value) || 1)));
-          refreshStartSummary();
-        };
-        const remove = h('button', { title: 'Remove this unit', onclick: () => {
-          l.units.splice(idx, 1);
-          drawRoster();
-          refreshStartSummary();
-        } }, '✕');
-        return h('div.ms-roster-row', {}, sel, count, remove);
-      }));
-      if (!l.units.length) roster.append(h('p.hint', {}, 'No starting units. Add one below.'));
-    };
-    drawRoster();
-    const addUnit = button('＋ Add unit', 'Add another real unit to the starting roster', () => {
-      l.units.push({ unit: nextUnit(), count: 1 });
-      drawRoster();
-      refreshStartSummary();
-    });
+    const roster = rosterEditor(l.units, refreshStartSummary, 'No starting units. Add one below.');
     const resourcesVal = h('b', { style: { minWidth: '30px', textAlign: 'right' } }, String(l.resources));
     const resources = h('input', { type: 'range', min: '0', max: '500', step: '25', value: String(l.resources), oninput: (e: Event) => {
       l.resources = Number((e.target as HTMLInputElement).value);
@@ -1067,18 +1089,21 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       layoutSection('Starting force',
         field('Name', name),
         summaryLine,
-        h('div.ms-field', {}, h('label', {}, 'Starting units'), roster, h('div.layout-row', {}, addUnit)),
+        h('div.ms-field', {}, h('label', {}, 'Starting units'), roster.list, roster.addRow),
         field('Starting scrap', h('div.ms-row', {}, resources, resourcesVal)),
         h('div.hint', {}, 'These exact game units are spawned at Start when the mission is applied. Scrap is recorded with the mission.')));
   }
 
-  function ruleRow(label: string, text: string): HTMLElement {
-    return h('div.ms-rule-row', {}, h('b', {}, label), h('span', {}, text));
+  function syncPlaceSummary(place: StudioPlace): void {
+    if (place.enemyUnits) place.guards = place.enemyUnits.reduce((n, u) => n + u.count, 0);
+    const sub = dock.querySelector<HTMLElement>(`.ms-seq-card[data-place-id="${place.id}"] .ms-seq-text span`);
+    if (sub) sub.textContent = beatCardLine(state, place);
+    updateChrome();
+    paintNow();
   }
 
   function objectiveInspector(place: StudioPlace): HTMLElement {
     if (place.kind === 'start') return startInspector(place);
-    const rows: (HTMLElement | null)[] = [];
     const b = place.kind === 'goal' ? beatInfoFor(place) : null;
     const heading = place.kind === 'exit' ? 'Extraction'
       : place.kind === 'enemy' ? 'Enemy group'
@@ -1090,62 +1115,45 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       if (el) el.textContent = place.name || 'Objective';
       paintNow();
     });
-    rows.push(field('Name', name));
-    let ruleBlock: HTMLElement | null = null;
-    let requirements: HTMLElement | null = null;
+    const objRows: (HTMLElement | null)[] = [field('Name', name)];
+    const reqRows: (HTMLElement | null)[] = [];
+    let advanced: HTMLElement | null = null;
+
     if (place.kind === 'goal' && b) {
-      rows.push(field('Beat type', h('div.ms-inspector-beats', {}, ...beatChoiceButtons(place))));
+      objRows.push(field('Beat type', h('div.ms-inspector-beats', {}, ...beatChoiceButtons(place))));
       const curPreset = presetOf(b.id, place.preset);
       if (b.presets.length > 1 || b.presets[0].label !== b.label) {
-        rows.push(field('Preset', h('div.ms-presets', {}, ...b.presets.map((pr) => button(pr.label, pr.playerDoes, () => {
+        objRows.push(field('Preset', h('div.ms-presets', {}, ...b.presets.map((pr) => button(pr.label, pr.playerDoes, () => {
           applyPresetToPlace(state, place, b.id, pr.id);
           place.radius = Math.max(140, Math.min(320, Math.round((pr.radius ?? b.radius) * 0.5)));
           scoutPlacingId = null;
           renderBar(); renderSide(); updateChrome(); paintNow();
         }, curPreset.id === pr.id)))));
       }
-      const val = h('span.ms-dock-value', {}, String(place.radius));
-      rows.push(field('Radius', h('div.ms-row', {},
-        h('input', { type: 'range', min: '120', max: '700', step: '10', value: String(place.radius), oninput: (e: Event) => {
-          place.radius = Number((e.target as HTMLInputElement).value);
-          val.textContent = String(place.radius);
-          paintNow();
-        } }), val)));
-      const opt = h('input', { type: 'checkbox', checked: !!place.optional }) as HTMLInputElement;
-      opt.addEventListener('change', () => {
-        place.optional = opt.checked;
-        if (place.optional) {
-          const prev = state.places.filter((q) => q.kind === 'goal' && !q.optional && q.id !== place.id).pop();
-          place.parent = place.parent ?? prev?.id;
-        } else place.parent = undefined;
-        renderSide(); updateChrome(); paintNow();
-      });
-      const mains = state.places.filter((q) => q.kind === 'goal' && !q.optional && q.id !== place.id);
-      const parentSel = place.optional && mains.length ? (() => {
-        const sel = h('select', {}) as HTMLSelectElement;
-        for (const g of mains) sel.append(h('option', { value: g.id }, `after ${g.name}`));
-        sel.value = place.parent ?? mains[0]?.id ?? '';
-        sel.addEventListener('change', () => { place.parent = sel.value; renderSide(); paintNow(); });
-        return sel;
-      })() : null;
-      rows.push(h('div.layout-row', {}, h('label.check', {}, opt, ' Optional side objective'), parentSel));
-      const gval = h('b', { style: { minWidth: '18px', textAlign: 'right' } }, String(effectiveGuards(state, place)));
-      rows.push(field('Guards', h('div.ms-row', {}, h('input', { type: 'range', min: '0', max: '12', value: String(place.guards), oninput: (e: Event) => {
-        place.guards = Number((e.target as HTMLInputElement).value);
-        gval.textContent = String(effectiveGuards(state, place));
-        paintNow();
-      } }), gval)));
-      rows.push(h('div.hint', {}, objectiveText(state, place)));
-
       const rules = placeRules(place);
-      ruleBlock = layoutSection('Mission card',
-        h('div.ms-rules', {},
-          ruleRow('Player does', rules.playerDoes),
-          ruleRow('Win when', rules.winWhen),
-          ruleRow('Fails if', rules.failsIf),
-          ruleRow('When done', rules.whenDone)));
+      objRows.push(h('div.ms-win-line', { title: `${rules.playerDoes} ${rules.whenDone}` },
+        h('b', {}, 'Win: '), rules.winWhen,
+        h('span.muted', {}, ` · Fails if: ${rules.failsIf}`)));
 
-      const reqRows: (HTMLElement | null)[] = [];
+      // Real-unit enemy force roster, shared with Start's roster builder.
+      const enemyUnits = ensureEnemyRoster(state, place);
+      const enemyRoster = rosterEditor(enemyUnits, () => syncPlaceSummary(place), 'No defenders. The objective completes on reaching the area.', enemyPreferredUnits());
+      reqRows.push(h('div.ms-field', {}, h('label', {}, 'Enemy force'), enemyRoster.list, enemyRoster.addRow,
+        h('div.hint', {}, 'Actual Lambda Wars units. Difficulty scales these counts when the mission is applied.')));
+      if (b.id === 'holdout') {
+        const waveUnits = ensureWaveRoster(state, place);
+        const waveRoster = rosterEditor(waveUnits, () => syncPlaceSummary(place), 'No wave units set.', enemyPreferredUnits());
+        reqRows.push(h('div.ms-field', {}, h('label', {}, 'Attack waves'), waveRoster.list, waveRoster.addRow,
+          h('div.hint', {}, 'Each unit type becomes a wave spawned while the player holds the objective.')));
+      }
+      if (place.goal === 'destroy') {
+        const target = ensureTargetUnit(state, place);
+        reqRows.push(field('Target unit', unitSelect(target, (v) => { place.targetUnit = v; paintNow(); }, 'Actual game unit to destroy')));
+      }
+      if (place.goal === 'protect') {
+        const escort = ensureEscortUnit(place);
+        reqRows.push(field('Escorted unit', unitSelect(escort, (v) => { place.escortUnit = v; paintNow(); }, 'Actual game unit to escort or protect')));
+      }
       if (b.id === 'scout' || b.id === 'escort' || b.id === 'retrieve' || !!place.requiresVehicle) {
         const veh = h('input', { type: 'checkbox', checked: !!place.requiresVehicle }) as HTMLInputElement;
         veh.addEventListener('change', () => { place.requiresVehicle = veh.checked || undefined; renderSide(); updateChrome(); paintNow(); });
@@ -1158,7 +1166,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
           const n = Math.max(1, Math.min(6, Math.round(Number(countInput.value) || 3)));
           place.scoutPointGoal = n;
           scatterScoutPoints(place, n);
-          renderSide(); paintNow();
+          syncPlaceSummary(place); renderSide();
         };
         const placing = scoutPlacingId === place.id;
         reqRows.push(field('Scout points', h('div.ms-row', {}, countInput,
@@ -1178,19 +1186,45 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
             renderSide(); paintNow();
           }))));
       }
-      if (reqRows.length) requirements = layoutSection('Requirements', ...reqRows);
+
+      const val = h('span.ms-dock-value', {}, String(place.radius));
+      const opt = h('input', { type: 'checkbox', checked: !!place.optional }) as HTMLInputElement;
+      opt.addEventListener('change', () => {
+        place.optional = opt.checked;
+        if (place.optional) {
+          const prev = state.places.filter((q) => q.kind === 'goal' && !q.optional && q.id !== place.id).pop();
+          place.parent = place.parent ?? prev?.id;
+        } else place.parent = undefined;
+        renderSide(); updateChrome(); paintNow();
+      });
+      const mains = state.places.filter((q) => q.kind === 'goal' && !q.optional && q.id !== place.id);
+      const parentSel = place.optional && mains.length ? (() => {
+        const sel = h('select', {}) as HTMLSelectElement;
+        for (const g of mains) sel.append(h('option', { value: g.id }, `after ${g.name}`));
+        sel.value = place.parent ?? mains[0]?.id ?? '';
+        sel.addEventListener('change', () => { place.parent = sel.value; renderSide(); paintNow(); });
+        return sel;
+      })() : null;
+      advanced = h('details.ms-settings.ms-advanced', {},
+        h('summary', {}, 'Advanced'),
+        field('Radius', h('div.ms-row', {},
+          h('input', { type: 'range', min: '120', max: '700', step: '10', value: String(place.radius), oninput: (e: Event) => {
+            place.radius = Number((e.target as HTMLInputElement).value);
+            val.textContent = String(place.radius);
+            paintNow();
+          } }), val)),
+        h('div.layout-row', {}, h('label.check', {}, opt, ' Optional side objective'), parentSel),
+        h('div.hint', {}, objectiveText(state, place)));
     } else if (place.kind === 'enemy') {
-      const gval = h('b', { style: { minWidth: '18px', textAlign: 'right' } }, String(effectiveGuards(state, place)));
-      rows.push(field('Guards', h('div.ms-row', {}, h('input', { type: 'range', min: '0', max: '12', value: String(place.guards), oninput: (e: Event) => {
-        place.guards = Number((e.target as HTMLInputElement).value);
-        gval.textContent = String(effectiveGuards(state, place));
-        paintNow();
-      } }), gval)));
+      const enemyUnits = ensureEnemyRoster(state, place);
+      const enemyRoster = rosterEditor(enemyUnits, () => syncPlaceSummary(place), 'No units in this group.', enemyPreferredUnits());
+      reqRows.push(h('div.ms-field', {}, h('label', {}, 'Enemy force'), enemyRoster.list, enemyRoster.addRow));
     }
+
     return h('div.ms-inspector-content', {},
-      layoutSection(heading, ...rows),
-      ruleBlock,
-      requirements,
+      layoutSection(heading, ...objRows),
+      reqRows.some(Boolean) ? layoutSection('Requirements', ...reqRows) : null,
+      advanced,
       storyPanel(place),
       h('div.layout-row', {}, button('🗑 Remove', 'Remove this mission place', () => {
         removePlace(state, place.id);
@@ -1436,7 +1470,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   }
 
   function renderBar(): void {
-    const create = button('⚙ Apply mission', 'Build this mission into the map', () => apply(false));
+    const create = button('⚙ Apply mission', 'Build this layout as a new map with the mission places and entities', () => apply(false));
     create.classList.add('primary');
     create.disabled = !state.places.some((p) => p.kind === 'goal');
     const missionMenu = h('div.ms-bar-wrap', {},
@@ -1466,7 +1500,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       button('↷', 'Redo (Ctrl+Y)', () => step(future, past)),
       missionMenu,
       create,
-      button('▶ Play', 'Apply, compile and launch Lambda Wars', () => apply(true)),
+      button('▶ Play', 'Build the mission map, compile and launch Lambda Wars', () => apply(true)),
     ];
     bar.replaceChildren(...barChildren.filter((x): x is HTMLElement => !!x));
   }
@@ -1636,6 +1670,18 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     toast(editor.container, `Switched to draft ${(['A', 'B', 'C'] as const)[i]}`, 1600);
   }
 
+  /** Converts places from the old map's world units to layout-sheet units (the built map is centred on the sheet). */
+  function alignPlacesToBuiltMap(): void {
+    const [cx, cy] = mapCenter();
+    const k = mapSpan() / layout.size;
+    const toSheet = (x: number, y: number): [number, number] => [Math.round((x - cx) / k), Math.round((y - cy) / k)];
+    for (const p of state.places) {
+      [p.x, p.y] = toSheet(p.x, p.y);
+      p.radius = Math.max(80, Math.round(p.radius / k));
+      if (p.scoutPoints?.length) p.scoutPoints = p.scoutPoints.map(([x, y]) => toSheet(x, y));
+    }
+  }
+
   // ---------- apply ----------
   function applyToMap(): void {
     const old = editor.doc.entities.filter((e) => e.get('she_studio') === '1');
@@ -1663,13 +1709,20 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
         for (const e of out) { e.set('she_studio', '1'); madeEnts.push(e); }
         return out;
       };
+      const unitOwner = (u: string): string => /zombie|fastzombie|poison|headcrab|antlion|zombieboss/i.test(u) ? '1' : '3';
       for (const p of state.places) {
         const z = datum(p.x, p.y);
         const at = new Vector3(Math.round(p.x), Math.round(p.y), z);
         if (p.kind === 'start') { kit('sp_start', at, { faction: 'rebels', squad: loadoutSquad(state), yaw: 0 }); continue; }
         if (p.kind === 'exit') { kit('capture_point', at.clone().setZ(z + 4), { name: p.id + '_flag', radius: p.radius, owner: '0', time: 15 }); continue; }
         if (p.kind === 'enemy') {
-          kit('unit_group', at.clone().setZ(z + 4), { unit: state.enemy === 'zombies' ? 'zombie' : 'combine', count: effectiveGuards(state, p), owner: state.enemy === 'zombies' ? '1' : '3', spacing: 64, name: p.id + '_guards' });
+          if (p.enemyUnits?.length) {
+            for (const [i, u] of scaledUnits(state, p.enemyUnits).entries()) {
+              kit('unit_group', at.clone().setZ(z + 4), { unit: u.unit, count: u.count, owner: unitOwner(u.unit), spacing: 64, name: `${p.id}_guards_${i}` });
+            }
+          } else {
+            kit('unit_group', at.clone().setZ(z + 4), { unit: state.enemy === 'zombies' ? 'zombie' : 'combine', count: effectiveGuards(state, p), owner: state.enemy === 'zombies' ? '1' : '3', spacing: 64, name: p.id + '_guards' });
+          }
           continue;
         }
         if (p.stamp === 'outpost' || p.stamp === 'compound') {
@@ -1704,21 +1757,42 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
           }
         }
         if (p.goal === 'capture') kit('capture_point', at.clone().setZ(z + 4), { name: p.id + '_flag', radius: p.radius, owner: '0', time: 15 });
-        if (p.goal === 'destroy') kit('unit_group', at.clone().setZ(z + 4), { unit: state.enemy === 'zombies' ? 'zombie' : 'combine', count: 1, owner: state.enemy === 'zombies' ? '1' : '3', spacing: 64, name: p.id + '_target' });
-        if (p.goal === 'protect') kit('unit_group', at.clone().setZ(z + 4), { unit: 'rebel', count: 1, owner: '2', spacing: 64, name: p.id + '_vip' });
+        if (p.goal === 'destroy') {
+          const tUnit = p.targetUnit ?? (state.enemy === 'zombies' ? 'zombie' : 'combine');
+          kit('unit_group', at.clone().setZ(z + 4), { unit: tUnit, count: 1, owner: unitOwner(tUnit), spacing: 64, name: p.id + '_target' });
+        }
+        if (p.goal === 'protect') {
+          const escort = p.escortUnit ?? defaultEscortUnit(p.requiresVehicle);
+          kit('unit_group', at.clone().setZ(z + 4), { unit: escort, count: 1, owner: '2', spacing: 64, name: p.id + '_vip' });
+        }
         const guards = effectiveGuards(state, p);
-        if (guards > 0) {
+        if (p.enemyUnits?.length) {
+          for (const [i, u] of scaledUnits(state, p.enemyUnits).entries()) {
+            kit('unit_group', at.clone().add(new Vector3(p.radius * 0.38, -p.radius * 0.22, 4)), {
+              unit: u.unit, count: u.count, owner: unitOwner(u.unit), spacing: 64, name: `${p.id}_guards_${i}`,
+            });
+          }
+        } else if (guards > 0) {
           kit('unit_group', at.clone().add(new Vector3(p.radius * 0.38, -p.radius * 0.22, 4)), {
             unit: state.enemy === 'zombies' ? 'zombie' : 'combine', count: guards,
             owner: state.enemy === 'zombies' ? '1' : '3', spacing: 64, name: p.id + '_guards',
           });
         }
         if (p.goal === 'hold') {
-          kit('wave', at.clone().add(new Vector3(-p.radius * 0.9, 0, 4)), {
-            name: p.id + '_wave_1', unit: state.enemy === 'zombies' ? 'zombie' : 'combine',
-            count: Math.max(4, guards * 2), live: Math.max(2, Math.round(guards)), freq: 4,
-            owner: state.enemy === 'zombies' ? '1' : '3', goal: Math.round(p.radius * 0.9), goaly: 0, disabled: true,
-          });
+          if (p.waveUnits?.length) {
+            for (const [i, u] of scaledUnits(state, p.waveUnits).entries()) {
+              kit('wave', at.clone().add(new Vector3(-p.radius * 0.9, 0, 4)), {
+                name: `${p.id}_wave_${i + 1}`, unit: u.unit, count: u.count, live: Math.max(2, Math.round(u.count / 2)), freq: 4,
+                owner: unitOwner(u.unit), goal: Math.round(p.radius * 0.9), goaly: 0, disabled: true,
+              });
+            }
+          } else {
+            kit('wave', at.clone().add(new Vector3(-p.radius * 0.9, 0, 4)), {
+              name: p.id + '_wave_1', unit: state.enemy === 'zombies' ? 'zombie' : 'combine',
+              count: Math.max(4, guards * 2), live: Math.max(2, Math.round(guards)), freq: 4,
+              owner: state.enemy === 'zombies' ? '1' : '3', goal: Math.round(p.radius * 0.9), goaly: 0, disabled: true,
+            });
+          }
         }
       }
       if (madeSolids.length || madeEnts.length) editor.history.added('Mission Studio', madeSolids, madeEnts);
@@ -1727,39 +1801,31 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     editor.emit('mission');
     editor.dirty = true;
     editor.changed();
-    toast(editor.container, `Mission applied to the map: ${state.places.filter((p) => p.kind !== 'enemy').length} places`, 3500);
-    paintNow();
-  }
-
-  function applyToSketch(): boolean {
-    const sketch: Sketch = editor.sketch ?? emptySketch(96, 96, 'rural');
-    editor.sketch = sketch;
-    const mission = applyStudioToSketch(state, sketch);
-    editor.mission = mission;
-    editor.emit('mission');
-    editor.dirty = true;
-    editor.changed();
-    toast(editor.container, `Mission applied to the sketch: ${state.places.filter((p) => p.kind !== 'enemy').length} places. Press Play to compile.`, 4200);
-    paintNow();
-    return true;
   }
 
   function apply(play: boolean): void {
     if (!state.places.some((p) => p.kind === 'goal')) { toast(editor.container, 'Place at least one mission beat first.', 2800); return; }
-    const hasSketch = !!editor.sketch;
-    if (hasSketch || !editor.doc.allSolids().length) {
-      applyToSketch();
-      if (play) { backdrop.hidden = true; hooks.play(false); }
-    } else {
-      applyToMap();
-      if (play) { backdrop.hidden = true; hooks.play(true); }
-    }
+    if (editor.dirty && !confirm('Replace the current map with a mission built from this layout? Unsaved changes are lost.')) return;
+    const t0 = performance.now();
+    alignPlacesToBuiltMap();
+    if (variants.length) variants[activeVariant] = { layout: cloneLayout(layout), state: cloneStudio(state) };
+    const doc = buildMap(layout, grow(layout));
+    // Like Layout Creator's Create map: the layout becomes a new map of its own, with mission entities on it.
+    editor.loadDocument(doc, `hlw_mission_${1000 + (seed() % 9000)}.vmf`, '');
+    applyToMap();
+    // The built map and its mission are one starting point for the editor, as in the Layout Creator.
+    editor.history.clear();
+    const places = state.places.filter((p) => p.kind !== 'enemy').length;
+    const ms = Math.round(performance.now() - t0);
+    close();
+    if (play) hooks.play(true);
+    toast(editor.container, `Built mission map: ${places} places, ${doc.allSolids().length} brushes, in ${ms} ms`, 6000);
   }
 
   // ---------- shell ----------
   dialog.append(
     h('div.modal-head', {}, h('b', {}, 'Mission creator'),
-      h('span.hint', {}, 'Sketch the mission’s shape on the field sheet, then build it with Apply mission.'), summary,
+      h('span.hint', {}, 'Sketch the mission’s shape on the field sheet, then Apply to build the layout map and place the mission on it.'), summary,
       h('button', { onclick: close, 'aria-label': 'Close' }, '✕')),
     bar,
     hint,

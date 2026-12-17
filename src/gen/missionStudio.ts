@@ -46,6 +46,14 @@ export interface StudioPlace {
   scoutPoints?: [number, number][];
   /** How many scout spots the current preset/Inspector asks for. */
   scoutPointGoal?: number;
+  /** Actual game units defending this objective (or the whole enemy group for an enemy place). */
+  enemyUnits?: LoadoutUnit[];
+  /** Units that arrive in waves for a multi-wave hold objective. */
+  waveUnits?: LoadoutUnit[];
+  /** Actual unit used as the destroy target for Destroy/Sabotage objectives. */
+  targetUnit?: string;
+  /** Actual unit escorted/protected for Escort objectives. */
+  escortUnit?: string;
   /** Guards before the mission's difficulty is applied. */
   guards: number;
   /** Seconds to hold, for a hold goal. */
@@ -298,6 +306,75 @@ export const presetOf = (beat: BeatKind, id?: string): BeatPreset => {
   return b.presets.find((p) => p.id === id) ?? b.presets[0];
 };
 
+const enemyPair = (enemy: StudioEnemy): { primary: string; secondary: string } =>
+  enemy === 'zombies' ? { primary: 'zombie', secondary: 'fastzombie' }
+  : enemy === 'mixed' ? { primary: 'combine', secondary: 'zombie' }
+  : { primary: 'combine', secondary: 'metropolice' };
+
+/** Real default enemy force for a mini-game beat, using the Lambda Wars unit catalog. */
+export function defaultEnemyRoster(beat: BeatKind, presetId: string | undefined, enemy: StudioEnemy = 'combine', legacyGuards = 0): LoadoutUnit[] {
+  const { primary, secondary } = enemyPair(enemy);
+  switch (beat) {
+    case 'clear': return presetId === 'target'
+      ? [{ unit: primary, count: 2 }, { unit: secondary, count: 1 }]
+      : [{ unit: primary, count: 3 }, { unit: secondary, count: 1 }];
+    case 'capture': return presetId === 'hold'
+      ? [{ unit: primary, count: 2 }, { unit: secondary, count: 1 }]
+      : [{ unit: secondary, count: 2 }];
+    case 'holdout': return [{ unit: primary, count: 3 }, { unit: secondary, count: 1 }];
+    case 'escort': return [{ unit: primary, count: 2 }, { unit: secondary, count: 1 }];
+    case 'scout': return presetId === 'silent' ? [{ unit: secondary, count: 1 }] : [];
+    case 'retrieve': return [{ unit: secondary, count: 1 }];
+    case 'sabotage': return [{ unit: primary, count: 2 }, { unit: secondary, count: 1 }];
+    case 'escape': return [{ unit: primary, count: 2 }];
+    default: return legacyGuards > 0 ? [{ unit: primary, count: legacyGuards }] : [];
+  }
+}
+
+export function defaultWaveRoster(beat: BeatKind, _presetId: string | undefined, enemy: StudioEnemy = 'combine'): LoadoutUnit[] {
+  if (beat !== 'holdout') return [];
+  const { primary, secondary } = enemyPair(enemy);
+  return [{ unit: primary, count: 4 }, { unit: secondary, count: 2 }];
+}
+
+export function defaultTargetUnit(beat: BeatKind, enemy: StudioEnemy = 'combine'): string {
+  if (enemy === 'zombies') return 'unit_poisonzombie';
+  if (beat === 'setpiece') return 'unit_strider';
+  if (enemy === 'mixed') return 'unit_hunter';
+  return 'unit_hunter';
+}
+
+export function defaultEscortUnit(requiresVehicle?: boolean): string {
+  return requiresVehicle ? 'unit_jeep' : 'rebel';
+}
+
+export function ensureEnemyRoster(s: StudioState, p: StudioPlace): LoadoutUnit[] {
+  if (!p.enemyUnits) {
+    const b = beatInfoFor(p).id;
+    p.enemyUnits = p.kind === 'goal'
+      ? defaultEnemyRoster(b, p.preset, s.enemy, Math.max(0, p.guards))
+      : [{ unit: enemyPair(s.enemy).primary, count: Math.max(1, p.guards || 4) }];
+    p.guards = p.enemyUnits.reduce((n, u) => n + u.count, 0);
+  }
+  return p.enemyUnits;
+}
+export function ensureWaveRoster(s: StudioState, p: StudioPlace): LoadoutUnit[] {
+  if (!p.waveUnits) p.waveUnits = defaultWaveRoster(beatInfoFor(p).id, p.preset, s.enemy);
+  return p.waveUnits;
+}
+export function ensureTargetUnit(s: StudioState, p: StudioPlace): string {
+  if (!p.targetUnit) p.targetUnit = defaultTargetUnit(beatInfoFor(p).id, s.enemy);
+  return p.targetUnit;
+}
+export function ensureEscortUnit(p: StudioPlace): string {
+  if (!p.escortUnit) p.escortUnit = defaultEscortUnit(p.requiresVehicle);
+  return p.escortUnit;
+}
+export function scaledUnits(s: StudioState, units: LoadoutUnit[]): LoadoutUnit[] {
+  const f = DIFFICULTY_INFO[s.difficulty]?.factor ?? 1;
+  return units.map((u) => ({ unit: u.unit, count: Math.max(0, Math.round(u.count * f)) })).filter((u) => u.count > 0);
+}
+
 /** Apply a beat preset to a place, updating its derived goal, guards, hold time and requirements. */
 export function applyPresetToPlace(s: StudioState, p: StudioPlace, beat: BeatKind, presetId?: string, keepRadius = false): void {
   const b = BEAT_INFO[beat];
@@ -309,6 +386,13 @@ export function applyPresetToPlace(s: StudioState, p: StudioPlace, beat: BeatKin
   p.hold = pr.hold ?? LENGTH_INFO[s.length].hold;
   if (!keepRadius) p.radius = pr.radius ?? b.radius;
   p.requiresVehicle = pr.requiresVehicle ? true : undefined;
+  if (BEAT_ORDER.includes(beat)) {
+    p.enemyUnits = defaultEnemyRoster(beat, pr.id, s.enemy);
+    p.waveUnits = defaultWaveRoster(beat, pr.id, s.enemy);
+    p.guards = p.enemyUnits.reduce((n, u) => n + u.count, 0);
+    if (p.goal === 'destroy') p.targetUnit = defaultTargetUnit(beat, s.enemy); else p.targetUnit = undefined;
+    if (p.goal === 'protect') p.escortUnit = defaultEscortUnit(p.requiresVehicle); else p.escortUnit = undefined;
+  }
   if (pr.scoutPoints) {
     p.scoutPointGoal = pr.scoutPoints;
     p.scoutPoints = (p.scoutPoints ?? []).slice(0, pr.scoutPoints);
@@ -348,6 +432,12 @@ export function beatCardLine(s: StudioState, p: StudioPlace): string {
   if (pr.label && !pl.includes(bl) && !bl.includes(pl)) parts.push(pr.label);
   if (p.requiresVehicle && !parts.some((x) => /jeep/i.test(x))) parts.push('Jeep');
   if (p.scoutPoints?.length) parts.push(`${p.scoutPoints.length} point${p.scoutPoints.length === 1 ? '' : 's'}`);
+  if (p.enemyUnits?.length) {
+    const active = p.enemyUnits.filter((u) => u.count > 0);
+    const total = active.reduce((n, u) => n + u.count, 0);
+    if (active.length === 1) parts.push(`${active[0].count}× ${loadoutUnitLabel(active[0].unit)}`);
+    else if (total > 0) parts.push(`${total} enemies`);
+  }
   if (p.optional) parts.push(`Optional${p.parent ? ` after ${s.places.find((q) => q.id === p.parent)?.name ?? ''}` : ''}`);
   if (parts.length === 1) return `${b.label} · ${b.subtitle}`;
   return parts.join(' · ');
@@ -517,7 +607,9 @@ export function moveRoutePlace(s: StudioState, id: string, delta: number): void 
 }
 
 export const effectiveGuards = (s: StudioState, p: StudioPlace): number =>
-  Math.max(0, Math.round(p.guards * DIFFICULTY_INFO[s.difficulty].factor));
+  p.enemyUnits?.length
+    ? scaledUnits(s, p.enemyUnits).reduce((n, u) => n + u.count, 0)
+    : Math.max(0, Math.round(p.guards * DIFFICULTY_INFO[s.difficulty].factor));
 
 export const objectiveText = (s: StudioState, p: StudioPlace): string => {
   if (p.kind === 'start') return 'Start here';
@@ -615,7 +707,12 @@ export function studioMission(s: StudioState, sketch?: Sketch): MissionGraph {
     if (p.goal === 'hold' && p.dialogue?.escalate?.trim()) messages.push({ text: p.dialogue.escalate.trim(), speaker });
     if (p.dialogue?.success?.trim()) messages.push({ text: p.dialogue.success.trim(), speaker });
     const actions: StageAction[] = [];
-    if (p.goal === 'hold') actions.push({ id: stageId(p) + '_enable', target: p.id + '_wave_1', input: 'Enable', param: '', delay: 0.5 });
+    if (p.goal === 'hold') {
+      const waves = Math.max(1, (p.waveUnits ?? []).filter((u) => u.count > 0).length);
+      for (let w = 0; w < waves; w++) {
+        actions.push({ id: stageId(p) + '_enable_' + w, target: p.id + '_wave_' + (w + 1), input: 'Enable', param: '', delay: 0.5 });
+      }
+    }
     const transitions: Stage['transitions'] = [
       { id: stageId(p) + '_t', condition: conditionFor(s, p, sketch), to: next, completes: true },
       ...(sidesByParent.get(p.id) ?? []).map((side) => ({
@@ -659,6 +756,11 @@ export function conditionFor(s: StudioState, p: StudioPlace, _sketch?: Sketch): 
       })),
     };
   }
+  const enemyTargets = p.enemyUnits ? p.enemyUnits.filter((u) => u.count > 0).map((_, i) => `${p.id}_guards_${i}`) : [];
+  if (enemyTargets.length && (p.kind === 'enemy' || p.goal === 'clear')) {
+    const conditions: Condition[] = enemyTargets.map((target) => ({ kind: 'destroy', target }));
+    return conditions.length === 1 ? conditions[0] : { kind: 'all', conditions };
+  }
   switch (p.goal) {
     case 'capture': return { kind: 'capture', target: p.id + '_flag', owner: '2' };
     case 'clear': return effectiveGuards(s, p) > 0 ? { kind: 'destroy', target: p.id + '_guards' } : reach;
@@ -686,6 +788,14 @@ export function studioMarkers(s: StudioState, sketch: Sketch): SketchMarker[] {
   const studio = { she_studio: 1 };
   const add = (kind: SketchMarker['kind'], at: Pt, params: Record<string, string | number | boolean>) =>
     out.push({ kind, ...cell(at[0], at[1]), params: { ...params, ...studio } });
+  const unitOwner = (unit: string): string => /zombie|fastzombie|poison|headcrab|antlion|zombieboss/i.test(unit) ? '1' : '3';
+  const markerKind = (unit: string): 'combine' | 'zombies' => unitOwner(unit) === '1' ? 'zombies' : 'combine';
+  const rosterMarkers = (p: StudioPlace, units: LoadoutUnit[], prefix: string, at: Pt) => {
+    scaledUnits(s, units).forEach((u, i) => {
+      const owner = unitOwner(u.unit);
+      add(markerKind(u.unit), at, { name: `${p.id}_${prefix}_${i}`, count: u.count, owner, unit: u.unit });
+    });
+  };
   let n = 0;
   for (const p of s.places) {
     const at: Pt = [p.x, p.y];
@@ -699,30 +809,47 @@ export function studioMarkers(s: StudioState, sketch: Sketch): SketchMarker[] {
       continue;
     }
     if (p.kind === 'enemy') {
-      add(unit.owner === '3' ? 'combine' : 'zombies', at, { name: p.id + '_guards', count: effectiveGuards(s, p), owner: unit.owner, unit: unit.unit });
+      if (p.enemyUnits?.length) rosterMarkers(p, p.enemyUnits, 'guards', at);
+      else add(unit.owner === '3' ? 'combine' : 'zombies', at, { name: p.id + '_guards', count: effectiveGuards(s, p), owner: unit.owner, unit: unit.unit });
       continue;
     }
     if (p.goal === 'capture') {
       add('capture_point', at, { name: p.id + '_flag', radius: p.radius, owner: '0', time: 15 });
     }
     if (p.goal === 'destroy') {
-      add(unit.owner === '3' ? 'combine' : 'zombies', at, { name: p.id + '_target', count: 1, owner: unit.owner, unit: unit.unit });
+      const tUnit = p.targetUnit ?? unit.unit;
+      add(markerKind(tUnit), at, { name: p.id + '_target', count: 1, owner: unitOwner(tUnit), unit: tUnit });
     }
     if (p.goal === 'protect') {
-      add('rebels', at, { name: p.id + '_vip', count: 1, owner: '2', unit: 'rebel' });
+      add('rebels', at, { name: p.id + '_vip', count: 1, owner: '2', unit: p.escortUnit ?? defaultEscortUnit(p.requiresVehicle) });
     }
-    const guards = effectiveGuards(s, p);
-    if (guards > 0) {
+    if (p.enemyUnits?.length) {
       const away: Pt = [p.x + p.radius * 0.38, p.y - p.radius * 0.22];
-      add(unit.owner === '3' ? 'combine' : 'zombies', away, { name: p.id + '_guards', count: guards, owner: unit.owner, unit: unit.unit });
+      rosterMarkers(p, p.enemyUnits, 'guards', away);
+    } else {
+      const guards = effectiveGuards(s, p);
+      if (guards > 0) {
+        const away: Pt = [p.x + p.radius * 0.38, p.y - p.radius * 0.22];
+        add(unit.owner === '3' ? 'combine' : 'zombies', away, { name: p.id + '_guards', count: guards, owner: unit.owner, unit: unit.unit });
+      }
     }
     if (p.goal === 'hold') {
       const from: Pt = [p.x - p.radius * 0.9, p.y];
-      const count = Math.max(4, effectiveGuards(s, p) * 2);
-      add('combine_wave', from, {
-        name: p.id + '_wave_1', unit: unit.unit, count, live: Math.max(2, Math.round(count / 2)), freq: 4,
-        owner: unit.owner, goal: Math.round(p.x - from[0]), goaly: Math.round(p.y - from[1]), disabled: true,
-      });
+      if (p.waveUnits?.length) {
+        scaledUnits(s, p.waveUnits).forEach((u, i) => {
+          const count = u.count;
+          add('combine_wave', from, {
+            name: `${p.id}_wave_${i + 1}`, unit: u.unit, count, live: Math.max(2, Math.round(count / 2)), freq: 4,
+            owner: unitOwner(u.unit), goal: Math.round(p.x - from[0]), goaly: Math.round(p.y - from[1]), disabled: true,
+          });
+        });
+      } else {
+        const count = Math.max(4, effectiveGuards(s, p) * 2);
+        add('combine_wave', from, {
+          name: p.id + '_wave_1', unit: unit.unit, count, live: Math.max(2, Math.round(count / 2)), freq: 4,
+          owner: unit.owner, goal: Math.round(p.x - from[0]), goaly: Math.round(p.y - from[1]), disabled: true,
+        });
+      }
     }
     if (p.stamp === 'outpost' || p.stamp === 'compound') add('scrap', [p.x - p.radius * 0.3, p.y + p.radius * 0.3], {});
   }

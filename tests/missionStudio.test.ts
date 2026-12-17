@@ -218,6 +218,34 @@ describe('minimal mission studio', () => {
     expect(p2.goal).toBe('destroy');
   });
 
+  it('supports per-objective enemy/wave rosters with real unit targets', () => {
+    const s = emptyStudio();
+    place(s, 'start', -2000, 0);
+    const clear = addPlace(s, 'goal', [0, 0], BEAT_INFO.clear.goal, undefined, 'clear');
+    expect(clear.enemyUnits?.length).toBe(2);
+    expect(clear.guards).toBe(4);
+    const cond = conditionFor(s, clear);
+    expect(cond.kind).toBe('all');
+    if (cond.kind === 'all') {
+      expect(cond.conditions.map((c) => c.kind === 'destroy' ? c.target : '')).toEqual([clear.id + '_guards_0', clear.id + '_guards_1']);
+    }
+    const markers = studioMarkers(s, emptySketch(64, 64, 'rural'));
+    expect(markers.some((m) => m.params?.name === clear.id + '_guards_0' && m.params?.unit === 'combine')).toBe(true);
+    expect(markers.some((m) => m.params?.name === clear.id + '_guards_1')).toBe(true);
+    clear.enemyUnits = [{ unit: 'unit_hunter', count: 1 }];
+    clear.guards = 1;
+    expect(effectiveGuards(s, clear)).toBe(1);
+    const hold = addPlace(s, 'goal', [1000, 0], BEAT_INFO.holdout.goal, undefined, 'holdout');
+    expect(hold.waveUnits?.length).toBe(2);
+    place(s, 'exit', 2000, 0);
+    const g = studioMission(s);
+    const holdStage = g.stages.find((st) => st.id === 's_' + hold.id)!;
+    expect(holdStage.actions.map((a) => a.target)).toEqual([hold.id + '_wave_1', hold.id + '_wave_2']);
+    const allMarkers = studioMarkers(s, emptySketch(64, 64, 'rural'));
+    expect(allMarkers.some((m) => m.params?.name === hold.id + '_wave_1' && m.params?.unit === 'combine')).toBe(true);
+    expect(allMarkers.some((m) => m.params?.name === hold.id + '_wave_2')).toBe(true);
+  });
+
   it('Start roster uses actual game units and feeds the start marker squad', () => {
     const s = emptyStudio();
     setLoadout(s, [{ unit: 'unit_rebel_scout', count: 2 }, { unit: 'unit_jeep', count: 1 }], 150);
