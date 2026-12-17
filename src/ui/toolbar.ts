@@ -1,7 +1,7 @@
 import type { Editor } from '../editor.ts';
 import type { ToolName } from '../edit/tools.ts';
 import { copySelection, deleteSelection, duplicateSelection, pasteClipboard, rotateEntities, tieToEntity } from '../edit/actions.ts';
-import { isTyping } from '../render/cameraControls.ts';
+import { isFlightKey, isTyping } from '../render/cameraControls.ts';
 import { deletePoi, duplicatePoi, selectedPois, turnPoi } from '../gen/poi/action.ts';
 import { deleteBlock, duplicateBlock, selectedBlocks, turnBlock } from '../gen/buildingAction.ts';
 import { deleteRooms, selectedRooms } from '../gen/rooms/action.ts';
@@ -29,9 +29,6 @@ const TOOLS: { name: ToolName; icon: string; short: string; label: string; key: 
 ];
 /** Grid sizes in Hammer units: [ and ] step through them, the status bar lists them. */
 export const GRIDS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
-/** Keys that fly the camera while the right mouse button is held (and are shortcuts otherwise). */
-const FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'Space']);
-
 /** Left tool palette, grid size, undo/redo, and the global keyboard shortcuts. */
 export function setToolButtons(editor: Editor, name: ToolName): void {
   editor.tools.set(name);
@@ -152,7 +149,7 @@ export function mountToolbar(editor: Editor, bar: HTMLElement, hooks: { hoverPoi
     if (isTyping(e)) return;
     const ctrl = e.ctrlKey || e.metaKey;
     // While the right mouse button is held these keys fly the camera, as in Unity.
-    if (!ctrl && FLY_KEYS.has(e.code) && (editor.controls.isLooking || editor.topView.panning)) return;
+    if (!ctrl && isFlightKey(e) && (editor.controls.isLooking || editor.topView.panning)) return;
     // Shift+Z maximises a quad pane (quadView.ts).
     if (!ctrl && e.shiftKey && e.code === 'KeyZ') return;
     const k = e.key.toLowerCase();

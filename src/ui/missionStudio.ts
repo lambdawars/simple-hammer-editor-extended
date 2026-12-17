@@ -36,6 +36,7 @@ import { LOOKS as SHEET_LOOKS, drawLayout, layoutShapes, type Look as SheetLook 
 import { layoutPictogram } from '../layout/looks.ts';
 import { BACKDROPS, type Backdrop } from '../gen/skybox3d.ts';
 import { HologramView } from '../minimap/hologram.ts';
+import { isFlightKey } from '../render/cameraControls.ts';
 import { h, toast } from './dom.ts';
 
 type Tool = 'draw' | 'brush' | 'erase' | 'move';
@@ -154,7 +155,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   const side = h('div.layout-side.ms-side');
   const holoPane = h('div.ms-right-pane.ms-holo-pane');
   const inspectorPane = h('div.ms-right-pane.ms-inspector-pane');
-  const rightTab3d = h('button', { onclick: () => setRightTab('3d'), title: '3D hologram preview' }, '3D');
+  const rightTab3d = h('button', { onclick: () => setRightTab('3d'), title: '3D preview: right-drag look, WASD fly, E/Q up/down, wheel zoom (double-click resets)' }, '3D');
   const rightTabInsp = h('button', { onclick: () => setRightTab('inspector'), title: 'Objective and mission details' }, 'Inspector');
   const rightTabs = h('div.ms-right-tabs', {}, rightTab3d, rightTabInsp, h('span', { style: { flex: '1' } }),
     h('button', { onclick: () => view?.home(), title: 'Reset the 3D view' }, '⌖'));
@@ -216,8 +217,9 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   function ensureHolo(): void {
     if (!view) {
       try {
-        view = new HologramView();
+        view = new HologramView(960, 540, { fly: true });
         view.canvas.className = 'mm-holo';
+        view.canvas.title = '3D preview: right-drag look · WASD fly · E/Q up/down · wheel zoom · double-click reset';
         holoPane.replaceChildren(view.canvas);
       } catch {
         view = null;
@@ -1546,6 +1548,13 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
         e.preventDefault();
         e.stopPropagation();
       }
+      return;
+    }
+    // While the right mouse button is held over the 3D preview, WASD/E/Q/Space/arrows fly that preview.
+    if (view?.isLooking && isFlightKey(e)) {
+      view.keyDown(e);
+      e.preventDefault();
+      e.stopPropagation();
       return;
     }
     e.stopPropagation();

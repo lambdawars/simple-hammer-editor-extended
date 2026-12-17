@@ -112,7 +112,7 @@ export class Editor {
 
     this.camera = new PerspectiveCamera(70, 1, 4, 60000);
     this.camera.position.set(-1500, -1500, 1500);
-    this.controls = new CameraControls(this.camera, this.renderer.domElement);
+    this.controls = new CameraControls(this.camera, this.renderer.domElement, container);
     this.controls.pick = (ndc) => this.pickBrush(ndc)?.point ?? null;
     this.topView = new TopView(this.renderer.domElement);
     this.quad = new QuadView(this);

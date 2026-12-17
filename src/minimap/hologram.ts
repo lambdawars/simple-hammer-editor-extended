@@ -10,6 +10,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { openWater, type MapShapes } from './mapShapes.ts';
 import { tableGroup } from './tableHologram.ts';
+import { CameraControls } from '../render/cameraControls.ts';
 
 export type Palette = 'teal' | 'amber';
 const PALETTES: Record<Palette, { back: number; line: number; fill: number; road: number; water: number; zone: number }> = {
@@ -167,32 +168,62 @@ export class HologramView {
   private renderer = new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   private scene = new Scene();
   private camera = new PerspectiveCamera(38, 16 / 9, 16, 200000);
-  private controls: OrbitControls;
+  private controls: OrbitControls | null = null;
+  private flight: CameraControls | null = null;
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
   private group: Group | null = null;
   private frame = 0;
+  private lastTime = 0;
   private span = 8192;
   /** Whether the user has turned or zoomed it: until then it keeps framing the whole map. */
   private handled = false;
+  private width: number;
+  private height: number;
 
-  constructor(private width = 960, private height = 540) {
+  /** `fly`: free-camera controls like the editor viewport (right-drag look, WASD fly, wheel dolly). */
+  constructor(width = 960, height = 540, opts: { fly?: boolean } = {}) {
+    this.width = width;
+    this.height = height;
     this.canvas = this.renderer.domElement;
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(width, height, false);
     this.camera.up.set(0, 0, 1);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.controls = new OrbitControls(this.camera, this.canvas);
-    this.controls.enableDamping = true;
-    this.controls.maxPolarAngle = Math.PI * 0.47;
-    this.controls.addEventListener('start', () => { this.handled = true; });
+    if (opts.fly) {
+      const flight = new CameraControls(this.camera, this.canvas);
+      flight.speed = 900;
+      flight.pick = () => this.camera.position.clone().addScaledVector(flight.forward(), Math.max(this.span, 2048) * 1.1);
+      flight.onChange = () => { this.handled = true; };
+      this.flight = flight;
+    } else {
+      const orbit = new OrbitControls(this.camera, this.canvas);
+      orbit.enableDamping = true;
+      orbit.maxPolarAngle = Math.PI * 0.47;
+      orbit.addEventListener('start', () => { this.handled = true; });
+      this.controls = orbit;
+    }
     this.canvas.addEventListener('dblclick', () => this.home());
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(new Vector2(width, height), 0.42, 0.3, 0.22);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
+  }
+
+  /** Right mouse button is held in a fly view. */
+  get isLooking(): boolean {
+    return !!this.flight?.isLooking;
+  }
+
+  /** Forward a flight key from a dialog that captures keyboard events. */
+  keyDown(e: KeyboardEvent): void {
+    this.flight?.press(e);
+  }
+
+  keyUp(e: KeyboardEvent): void {
+    this.flight?.release(e);
   }
 
   show(m: MapShapes, o: HologramOptions): void {
@@ -204,8 +235,12 @@ export class HologramView {
     this.scene.add(this.group);
     this.scene.background = new Color(PALETTES[o.palette].back);
     this.span = Math.max(m.bounds.x1 - m.bounds.x0, m.bounds.y1 - m.bounds.y0);
-    this.controls.autoRotate = o.spin;
-    this.controls.autoRotateSpeed = 0.6;
+    if (this.controls) {
+      this.controls.autoRotate = o.spin;
+      this.controls.autoRotateSpeed = 0.6;
+    } else if (this.flight) {
+      this.flight.speed = Math.max(500, this.span * 0.2);
+    }
     if (first) this.home();
   }
 
@@ -229,6 +264,14 @@ export class HologramView {
     const half = this.span * 0.54, fit = Math.tan((this.camera.fov * Math.PI) / 360);
     const d = Math.max(half / (fit * this.camera.aspect), (half * Math.sin(TILT)) / fit) + half * Math.cos(TILT);
     const aim = -this.span * 0.02;
+    if (this.flight) {
+      this.camera.position.set(0, aim - d * Math.cos(TILT), d * Math.sin(TILT));
+      this.flight.lookAt(new Vector3(0, aim, 0));
+      this.flight.speed = Math.max(500, this.span * 0.2);
+      this.handled = false;
+      return;
+    }
+    if (!this.controls) return;
     // (A turn still coasting is spent first, or it would carry on from the view put back.)
     this.controls.enableDamping = false;
     this.controls.update();
@@ -238,9 +281,20 @@ export class HologramView {
     this.controls.enableDamping = true;
   }
 
+  private tick = () => {
+    this.frame = requestAnimationFrame(this.tick);
+    const now = performance.now();
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+    if (this.flight) this.flight.update(dt);
+    else this.controls?.update();
+    this.composer.render();
+  };
+
   start(): void {
-    const tick = () => { this.frame = requestAnimationFrame(tick); this.controls.update(); this.composer.render(); };
-    if (!this.frame) tick();
+    if (this.frame) return;
+    this.lastTime = performance.now();
+    this.frame = requestAnimationFrame(this.tick);
   }
 
   stop(): void {
@@ -273,7 +327,8 @@ export class HologramView {
   dispose(): void {
     this.stop();
     this.clear();
-    this.controls.dispose();
+    this.controls?.dispose();
+    this.flight?.dispose();
     this.composer.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();

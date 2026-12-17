@@ -10,6 +10,8 @@ import { PerspectiveCamera, Vector3, Raycaster, Vector2, Box3 } from 'three';
 export class CameraControls {
   readonly camera: PerspectiveCamera;
   private dom: HTMLElement;
+  /** Where right-button looking starts: the canvas, or a viewport that also contains its overlays. */
+  private root: HTMLElement;
   enabled = true;
   yaw = 0;
   pitch = -0.6;
@@ -25,23 +27,19 @@ export class CameraControls {
   rect: () => DOMRect = () => this.dom.getBoundingClientRect();
   onChange: () => void = () => {};
 
-  constructor(camera: PerspectiveCamera, dom: HTMLElement) {
+  constructor(camera: PerspectiveCamera, dom: HTMLElement, root: HTMLElement = dom) {
     this.camera = camera;
     this.dom = dom;
+    this.root = root;
     camera.up.set(0, 0, 1);
-    dom.addEventListener('contextmenu', (e) => e.preventDefault());
-    dom.addEventListener('pointerdown', this.onDown);
+    root.addEventListener('contextmenu', this.onContext);
+    root.addEventListener('pointerdown', this.onDown);
     window.addEventListener('pointermove', this.onMove);
     window.addEventListener('pointerup', this.onUp);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
-    window.addEventListener('keydown', (e) => {
-      if (isTyping(e) || e.ctrlKey || e.metaKey) return;
-      this.keys.add(e.code);
-      // Shift pressed during a look drag (to fly faster) would open Firefox's menu on release.
-      if (e.key === 'Shift' && this.mode === 'look') lockForShiftDrag(this.dom);
-    });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
     this.apply();
   }
 
@@ -52,6 +50,30 @@ export class CameraControls {
   /** The right mouse button is held: the letter keys fly instead of acting as shortcuts. */
   get isLooking(): boolean {
     return this.mode === 'look';
+  }
+
+  /** Adds a held flight key (used by dialogs that capture the keyboard before it reaches the window). */
+  press(e: KeyboardEvent): void {
+    for (const code of flightCodes(e)) this.keys.add(code);
+    if (e.key === 'Shift' && this.mode === 'look') lockForShiftDrag(this.dom);
+  }
+
+  /** Releases a held flight key. */
+  release(e: KeyboardEvent): void {
+    for (const code of flightCodes(e)) this.keys.delete(code);
+  }
+
+  dispose(): void {
+    this.root.removeEventListener('contextmenu', this.onContext);
+    this.root.removeEventListener('pointerdown', this.onDown);
+    window.removeEventListener('pointermove', this.onMove);
+    window.removeEventListener('pointerup', this.onUp);
+    this.dom.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    this.keys.clear();
+    this.mode = 'none';
   }
 
   forward(): Vector3 {
@@ -87,8 +109,23 @@ export class CameraControls {
     return new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   }
 
+  private onContext = (e: Event) => {
+    if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select')) return;
+    e.preventDefault();
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    if (isTyping(e) || e.ctrlKey || e.metaKey) return;
+    this.press(e);
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => this.release(e);
+
+  private onBlur = () => this.keys.clear();
+
   private onDown = (e: PointerEvent) => {
     if (!this.enabled) return;
+    if (this.root !== this.dom && (e.target as HTMLElement | null)?.closest?.('input, textarea, select, button, a, .mission-vp')) return;
     // The preventDefault below keeps focus where it was, so a form field used last would keep the keyboard
     // and the fly keys would be ignored until a left click.
     const focused = document.activeElement as HTMLElement | null;
@@ -103,7 +140,7 @@ export class CameraControls {
     } else return;
     e.preventDefault();
     this.last.set(e.clientX, e.clientY);
-    this.dom.setPointerCapture(e.pointerId);
+    try { this.dom.setPointerCapture(e.pointerId); } catch { /* the pointer may be gone already */ }
     if (this.mode === 'look' && e.shiftKey) lockForShiftDrag(this.dom);
   };
 
@@ -164,6 +201,24 @@ export class CameraControls {
     this.apply();
     return true;
   }
+}
+
+/** Flight key codes for an event: the physical code and the key's letter (covers keyboard layouts and IMEs). */
+function flightCodes(e: KeyboardEvent): string[] {
+  const out = new Set<string>();
+  if (e.code) out.add(e.code);
+  const k = e.key;
+  if (k === 'Shift') out.add('ShiftLeft');
+  else if (k === ' ' || k === 'Spacebar') out.add('Space');
+  else if (k.startsWith('Arrow')) out.add(k);
+  else if (k.length === 1) out.add('Key' + k.toUpperCase());
+  return [...out];
+}
+
+/** Whether the key is one of the flight keys (WASD/Q/E/Space/arrows/Shift). */
+export function isFlightKey(e: KeyboardEvent): boolean {
+  if (e.ctrlKey || e.metaKey) return false;
+  return flightCodes(e).some((c) => c === 'KeyW' || c === 'KeyA' || c === 'KeyS' || c === 'KeyD' || c === 'KeyQ' || c === 'KeyE' || c === 'Space' || c.startsWith('Arrow') || c === 'ShiftLeft' || c === 'ShiftRight');
 }
 
 let unlockTimer = 0;
