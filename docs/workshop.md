@@ -13,7 +13,7 @@ separate from the editor's own building generators and changes none of them.
 
 After the game's own maps (village, woodland, abandoned, metro):
 
-- Walls 16 thick and 192 high with black tops, as where a roof is cut away; textured differently outside and inside; corners are mitred at 45°.
+- Walls 16 thick and 128 high (one storey, `HEIGHT` in `src/workshop/design.ts`) with black tops, as where a roof is cut away; textured differently outside and inside, with one tile of the 512 pixel texture spanning the wall's whole height so that it never repeats up the wall (the same scale along it); corners are mitred at 45°.
 - An unseen ceiling level with the wall tops, up to the walls' inner faces (`toolsblocklight`, `toolsblock_los`, `toolsclip`), so that the inside is shaded and
   nothing is shot or seen into from above.
 - Lamps inside, a few large rooms with wide ways through, at least a way in at the front and at the back.

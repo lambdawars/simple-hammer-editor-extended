@@ -2,8 +2,11 @@
  * The sheet in the manner of the maps the rebels pin up: a painted poster (hatched ground you cannot cross, black
  * pictures of what stands there, red marker) and a grey survey sheet (contour lines, thin roads, red lambdas).
  */
-import { CLEAR, ZONE, across, areaAt, hash, type Fill, type Layout, type Point, type XY } from './model.ts';
+import { CLEAR, ZONE, areaAt, hash, type Fill, type Layout, type Point, type XY } from './model.ts';
 import { outline, type Building, type Grown, type Mark } from './fill.ts';
+import { drawBeyond } from './beyond.ts';
+import { RUIN_WALLS, planHouse } from './interiors.ts';
+import { makeRelief } from './relief.ts';
 import { borders, clipTo, ringsPath, stroke, walls, type Ctx, type To, type WallInk } from './pen.ts';
 
 type Look = (c: Ctx, l: Layout, grown: Grown, marked: () => void, small: boolean) => void;
@@ -90,7 +93,7 @@ function ringed(c: Ctx, x: number, y: number, r: number, width: number, colour: 
 
 /** The points with their names: what a capture point stands in says what it is called. */
 const NAMES: Record<Fill, string> = {
-  none: 'Outpost', houses: 'Hamlet', blocks: 'Compound', sheds: 'Works', ruins: 'Ruins', woods: 'Woods', fields: 'Farm', square: 'Square', water: 'Dock', open: 'Post',
+  none: 'Outpost', houses: 'Hamlet', blocks: 'Compound', sheds: 'Works', ruins: 'Ruins', woods: 'Woods', fields: 'Farm', square: 'Square', water: 'Dock', open: 'Post', outside: 'Outpost',
 };
 function named(l: Layout): { p: Point; name: string; fill: Fill }[] {
   const flags = l.points.filter((p) => p.kind === 'capture'), mid = l.size / 8;
@@ -127,7 +130,7 @@ function crossable(l: Layout, grown: Grown): XY[][] {
   let rings = grounds.get(grown);
   if (!rings) {
     const fill = new Map(l.areas.map((a) => [a.id, a.fill]));
-    rings = outline(l, (k) => l.cells[k] !== 0 && fill.get(l.cells[k]) !== 'woods');
+    rings = outline(l, (k) => l.cells[k] !== 0 && fill.get(l.cells[k]) !== 'woods' && fill.get(l.cells[k]) !== 'outside');
     grounds.set(grown, rings);
   }
   return rings;
@@ -157,38 +160,44 @@ function posterMark(c: Ctx, m: Mark, to: To, k: number, u: number): void {
   }
 }
 
-/** A building as a solid dark shape seen from above, with the ridge of its roof picked out. */
-function silhouette(c: Ctx, b: Building, to: To, k: number, u: number): void {
-  const [x, y] = to(b.x, b.y), w = b.w * k, d = b.d * k, lot = (n: number) => hash(Math.round(b.x), Math.round(b.y), n);
+/** A building as its plan, in the poster's black ink on pale ground. */
+function silhouette(c: Ctx, l: Layout, b: Building, to: To, k: number, u: number): void {
+  const [x, y] = to(b.x, b.y);
   c.save(); c.translate(x, y); c.rotate(-b.angle);
-  c.lineCap = 'butt'; c.lineJoin = 'miter';
-  c.strokeStyle = P.ink;
+  floorPlan(c, l, b, k, u, P.ink, b.look === 'ruin' ? 'rgba(51,36,26,0.14)' : 'rgba(237,226,180,0.92)');
+  const w = b.w * k, d = b.d * k;
+  if (b.look === 'compound') { c.strokeStyle = P.ink; c.lineWidth = 2 * u; c.strokeRect(-w / 2 - 5 * u, -d / 2 - 5 * u, w + 10 * u, d + 10 * u); }
+  c.restore();
+}
+
+/**
+ * A building as a plan seen from above: its walls drawn as lines of the workshop's plan (outer walls and inner ones) with
+ * the doorways simply left open, over a light floor. Seen in the building's own frame: the caller has moved and turned
+ * the canvas to its middle. A ruin is its two stretches of wall; what lies between them is the way in.
+ */
+function floorPlan(c: Ctx, l: Layout, b: Building, k: number, u: number, ink: string, floor: string): void {
+  const w = b.w * k, d = b.d * k, t = Math.max(4.6 * u, 26 * k);
+  c.save();
+  c.lineJoin = 'miter'; c.lineCap = 'butt'; c.strokeStyle = ink;
+  c.fillStyle = floor; c.fillRect(-w / 2, -d / 2, w, d);
+  const inside = areaAt(l, b.x, b.y).inside ?? 'mixed';
   if (b.look === 'ruin') {
-    // What is left of the walls, and rubble.
-    c.fillStyle = 'rgba(51,36,26,0.22)'; c.fillRect(-w / 2, -d / 2, w, d);
-    c.lineWidth = 5 * u;
-    c.beginPath();
-    c.moveTo(-w / 2, d * 0.1); c.lineTo(-w / 2, -d / 2); c.lineTo(-w / 2 + w * (0.4 + lot(1) * 0.3), -d / 2);
-    c.moveTo(w / 2, -d * 0.1); c.lineTo(w / 2, d / 2); c.lineTo(w / 2 - w * (0.3 + lot(2) * 0.3), d / 2);
-    c.stroke();
-    c.fillStyle = P.ink;
-    for (let i = 0; i < 12; i++) c.fillRect((lot(i + 20) - 0.5) * w * 0.9, (lot(i + 40) - 0.5) * d * 0.9, 3.5 * u, 3.5 * u);
+    const rw = Math.round(b.w / 16) * 16 * k, rd = Math.round(b.d / 16) * 16 * k;
+    c.lineWidth = t;
+    for (const run of RUIN_WALLS) { c.beginPath(); run.forEach(([su, sv], i) => (i ? c.lineTo(su * rw, -sv * rd) : c.moveTo(su * rw, -sv * rd))); c.stroke(); }
+  } else if (inside === 'detailed') {
+    c.lineWidth = t; c.strokeRect(-w / 2 + t / 2, -d / 2 + t / 2, w - t, d - t);
   } else {
-    c.fillStyle = P.ink; c.fillRect(-w / 2, -d / 2, w, d);
-    c.strokeStyle = 'rgba(233,220,171,0.8)'; c.lineWidth = 1.4 * u;
-    c.beginPath();
-    if (b.look === 'shed') {
-      // A saw-toothed roof.
-      for (let i = 1; i < 6; i++) { c.moveTo(-w / 2 + (w * i) / 6, -d / 2 + 3 * u); c.lineTo(-w / 2 + (w * i) / 6, d / 2 - 3 * u); }
-    } else {
-      // A ridge with hips to the corners.
-      const hip = Math.min(w, d) / 2;
-      c.moveTo(-w / 2, -d / 2); c.lineTo(-w / 2 + hip, 0); c.lineTo(-w / 2, d / 2);
-      c.moveTo(-w / 2 + hip, 0); c.lineTo(w / 2 - hip, 0);
-      c.moveTo(w / 2, -d / 2); c.lineTo(w / 2 - hip, 0); c.lineTo(w / 2, d / 2);
+    // (Plan coordinates run up the page; the canvas runs down it.)
+    for (const wall of planHouse(b, inside).walls) {
+      const dx = wall.b[0] - wall.a[0], dy = wall.b[1] - wall.a[1], len = Math.hypot(dx, dy) || 1;
+      const at = (q: number): [number, number] => [(wall.a[0] + (dx / len) * q) * k, -(wall.a[1] + (dy / len) * q) * k];
+      c.lineWidth = wall.outer ? t : t * 0.7;
+      let from = 0;
+      const stroke = (p: number, q: number) => { if (q - p < 1) return; const [x0, y0] = at(p), [x1, y1] = at(q); c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); };
+      for (const o of [...wall.openings].filter((o) => o.z0 === 0).sort((p, q) => p.from - q.from)) { stroke(from, o.from); from = o.to; }
+      stroke(from, len);
     }
-    c.stroke();
-    if (b.look === 'compound') { c.strokeStyle = P.ink; c.lineWidth = 2 * u; c.strokeRect(-w / 2 - 5 * u, -d / 2 - 5 * u, w + 10 * u, d + 10 * u); }
   }
   c.restore();
 }
@@ -282,7 +291,9 @@ export const poster: Look = (c, l, grown, marked, small) => {
     for (const m of patch.marks) posterMark(c, m, to, k, u);
     c.restore();
   }
-  borders(l, grown, (run, patch) => { if (patch.area.fill !== 'water' && patch.area.fill !== 'woods') stroke(c, run, to, 1.3 * u, 'rgba(74,42,22,0.4)', 0, 0, false, [3 * u, 7 * u]); });
+  c.drawImage(contours(l, grown, s, 'rgba(110,56,24,0.5)'), 0, 0);
+  drawBeyond(c, l, grown, 'poster', to, k, u);
+  borders(l, grown, (run, patch) => { if (patch.area.fill !== 'water' && patch.area.fill !== 'woods' && patch.area.fill !== 'outside') stroke(c, run, to, 1.3 * u, 'rgba(74,42,22,0.4)', 0, 0, false, [3 * u, 7 * u]); });
 
   const laid = grown.roads.filter((r) => r.kind !== 'none');
   c.lineCap = c.lineJoin = 'round';
@@ -299,7 +310,7 @@ export const poster: Look = (c, l, grown, marked, small) => {
   }
   marked();
   walls(c, grown.walls, to, u, POSTER_WALLS);
-  for (const b of grown.buildings) silhouette(c, b, to, k, u);
+  for (const b of grown.buildings) silhouette(c, l, b, to, k, u);
   for (const t of grown.rounds) {
     const [x, y] = to(t.x, t.y), size = (t.r * k) / 20;
     c.save(); c.translate(x, y); c.scale(size, size); pictogram(c, t.monument ? 'monument' : 'tank'); c.restore();
@@ -360,48 +371,28 @@ const S = { paper: '#dddcd5', water: '#a3a49d', line: '#34332f', contour: 'rgba(
 const SURVEY_WALLS: WallInk = { ink: '#262521', margin: 'rgba(225,224,216,0.85)', barrier: '#77736a' };
 
 /** Smooth noise, 0 to 1. */
-function noise(x: number, y: number, salt: number): number {
-  const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j, ease = (t: number) => t * t * (3 - 2 * t);
-  const at = (a: number, b: number) => hash(a, b, salt), mix = (a: number, b: number, t: number) => a + (b - a) * t;
-  return mix(mix(at(i, j), at(i + 1, j), ease(fx)), mix(at(i, j + 1), at(i + 1, j + 1), ease(fx)), ease(fy));
-}
 
-/** The lie of the land as contour lines: it rises from the water, and into the woods. Once for each filling. */
-const hills = new WeakMap<Grown, HTMLCanvasElement>();
-function contours(l: Layout, grown: Grown, s: number): HTMLCanvasElement {
-  let out = hills.get(grown);
-  if (out && out.width === s) return out;
-  const n = across(l), fill = new Map(l.areas.map((a) => [a.id, a.fill]));
-  // How far each cell is from water, and how wooded it is, evened out.
-  const far = new Float32Array(n * n).fill(30), wood = new Float32Array(n * n);
-  const queue: number[] = [];
-  l.cells.forEach((id, k) => { if (fill.get(id) === 'water') { far[k] = 0; queue.push(k); } if (fill.get(id) === 'woods') wood[k] = 1; });
-  for (let q = 0; q < queue.length; q++) {
-    const k = queue[q];
-    for (const m of [k % n ? k - 1 : -1, k % n < n - 1 ? k + 1 : -1, k - n, k + n]) if (m >= 0 && m < n * n && far[m] > far[k] + 1) { far[m] = far[k] + 1; queue.push(m); }
-  }
-  const even = (a: Float32Array) => {
-    const b = new Float32Array(n * n);
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-      let sum = 0, count = 0;
-      for (let v = -3; v <= 3; v++) for (let w = -3; w <= 3; w++) if (i + w >= 0 && i + w < n && j + v >= 0 && j + v < n) { sum += a[(j + v) * n + i + w]; count++; }
-      b[j * n + i] = sum / count;
-    }
-    return b;
-  };
-  const rise = even(far), high = even(wood);
+/** The lie of the land as contour lines, from the real heights (see relief.ts). Once for each filling and ink. */
+const hills = new WeakMap<Grown, Map<string, HTMLCanvasElement>>();
+function contours(l: Layout, grown: Grown, s: number, ink: string): HTMLCanvasElement {
+  const key = `${s}${ink}`, cache = hills.get(grown) ?? hills.set(grown, new Map()).get(grown)!;
+  let out = cache.get(key);
+  if (out) return out;
+  const relief = makeRelief(l, grown);
   const G = 160, height = new Float32Array((G + 1) * (G + 1));
+  let top = 0;
   for (let j = 0; j <= G; j++) for (let i = 0; i <= G; i++) {
-    const k = Math.min(n - 1, ((j / G) * n) | 0) * n + Math.min(n - 1, ((i / G) * n) | 0);
-    const x = (i / G) * (l.size / 2400), y = (j / G) * (l.size / 2400);
-    height[j * (G + 1) + i] = Math.min(rise[k], 14) / 26 + high[k] * 0.3 + noise(x, y, 41) * 0.75 + noise(x * 2.6, y * 2.6, 43) * 0.22;
+    const v = relief.at((i / G - 0.5) * l.size, (j / G - 0.5) * l.size);
+    height[j * (G + 1) + i] = v;
+    top = Math.max(top, v);
   }
   out = document.createElement('canvas');
   out.width = out.height = s;
   const c = out.getContext('2d')!, step = s / G, u = s / 1024;
-  c.strokeStyle = S.contour; c.lineCap = 'round';
-  let level = 0;
-  for (let h = 0.12; h < 1.9; h += 0.085, level++) {
+  c.strokeStyle = ink; c.lineCap = 'round';
+  // A line every 64 units of height, every fifth one heavier.
+  for (let level = 1; level * 64 < top; level++) {
+    const h = level * 64;
     c.lineWidth = (level % 5 ? 1 : 2) * u;
     c.beginPath();
     for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
@@ -417,7 +408,7 @@ function contours(l: Layout, grown: Grown, s: number): HTMLCanvasElement {
     }
     c.stroke();
   }
-  hills.set(grown, out);
+  cache.set(key, out);
   return out;
 }
 
@@ -441,7 +432,7 @@ function surveyMark(c: Ctx, m: Mark, to: To, k: number, u: number): void {
 export const survey: Look = (c, l, grown, marked, small) => {
   const { s, k, u, to } = frameOf(c, l);
   c.drawImage(paper(s, S.paper, '96,94,86', 'survey'), 0, 0);
-  c.drawImage(contours(l, grown, s), 0, 0);
+  c.drawImage(contours(l, grown, s, S.contour), 0, 0);
   // Water, with lines of depth that follow the shore.
   for (const patch of grown.patches) {
     if (patch.area.fill !== 'water') continue;
@@ -464,9 +455,10 @@ export const survey: Look = (c, l, grown, marked, small) => {
     }
     c.restore();
   }
+  drawBeyond(c, l, grown, 'survey', to, k, u);
   c.lineCap = c.lineJoin = 'round';
   borders(l, grown, (run, patch) => {
-    if (patch.area.fill === 'water') return;
+    if (patch.area.fill === 'water' || patch.area.fill === 'outside') return;
     stroke(c, run, to, 1.3 * u, 'rgba(70,68,60,0.55)', 2 * u, 3, false, patch.area.fill === 'woods' ? [2 * u, 5 * u] : [9 * u, 4 * u, 2 * u, 4 * u]);
   });
 
@@ -492,11 +484,8 @@ export const survey: Look = (c, l, grown, marked, small) => {
   for (const b of grown.buildings) {
     const [x, y] = to(b.x, b.y), w = b.w * k, d = b.d * k;
     c.save(); c.translate(x, y); c.rotate(-b.angle);
-    c.strokeStyle = S.line; c.lineWidth = 2 * u;
-    if (b.look === 'ruin') { c.setLineDash([6 * u, 4 * u]); c.fillStyle = 'rgba(110,106,98,0.3)'; } else c.fillStyle = b.look === 'shed' ? '#8d8a81' : '#726e66';
-    c.fillRect(-w / 2, -d / 2, w, d); c.strokeRect(-w / 2, -d / 2, w, d);
-    c.setLineDash([]);
-    if (b.look === 'compound') { c.lineWidth = u; c.strokeRect(-w / 2 - 5 * u, -d / 2 - 5 * u, w + 10 * u, d + 10 * u); }
+    floorPlan(c, l, b, k, u, S.line, b.look === 'ruin' ? 'rgba(110,106,98,0.2)' : 'rgba(236,235,229,0.95)');
+    if (b.look === 'compound') { c.strokeStyle = S.line; c.lineWidth = u; c.strokeRect(-w / 2 - 5 * u, -d / 2 - 5 * u, w + 10 * u, d + 10 * u); }
     c.restore();
   }
   for (const t of grown.rounds) {

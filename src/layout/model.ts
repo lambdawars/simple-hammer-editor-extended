@@ -6,7 +6,7 @@
  * Everything that grows is worked out from the areas, pure and seeded (fill.ts).
  */
 
-export type Fill = 'none' | 'houses' | 'blocks' | 'sheds' | 'ruins' | 'woods' | 'fields' | 'square' | 'water' | 'open';
+export type Fill = 'none' | 'houses' | 'blocks' | 'sheds' | 'ruins' | 'woods' | 'fields' | 'square' | 'water' | 'open' | 'outside';
 export type Arrange = 'loose' | 'rows' | 'ring';
 export type Edge = 'none' | 'fence' | 'wall' | 'barricade';
 
@@ -21,7 +21,21 @@ export const FILLS: { id: Exclude<Fill, 'none'>; label: string; heavy: number; a
   { id: 'square', label: 'Square', heavy: 0.4, amount: 0.6, edge: 'none', arrange: 'loose' },
   { id: 'water', label: 'Water', heavy: 9, amount: 0.7, edge: 'none', arrange: 'loose' },
   { id: 'open', label: 'Open', heavy: 0.6, amount: 0.5, edge: 'none', arrange: 'loose' },
+  // Ground that is part of the map but not of the playable area: a wooded rim, a ridge, cliffs. Roads and bases keep out of it.
+  { id: 'outside', label: 'Out of bounds', heavy: 40, amount: 0.8, edge: 'none', arrange: 'loose' },
 ];
+
+/** What lies out of bounds: a wooded rim, hills, or cliffs. */
+export type Beyond = 'woods' | 'hills' | 'cliffs';
+export const BEYONDS: [Beyond, string, string][] = [
+  ['woods', 'Woods', 'Dense woodland on low ground: easy on the eye, impossible to walk into'],
+  ['hills', 'Hills', 'Rolling hills with a few pines'],
+  ['cliffs', 'Cliffs', 'A steep rock rim'],
+];
+
+/** The outline of the playable area is made from the layout's out of bounds cells (see border.ts). */
+export type Shape = 'natural' | 'oval' | 'valley' | 'corners';
+export interface BorderSpec { shape: Shape; /** How far in it reaches, 0 to 1 of the way to the middle. */ depth: number; /** How ragged its edge is, 0 to 1. */ rough: number; beyond: Beyond; seed: number }
 export const fillOf = (id: Fill) => FILLS.find((f) => f.id === id);
 export const heavy = (id: Fill): number => fillOf(id)?.heavy ?? 0.8;
 
@@ -50,6 +64,8 @@ export interface Area {
   gates?: boolean;
   /** How its buildings are planned inside (mixed where not set). */
   inside?: Inside;
+  /** What an out of bounds area is made of (woods where not set). */
+  beyond?: Beyond;
   /** Setups rolled away from, the latest last, and those gone back from. */
   back?: Setup[];
   ahead?: Setup[];
@@ -70,7 +86,22 @@ export interface RoadSet { kind?: RoadKind; width?: number; via?: [number, numbe
 export interface Road { key: string; kind: RoadKind; width: number; pts: [number, number][] }
 
 /** World units, the middle of the map at 0, y north. */
+/** What the map is for. Single player maps are made in the mission studio. */
+export type LayoutMode = 'annihilation' | 'overrun' | 'tugofwar' | 'mission';
+export const LAYOUT_MODES: { id: LayoutMode; label: string; title: string; prefix: string }[] = [
+  { id: 'annihilation', label: 'Annihilation', title: 'Two bases and capture points between them', prefix: 'hlw_' },
+  { id: 'overrun', label: 'Overrun', title: 'Players hold the centre together while waves come in from the rim', prefix: 'or_' },
+  { id: 'tugofwar', label: 'Tug of War', title: 'Two bases and a front line of capture points to push back and forth', prefix: 'tow_' },
+  { id: 'mission', label: 'Single player', title: 'A mission: objectives, enemies and a story (opens the mission studio)', prefix: 'sp_' },
+];
+
 export interface Layout {
+  /** The kind of map (Annihilation where not set). */
+  mode?: LayoutMode;
+  /** The settings the out of bounds border was last made with. */
+  border?: BorderSpec;
+  /** The mapper's own ground height in units, one per cell (see relief.ts); flat where not set. */
+  heights?: number[];
   /** What Create map lays round the map as its 3D skybox (none where not set). */
   sky?: 'none' | 'forest' | 'city' | 'coast';
   size: number;
@@ -169,13 +200,16 @@ export function cellIndex(l: Layout, x: number, y: number): number {
 
 export const areaById = (l: Layout, id: number): Area | undefined => l.areas.find((a) => a.id === id);
 export const areaAt = (l: Layout, x: number, y: number): Area => areaById(l, l.cells[cellIndex(l, x, y)]) ?? l.areas[0];
+/** Whether a place is out of bounds. */
+export const outsideAt = (l: Layout, x: number, y: number): boolean => areaAt(l, x, y).fill === 'outside';
 
 /** A new area with nothing on it yet. */
 export function newArea(l: Layout, fill: Exclude<Fill, 'none'>, x: number, y: number, seed = 1): Area {
   const a: Area = { ...paper(), id: l.areas.reduce((m, q) => Math.max(m, q.id), 0) + 1, seed, wallSeed: seed + 1, x, y };
   refill(a, fill);
   // (Places run into each other; a paved square and a shore stop where they stop.)
-  a.blend = fill === 'square' || fill === 'water' ? 0 : 0.35;
+  a.blend = fill === 'square' || fill === 'water' || fill === 'outside' ? 0 : 0.35;
+  if (fill === 'outside') a.beyond = 'woods';
   l.areas.push(a);
   return a;
 }
@@ -184,6 +218,7 @@ export function newArea(l: Layout, fill: Exclude<Fill, 'none'>, x: number, y: nu
 function prune(l: Layout): void {
   const used = new Set(l.cells);
   l.areas = l.areas.filter((a) => a.id === 0 || used.has(a.id));
+  if (!l.areas.some((a) => a.fill === 'outside')) delete l.border;
 }
 
 /**
@@ -331,6 +366,7 @@ export function resize(l: Layout, size: number): Layout {
   const next = cloneLayout(l), n = across(l), m = across({ size }), k = size / l.size;
   next.size = size;
   next.cells = Array.from({ length: m * m }, (_, c) => l.cells[Math.floor((((c / m) | 0) * n) / m) * n + Math.floor(((c % m) * n) / m)]);
+  if (l.heights) next.heights = Array.from({ length: m * m }, (_, c) => l.heights![Math.floor((((c / m) | 0) * n) / m) * n + Math.floor(((c % m) * n) / m)]);
   for (const a of next.areas) { a.x *= k; a.y *= k; }
   for (const p of next.points) { p.x *= k; p.y *= k; }
   next.roads = {};
@@ -378,13 +414,22 @@ const gap = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
  * A suggestion that still makes sense stays where it is, so that painting one corner does not shuffle the whole map.
  */
 export function placePoints(l: Layout): void {
-  const before = l.points.filter((p) => p.auto);
+  // (A suggestion that ends up out of bounds is made again.)
+  const before = l.points.filter((p) => p.auto && !outsideAt(l, p.x, p.y));
   const own = l.points.filter((p) => !p.auto);
-  const n = across(l), half = l.size / 2 - 700, clamp = ([x, y]: XY): XY => [Math.max(-half, Math.min(half, x)), Math.max(-half, Math.min(half, y))];
+  const n = across(l), half = l.size / 2 - 700, edge = ([x, y]: XY): XY => [Math.max(-half, Math.min(half, x)), Math.max(-half, Math.min(half, y))];
   const painted: XY[] = [];
-  for (let k = 0; k < n * n; k++) if (l.cells[k]) painted.push(cellCentre(l, k % n, (k / n) | 0));
+  const out = new Set(l.areas.filter((a) => a.fill === 'outside').map((a) => a.id));
+  for (let k = 0; k < n * n; k++) if (l.cells[k] && !out.has(l.cells[k])) painted.push(cellCentre(l, k % n, (k / n) | 0));
   if (!painted.length) { l.points = own; return; }
   const mid: XY = painted.length ? [painted.reduce((s, c) => s + c[0], 0) / painted.length, painted.reduce((s, c) => s + c[1], 0) / painted.length] : [0, 0];
+
+  // (Nothing is put out of bounds: a spot there moves towards the middle of what is playable until it stands on it.)
+  const clamp = (p: XY): XY => {
+    let q = edge(p);
+    for (let i = 0; i < 40 && outsideAt(l, q[0], q[1]); i++) q = [q[0] + (mid[0] - q[0]) * 0.1, q[1] + (mid[1] - q[1]) * 0.1];
+    return q;
+  };
 
   // Bases: at the two ends of the longest direction through the paint.
   let xx = 0, yy = 0, xy = 0;
@@ -468,6 +513,28 @@ export function placePoints(l: Layout): void {
     return { id, kind: w.kind, x: w.at[0], y: w.at[1], auto: true };
   });
   l.points = [...held, ...made].sort((a, b) => (a.kind === b.kind ? a.id - b.id : a.kind === 'spawn' ? -1 : 1));
+  shapeForMode(l, mid);
+}
+
+/**
+ * What the kind of map asks of the suggested points. Overrun: both starts together in the middle and no capture points.
+ * Tug of war: the capture points in a line between the two bases, evenly spaced. A point the mapper moved stays where it is.
+ */
+function shapeForMode(l: Layout, mid: XY): void {
+  const bases = l.points.filter((p) => p.kind === 'spawn');
+  if (l.mode === 'overrun') {
+    l.points = l.points.filter((p) => p.kind === 'spawn' || !p.auto);
+    bases.forEach((p, i) => { if (p.auto) { p.x = mid[0] + (i % 2 ? 320 : -320); p.y = mid[1]; } });
+  } else if (l.mode === 'tugofwar' && bases.length >= 2) {
+    const caps = l.points.filter((p) => p.kind === 'capture' && p.auto), [a, b] = bases;
+    caps.forEach((p, i) => {
+      const t = (i + 1) / (caps.length + 1);
+      let x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+      // (Out of bounds ground is no place for a flag: it moves towards the middle.)
+      for (let k = 0; k < 40 && outsideAt(l, x, y); k++) { x += (mid[0] - x) * 0.1; y += (mid[1] - y) * 0.1; }
+      p.x = x; p.y = y;
+    });
+  }
 }
 
 // --- Roads ---------------------------------------------------------------------------------------------------------

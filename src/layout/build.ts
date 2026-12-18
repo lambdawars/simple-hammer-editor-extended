@@ -3,7 +3,7 @@
  * trees, bases, capture points with their areas, lighting, sky and boundary. Everything is made with what the editor's
  * own tools make, so that it can be changed there afterwards.
  */
-import { Vector2, Vector3 } from 'three';
+import { Box3, Vector2, Vector3 } from 'three';
 import { KVNode, KVPair } from '../vmf/keyvalues.ts';
 import { VmfDocument } from '../vmf/map.ts';
 import { boxFaces, prismFaces, solidNode } from '../edit/brushes.ts';
@@ -26,7 +26,10 @@ import { ZONE_KEY } from '../gen/captureAreas.ts';
 import { trimApart } from '../gen/zoneShapes.ts';
 import { standZ } from '../gen/props.ts';
 import { cameraSpawnFor } from '../lw/kits.ts';
-import { CELL, across, areaAt, areaById, hash, lineDistance, type Layout, type XY } from './model.ts';
+import { CELL, across, areaAt, areaById, hash, lineDistance, noise, type Beyond, type Layout, type XY } from './model.ts';
+import { playOutline } from './border.ts';
+import { MAX_RISE, makeRelief } from './relief.ts';
+import { edgeLine, setPlayArea } from '../gen/playArea.ts';
 import type { Building, Grown, Wall } from './fill.ts';
 
 const APRON = 1024, PATCH = 512;
@@ -42,6 +45,10 @@ const PINE = 'models/props_foliage/tree_pine06.mdl', SMALL_TREE = 'models/props_
 const RUBBLE = 'models/props_debris/concrete_debris128pile001a.mdl', BARRIER = 'models/props_c17/concrete_barrier001a.mdl';
 const STONE = 'CONCRETE/CONCRETEWALL001A';
 
+/** How high out of bounds ground stands at most (the sky shell goes this much higher), and how thickly it is planted. */
+const RISE: Record<Beyond, number> = { woods: 220, hills: 1100, cliffs: 1300 };
+const PLANT: Record<Beyond, { step: number; odds: number; pine: number }> = { woods: { step: 170, odds: 0.9, pine: 0.55 }, hills: { step: 440, odds: 0.4, pine: 0.9 }, cliffs: { step: 560, odds: 0.25, pine: 0.7 } };
+
 /** The ground: its height (water lies in hollows) and how much dirt shows, at any place in the layout. */
 function ground(l: Layout, grown: Grown) {
   const n = across(l), half = l.size / 2;
@@ -53,6 +60,10 @@ function ground(l: Layout, grown: Grown) {
     const at = (a: number, b: number) => (fillOf(a, b) === 'water' ? 1 : 0);
     return (at(i, j) * (1 - fu) + at(i + 1, j) * fu) * (1 - fv) + (at(i, j + 1) * (1 - fu) + at(i + 1, j + 1) * fu) * fv;
   };
+
+  // The lie of the land: the mapper's hills, levelled under what is built, and the out of bounds ground.
+  const relief = makeRelief(l, grown), { beyondAt, outShare } = relief;
+  const lift = relief.at;
 
   const m = Math.round((l.size + 2 * APRON) / STEP) + 1, low = -half - APRON;
   const road = new Float32Array(m * m), paved = new Uint8Array(m * m);
@@ -76,15 +87,15 @@ function ground(l: Layout, grown: Grown) {
   const dry = (x: number, y: number) => l.points.some((p) => Math.hypot(p.x - x, p.y - y) < 384);
   const index = (x: number, y: number) => Math.max(0, Math.min(m - 1, Math.round((y - low) / STEP))) * m + Math.max(0, Math.min(m - 1, Math.round((x - low) / STEP)));
   const height = (x: number, y: number) => {
-    const f = wet(x, y);
-    if (f <= 0.5 || paved[index(x, y)] || dry(x, y)) return 0;
-    return -WATER.depth * Math.min(1, (f - 0.5) * 2);
+    const f = wet(x, y), up = lift(x, y);
+    if (f <= 0.5 || paved[index(x, y)] || dry(x, y)) return up;
+    return -WATER.depth * Math.min(1, (f - 0.5) * 2) + up;
   };
   const dirt = (x: number, y: number) => {
-    const worn = WORN[fillOf(Math.floor((x + half) / CELL), Math.floor((y + half) / CELL)) ?? ''] ?? 0;
+    const kind = beyondAt(x, y), worn = kind ? { woods: 70, hills: 140, cliffs: 255 }[kind] : WORN[fillOf(Math.floor((x + half) / CELL), Math.floor((y + half) / CELL)) ?? ''] ?? 0;
     return Math.round(Math.max(road[index(x, y)], worn * (0.75 + 0.5 * hash(Math.round(x / 192), Math.round(y / 192), 3))));
   };
-  return { height, dirt: (x: number, y: number) => Math.min(255, dirt(x, y)), fillOf };
+  return { height, dirt: (x: number, y: number) => Math.min(255, dirt(x, y)), fillOf, beyondAt, outShare, relief };
 }
 
 /** The water's cells as few rectangles as runs and their like below them give. */
@@ -105,6 +116,45 @@ function waterRects(l: Layout, fillOf: (i: number, j: number) => string | undefi
     }
   }
   return out;
+}
+
+/**
+ * Playerclip floors under the hills of the playable ground, a little below the surface, so that the RTS camera rides
+ * over them: runs of cells of the same height (in steps of 32) joined into as few boxes as will do.
+ */
+function reliefBoxes(l: Layout, relief: ReturnType<typeof makeRelief>, half: number): Box3[] {
+  if (!l.heights?.some((v) => v > 1)) return [];
+  const n = across(l), tops = new Int32Array(n * n);
+  const bad = new Set(l.areas.filter((a) => a.fill === 'outside' || a.fill === 'water').map((a) => a.id));
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      if (bad.has(l.cells[j * n + i])) continue;
+      const x0 = i * CELL - half, y0 = j * CELL - half;
+      const low = Math.min(...[[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]].map(([u, v]) => relief.at(x0 + u * CELL, y0 + v * CELL)));
+      tops[j * n + i] = Math.floor(low / 32) * 32;
+    }
+  }
+  const boxes: Box3[] = [], used = new Uint8Array(n * n);
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const top = tops[j * n + i];
+      if (top < 32 || used[j * n + i]) continue;
+      let i1 = i + 1;
+      while (i1 < n && tops[j * n + i1] === top && !used[j * n + i1]) i1++;
+      let j1 = j + 1;
+      const row = (y: number) => { for (let x = i; x < i1; x++) if (tops[y * n + x] !== top || used[y * n + x]) return false; return true; };
+      while (j1 < n && row(j1)) j1++;
+      for (let y = j; y < j1; y++) for (let x = i; x < i1; x++) used[y * n + x] = 1;
+      boxes.push(new Box3(new Vector3(i * CELL, j * CELL, 0), new Vector3(i1 * CELL, j1 * CELL, top)));
+    }
+  }
+  return boxes;
+}
+
+/** The out of bounds cells as few rectangles as runs and their like below them give. */
+function outsideRects(l: Layout): { x0: number; y0: number; x1: number; y1: number }[] {
+  const ids = new Set(l.areas.filter((a) => a.fill === 'outside').map((a) => a.id));
+  return waterRects(l, (i, j) => (i >= 0 && j >= 0 && i < across(l) && j < across(l) && ids.has(l.cells[j * across(l) + i]) ? 'water' : undefined));
 }
 
 const snap = (v: number, to: number) => Math.round(v / to) * to;
@@ -250,7 +300,14 @@ export function buildMap(l: Layout, grown: Grown): VmfDocument {
     solids.push(solidNode(base, boxFaces(new Vector3(r.x0 + half, r.y0 + half, -WATER.depth - 16), new Vector3(r.x1 + half, r.y1 + half, WATER.level),
       { top: WATER.material, bottom: 'TOOLS/TOOLSNODRAW', sides: 'TOOLS/TOOLSNODRAW' })));
   }
-  addEnvironment(base, solids, ents, { width: l.size, height: l.size, apron: APRON, maxHeight: 768, sunYaw: 45, fogColor: '185 195 205', lowest: -WATER.depth - 32 });
+  const kinds = new Set(l.areas.filter((a) => a.fill === 'outside').map((a) => a.beyond ?? 'woods'));
+  const rise = Math.max(0, ...[...kinds].map((k) => RISE[k]), l.heights?.some((v) => v > 1) ? MAX_RISE : 0);
+  addEnvironment(base, solids, ents, { width: l.size, height: l.size, apron: APRON, maxHeight: 768 + rise, sunYaw: 45, fogColor: '185 195 205', lowest: -WATER.depth - 32,
+    // (Nothing walks onto out of bounds ground: it is walled off to the top of the shell, in the boundary itself.)
+    cameraGround: [
+      ...reliefBoxes(l, g.relief, half),
+      ...outsideRects(l).map((r) => new Box3(new Vector3(r.x0 + half, r.y0 + half, -64), new Vector3(r.x1 + half, r.y1 + half, 768 + rise + 256))),
+    ] });
   const doc = finishDoc(base, solids, ents, new Vector3(-half, -half, 0));
 
   // Buildings, then what closes things off: both are stored as the editor's tools store them.
@@ -281,6 +338,22 @@ export function buildMap(l: Layout, grown: Grown): VmfDocument {
     if (g.height(t.x, t.y) < 0) continue;
     const lot = hash(Math.round(t.x), Math.round(t.y), 9);
     prop(t.pine ? PINE : t.r < 126 ? SMALL_TREE : TREES[lot < 0.5 ? 0 : 1], t.x, t.y, lot * 359);
+  }
+  // Out of bounds ground is planted: trees thick in woods, a few pines on hills, scattered ones on cliffs.
+  if (kinds.size) {
+    for (const kind of kinds) {
+      const cfg = PLANT[kind];
+      for (let y = -half - APRON / 2; y < half + APRON / 2; y += cfg.step) {
+        for (let x = -half - APRON / 2; x < half + APRON / 2; x += cfg.step) {
+          const px = x + (hash(Math.round(x), Math.round(y), 71) - 0.5) * cfg.step, py = y + (hash(Math.round(x), Math.round(y), 72) - 0.5) * cfg.step;
+          if (g.beyondAt(px, py) !== kind || g.outShare(px, py) < 0.7 || hash(Math.round(px), Math.round(py), 73) > cfg.odds) continue;
+          // (Clearings, where the noise is low.)
+          if (kind === 'woods' && noise(px / 1100, py / 1100, 47) < 0.3) continue;
+          const lot = hash(Math.round(px), Math.round(py), 74);
+          prop(lot < cfg.pine ? PINE : lot < 0.8 ? SMALL_TREE : TREES[lot < 0.9 ? 0 : 1], px, py, lot * 359);
+        }
+      }
+    }
   }
   for (const v of grown.cover) {
     const yaw = (v.angle * 180) / Math.PI;
@@ -322,7 +395,29 @@ export function buildMap(l: Layout, grown: Grown): VmfDocument {
   }
   if (zones.length) doc.addEntity(captureNode(doc, zones));
 
-  if (l.sky && l.sky !== 'none') addSkybox(doc, { sides: { n: l.sky, e: l.sky, s: l.sky, w: l.sky }, seed: 1 });
+  // Overrun: a manager in the middle, and waves that come in from the rim, facing the middle.
+  if (l.mode === 'overrun') {
+    doc.addEntity(entity(doc, 'overrun_manager', new Vector3(0, -256, Math.round(g.height(0, -256)) + 64), { targetname: 'overrun_manager', angles: '0 0 0', InDoor: '0', spawnflags: '0', wavetype: 'antlions' }));
+    const rim = playOutline(l) ?? [[-half * 0.8, -half * 0.8], [half * 0.8, -half * 0.8], [half * 0.8, half * 0.8], [-half * 0.8, half * 0.8]];
+    const lengths = rim.map((p, i) => Math.hypot(rim[(i + 1) % rim.length][0] - p[0], rim[(i + 1) % rim.length][1] - p[1])), total = lengths.reduce((a, b) => a + b, 0);
+    for (let w = 0; w < 6; w++) {
+      let at = ((w + 0.5) / 6) * total, i = 0;
+      while (at > lengths[i]) at -= lengths[i++];
+      const a = rim[i], b = rim[(i + 1) % rim.length], t = at / (lengths[i] || 1);
+      // (A little way in from the outline.)
+      const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t, len = Math.hypot(x, y) || 1, px = Math.round(x - (x / len) * 256), py = Math.round(y - (y / len) * 256);
+      const yaw = (Math.round((Math.atan2(-py, -px) * 180) / Math.PI) + 360) % 360;
+      doc.addEntity(entity(doc, 'overrun_wave_spawnpoint', new Vector3(px, py, Math.round(g.height(px, py)) + 16), { targetname: `wave_spawn${w + 1}`, angles: `0 ${yaw} 0`, StartDisabled: '0', Priority: '0', MaxRadius: '0' }));
+    }
+  }
+
+  // The playable area, as the editor keeps it: the biggest piece that is not out of bounds, inside the whole sheet.
+  const play = playOutline(l);
+  if (play && kinds.size) {
+    const e = half + APRON;
+    setPlayArea(doc, { play, edge: [[-e, -e], [e, -e], [e, e], [-e, e]], apron: APRON });
+  }
+  if (l.sky && l.sky !== 'none') addSkybox(doc, { sides: { n: l.sky, e: l.sky, s: l.sky, w: l.sky }, seed: 1 }, edgeLine(doc) ?? undefined);
 
   // (Read again, so that everything that looks into the document sees what was added.)
   return VmfDocument.parse(doc.serialize());

@@ -19,7 +19,8 @@ export const SIZES: [string, string, number, number][] = [['small', 'Small', 512
 
 export const WALL = 16;
 /** As high as the walls in the game's maps; the ceiling lies on them. */
-export const HEIGHT = 192;
+/** A storey: the height of the game's own village and abandoned buildings, and of one tile of a 512 pixel wall texture at the usual 0.25 scale. */
+export const HEIGHT = 128;
 const DOOR = 128, THROUGH = 192, DOOR_HEIGHT = 112, WINDOW = 96, SILL = 48, HEAD = 112;
 
 /** A rectangle: x0, y0, x1, y1, about the middle of the building (its front faces -y). */

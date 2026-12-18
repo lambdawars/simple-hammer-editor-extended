@@ -20,14 +20,14 @@ import {
   ensureWaveRoster, fillDialogue, generateMissionDraft, LENGTH_INFO, scaledUnits,
   loadoutSquad, loadoutSummary, mainRoute, MISSION_TEMPLATES, missionFromTemplate, missionSurvey,
   objectiveText, placeRules, presetOf, removePlace, rerollBeat, rerollStory, scatterScoutPoints, START_UNIT_GROUPS,
-  studioMission, studioSummary, TONE_INFO,
+  studioMission, studioSummary, TONE_INFO, reconcileFlow,
   type BeatKind, type DialogueSlot, type Difficulty, type LoadoutUnit, type MissionLength, type MissionTemplateId, type MissionTone,
   type StudioPlace, type StudioState, type StudioEnemy,
 } from '../gen/missionStudio.ts';
 import {
   CELL, ENCLOSED, FILLS, ROAD_WIDTH, areaAt, areaById, cloneLayout, drawArea, emptyLayout, hash, lineDistance, moveArea,
   newArea, paint, placePoints, refill, removeArea, reroll, rerollWalls, resize, rule, setRoad, stepSetup, strokeArea,
-  surprise, tidy, type Area, type Arrange, type Edge, type Fill, type Layout, type Point, type Road, type RoadKind, type XY,
+  surprise, tidy, LAYOUT_MODES, type LayoutMode, type Area, type Arrange, type Edge, type Fill, type Layout, type Point, type Road, type RoadKind, type XY,
 } from '../layout/model.ts';
 import { grow, nothing, type Grown } from '../layout/fill.ts';
 import { buildMap } from '../layout/build.ts';
@@ -38,6 +38,7 @@ import { BACKDROPS, type Backdrop } from '../gen/skybox3d.ts';
 import { HologramView } from '../minimap/hologram.ts';
 import { isFlightKey } from '../render/cameraControls.ts';
 import { h, toast } from './dom.ts';
+import { flexSections } from './missionFlex.ts';
 
 type Tool = 'draw' | 'brush' | 'erase' | 'move';
 type PointMode = 'start' | 'exit' | 'enemy' | null;
@@ -105,7 +106,7 @@ function sampleFill(kind: Exclude<Fill, 'none'>, look: SheetLook): HTMLCanvasEle
   return c;
 }
 
-export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: boolean): void }): { open(): void; dialog: HTMLElement } {
+export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: boolean): void; layout?(mode: LayoutMode): void; flow?(): void }): { open(): void; dialog: HTMLElement } {
   const backdrop = h('div.modal-backdrop', { hidden: true });
   const dialog = h('div.modal.wide.layout.mission-studio');
   backdrop.append(dialog);
@@ -246,7 +247,6 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
 
   function sheetInks() {
     if (look === 'survey') return { red: '#a3241c', ink: '#34332f', halo: 'rgba(225,224,216,0.92)' };
-    if (look === 'field') return { red: '#8e2417', ink: '#3b2a16', halo: 'rgba(232,224,196,0.94)' };
     return { red: '#a8261a', ink: '#3b2a16', halo: 'rgba(237,226,180,0.95)' };
   }
   function markerText(c: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'center'): void {
@@ -925,10 +925,11 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   function sequenceCard(p: StudioPlace, role: 'start' | 'exit' | 'goal' | 'optional' | 'enemy', number?: string): HTMLElement {
     const b = p.kind === 'goal' ? beatInfoFor(p) : null;
     const badge = role === 'start' ? 'START' : role === 'exit' ? 'EXIT' : role === 'enemy' ? 'GUARDS' : role === 'optional' ? 'OPT' : number ?? '';
-    const sub = role === 'start' ? loadoutSummary(state)
+    const more = [p.exits?.length ? `${p.exits.length} branch${p.exits.length > 1 ? 'es' : ''}` : '', p.extras?.length ? `${p.extras.length} extra` : '', p.actions?.length ? `${p.actions.length} input${p.actions.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
+    const sub = (role === 'start' ? loadoutSummary(state)
       : role === 'exit' ? 'Mission complete'
       : role === 'enemy' ? `${effectiveGuards(state, p)} hostile guards`
-      : beatCardLine(state, p);
+      : beatCardLine(state, p)) + (more && role !== 'start' ? ` · ${more}` : '');
     const classes = `button.ms-seq-card.${role}${selectedPlace === p.id ? '.selected' : ''}${dragSequenceId === p.id ? '.dragging' : ''}`;
     const reorderable = role === 'goal';
     return h(classes as 'button', {
@@ -967,6 +968,14 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     if (enemies.length) {
       seq.push(h('span.ms-seq-sep', {}, 'Guards'));
       for (const e of enemies) seq.push(sequenceCard(e, 'enemy'));
+    }
+
+    // Stages that were made in the flowchart: they are part of the mission, though not a place on the sheet.
+    const own = state.flow?.added ?? [];
+    if (own.length) {
+      seq.push(h('span.ms-seq-sep', {}, 'Flow'));
+      for (const st of own) seq.push(h('button.ms-seq-card', { title: 'A stage made in the flowchart: open it there', onclick: () => openFlow() },
+        h('span.ms-seq-badge', {}, '🔀'), h('span.ms-seq-text', {}, h('b', {}, st.title || 'Stage'), h('span', {}, `${st.transitions.length} way${st.transitions.length === 1 ? '' : 's'} on`))));
     }
 
     const addItem = (label: string, run: () => void) => h('button.ms-add-item', {
@@ -1228,6 +1237,10 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       reqRows.some(Boolean) ? layoutSection('Requirements', ...reqRows) : null,
       advanced,
       storyPanel(place),
+      ...(place.kind === 'goal' || place.kind === 'exit' ? flexSections(place, {
+        state, places: () => state.places,
+        changed: (redraw) => { syncPlaceSummary(place); renderDock(); if (redraw) renderRightPanel(); },
+      }) : []),
       h('div.layout-row', {}, button('🗑 Remove', 'Remove this mission place', () => {
         removePlace(state, place.id);
         selectedPlace = null;
@@ -1486,7 +1499,12 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
         h('div.ms-menu-head', {}, 'Mission templates'),
         ...MISSION_TEMPLATES.map((t) => h('button', { title: t.hint, onclick: () => loadTemplate(t.id) }, t.label)),
       ) : null);
+    // The kind of map: the others are made in the layout creator.
+    const mode = h('select', { title: 'What the map is for' }, ...LAYOUT_MODES.map((m) => h('option', { value: m.id, title: m.title }, m.label))) as HTMLSelectElement;
+    mode.value = 'mission';
+    mode.onchange = () => { const next = mode.value as LayoutMode; if (next === 'mission') return; close(); hooks.layout?.(next); };
     const barChildren: (HTMLElement | null)[] = [
+      mode,
       button('✨ Surprise me', 'A whole new mission draft on the sheet', surpriseMe),
       button('🗋 Blank sheet', 'Start from nothing', blank),
       h('div.layout-group', {}, ...TOOLS.map(([id, label, title]) => button(label, title, () => pickTool(id), tool === id))),
@@ -1500,6 +1518,12 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       }, look === id))),
       button('↶', 'Undo (Ctrl+Z)', () => step(past, future)),
       button('↷', 'Redo (Ctrl+Y)', () => step(future, past)),
+      button('🔀 Flow', 'The mission as a flowchart: every stage, condition and branch. Changes there stay with the mission.', openFlow),
+      button('👥 Units', 'The player’s starting units and scrap', () => {
+        const st = state.places.find((q) => q.kind === 'start');
+        if (!st) { setPlaceMode('start'); return; }
+        selectMissionPlace(st.id);
+      }),
       missionMenu,
       create,
       button('▶ Play', 'Build the mission map, compile and launch Lambda Wars', () => apply(true)),
@@ -1590,6 +1614,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
 
   // ---------- mission actions ----------
   function installDraft(draft: StudioState, newTerrain: boolean): void {
+    delete state.flow;
     Object.assign(state, cloneStudio(draft));
     if (newTerrain) layout = makeTerrain(layout.size);
     grown = grow(layout);
@@ -1649,11 +1674,13 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     saveVariant();
     const fresh = emptyStudio();
     fresh.difficulty = state.difficulty; fresh.length = state.length; fresh.enemy = state.enemy; fresh.seed = seed();
+    delete state.flow;
     Object.assign(state, fresh);
     layout = emptyLayout(layout.size, 0);
     layout.show = { roads: true, points: true };
     grown = nothing();
     state.places = [];
+    addPlace(state, 'start', [Math.round(mapCenter()[0] - mapSpan() * 0.3), Math.round(mapCenter()[1])]);
     past.length = future.length = 0;
     selected = null; selectedPlace = null; road = null; placePoint = null; placeBeat = null;
     placeOptional = false; scoutPlacingId = null; beatPicker = null; addMenuOpen = false; missionMenuOpen = false;
@@ -1665,12 +1692,18 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   function saveVariant(): void {
     if (variants.length === 3) variants[activeVariant] = { layout: cloneLayout(layout), state: cloneStudio(state) };
   }
+  /** A mission with nothing in it but the player's Start. */
+  function blankMission(): StudioState {
+    const fresh = emptyStudio();
+    fresh.difficulty = state.difficulty; fresh.length = state.length; fresh.enemy = state.enemy; fresh.seed = seed();
+    const [cx, cy] = mapCenter();
+    addPlace(fresh, 'start', [Math.round(cx - mapSpan() * 0.3), Math.round(cy)]);
+    return fresh;
+  }
+
   function initVariants(): void {
-    const base = { difficulty: state.difficulty, length: state.length, enemy: state.enemy };
-    const fresh = () => {
-      const draft = tuneDraft(generateMissionDraft(playBounds(), { ...base, seed: Math.floor(Math.random() * 1e6) + 1 }));
-      return { layout: makeTerrain(layout.size), state: cloneStudio(draft) };
-    };
+    // (The other drafts start blank too: a mission is drawn, not drawn for you.)
+    const fresh = () => ({ layout: makeTerrain(layout.size), state: blankMission() });
     variants = [
       { layout: cloneLayout(layout), state: cloneStudio(state) },
       fresh(), fresh(),
@@ -1685,6 +1718,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     activeVariant = i;
     layout = cloneLayout(v.layout);
     grown = grow(layout);
+    delete state.flow;
     Object.assign(state, cloneStudio(v.state));
     selected = null; selectedPlace = null; road = null; placePoint = null; placeBeat = null;
     placeOptional = false; scoutPlacingId = null; beatPicker = null; addMenuOpen = false; missionMenuOpen = false;
@@ -1818,6 +1852,14 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
           }
         }
       }
+      // Whatever else was placed at a place: any kit, with its own settings.
+      for (const p of state.places) {
+        const z = datum(p.x, p.y);
+        (p.extras ?? []).forEach((x, i) => {
+          const spread = 96 * (i + 1);
+          kit(x.kit, new Vector3(Math.round(p.x + spread), Math.round(p.y + 96), z + 4), x.params);
+        });
+      }
       if (madeSolids.length || madeEnts.length) editor.history.added('Mission Studio', madeSolids, madeEnts);
     });
     editor.mission = studioMission(state);
@@ -1825,6 +1867,23 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     editor.dirty = true;
     editor.changed();
   }
+
+  // ---------- the flowchart ----------
+  // The mission the route makes goes to the flowchart; what is changed there comes back as edits that stay when the
+  // route is changed again.
+  let syncing = false;
+  function openFlow(): void {
+    syncing = true;
+    editor.mission = studioMission(state);
+    editor.emit('mission');
+    syncing = false;
+    hooks.flow?.();
+  }
+  editor.on('mission', () => {
+    if (syncing || backdrop.hidden || !editor.mission) return;
+    reconcileFlow(state, editor.mission);
+    renderDock();
+  });
 
   function apply(play: boolean): void {
     if (!state.places.some((p) => p.kind === 'goal')) { toast(editor.container, 'Place at least one mission beat first.', 2800); return; }
@@ -1834,7 +1893,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     if (variants.length) variants[activeVariant] = { layout: cloneLayout(layout), state: cloneStudio(state) };
     const doc = buildMap(layout, grow(layout));
     // Like Layout Creator's Create map: the layout becomes a new map of its own, with mission entities on it.
-    editor.loadDocument(doc, `hlw_mission_${1000 + (seed() % 9000)}.vmf`, '');
+    editor.loadDocument(doc, `sp_mission_${1000 + (seed() % 9000)}.vmf`, '');
     applyToMap();
     // The built map and its mission are one starting point for the editor, as in the Layout Creator.
     editor.history.clear();
@@ -1861,11 +1920,8 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     readMap();
     if (!initialized) {
       initialized = true;
-      const draft = tuneDraft(generateMissionDraft(playBounds(), {
-        difficulty: state.difficulty, length: state.length, enemy: state.enemy,
-        seed: Math.floor(Math.random() * 1e6) + 1,
-      }));
-      Object.assign(state, draft);
+      // Blank: ground and a Start. Surprise me and the mission templates are there for a draft to begin from.
+      Object.assign(state, blankMission());
       layout = makeTerrain(initialSize());
       grown = grow(layout);
       initVariants();

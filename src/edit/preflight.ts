@@ -256,6 +256,8 @@ const countClass = (editor: Editor, ...classes: string[]) => editor.doc.entities
 /** The mode the map is made for: its name prefix first, then what it holds (Overrun manager, mission data, starts). */
 export function detectMode(editor: Editor): MapMode {
   const name = mapBaseName(editor);
+  // (Tug of war maps are Annihilation maps with the points in a line: they get the same checklist.)
+  if (name.startsWith('tow_')) return 'annihilation';
   const byPrefix = MAP_MODES.find((m) => m.prefix && name.startsWith(m.prefix));
   if (byPrefix) return byPrefix.mode;
   if (countClass(editor, 'overrun_manager', 'overrun_wave_spawnpoint')) return 'overrun';

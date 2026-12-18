@@ -8,6 +8,7 @@ import { fetchInstalls, switchInstall } from './installPicker.ts';
 import { audio } from '../audio/engine.ts';
 import { pickVmf } from './openFile.ts';
 import type { MeshLambertMaterial } from 'three';
+import type { PlayAreaOverlay } from '../render/playAreaOverlay.ts';
 import { DispOverlay } from '../render/dispOverlay.ts';
 
 export interface TopBar {
@@ -28,11 +29,11 @@ export interface TopBarHooks {
   generateMap(): void;
   compile(): void;
   /** The mission designer and the capture-point layout planner. */
-  missionStudio(): void;
   minimap(): void;
   layoutCreator(): void;
   workshop(): void;
   skybox(): void;
+  playOverlay: PlayAreaOverlay;
   battlefield(): void;
 }
 
@@ -164,10 +165,9 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
     { label: 'Download .vmf', run: download },
     'sep',
     { head: 'Whole map' },
-    { label: 'Layout creator…', run: () => hooks.layoutCreator(), title: 'Find the shape of a map: paint areas, push them about, reroll until it feels right' },
+    { label: 'Layout creator…', run: () => hooks.layoutCreator(), title: 'Make a map: pick its kind (Annihilation, Overrun, Tug of War or a single player mission), paint its shape, reroll until it feels right' },
     { label: 'Building workshop…', run: () => hooks.workshop(), title: 'Pick a building from a set of variations and put it in the map' },
     { label: '3D skybox…', run: () => hooks.skybox(), title: 'Scenery past the edge of the map, edited at full size and shrunk when compiled' },
-    { label: 'Mission Studio…', run: () => hooks.missionStudio(), title: 'Minimal mission designer: place a start, objectives and an exit (prototype)' },
     { label: 'Battlefield…', run: () => hooks.battlefield(), title: 'Plan an organic capture-point layout: flags and spawns first' },
     { label: 'Sketch…', run: () => hooks.sketch(), title: 'Draw the map in 2D with height levels, then generate it' },
     { label: 'Generate map…', run: () => hooks.generateMap(), title: 'Generate a complete map from a painted layout' },
@@ -206,6 +206,7 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
   // Show: what the view draws. Ticking leaves the menu open; the dot on the button says something is hidden.
   const wr = editor.world;
   const disp = new DispOverlay(editor);
+  const playOverlay = hooks.playOverlay;
   const kinds: { label: string; title: string; get(): boolean; set(v: boolean): void }[] = [
     { label: 'Props', title: 'Prop models', get: () => editor.entities.showProps, set: (v) => editor.entities.setVisibility(v, editor.entities.showMarkers) },
     { label: 'Entities', title: 'Point entity markers', get: () => editor.entities.showMarkers, set: (v) => editor.entities.setVisibility(editor.entities.showProps, v) },
@@ -214,6 +215,7 @@ export function mountTopBar(editor: Editor, bar: HTMLElement, loading: HTMLEleme
     { label: 'Tool brushes', title: 'Clip, trigger, nodraw and other tool brushes', get: () => wr.visibleKinds.tool, set: (v) => { wr.visibleKinds.tool = v; wr.applyVisibility(); } },
     { label: 'Sky brushes', title: 'Skybox brushes', get: () => wr.visibleKinds.sky, set: (v) => { wr.visibleKinds.sky = v; wr.applyVisibility(); } },
     { label: '3D skybox', title: '3D skybox scenery past the map edge', get: () => editor.skyboxShown, set: (v) => editor.setSkyboxVisible(v) },
+    { label: 'Play area', title: 'The play area (green) and the edge of the map proper (orange)', get: () => playOverlay.visible, set: (v) => playOverlay.setVisible(v) },
     { label: 'Displacements', title: 'Mark the displacement terrain: each patch gets a cyan outline and vertex grid, so it is clear what is terrain and what is a plain brush', get: () => disp.visible, set: (v) => disp.setVisible(v) },
     { label: 'Grid', title: 'The ground grid', get: () => editor.gridHelper.visible, set: (v) => (editor.gridHelper.visible = v) },
   ];

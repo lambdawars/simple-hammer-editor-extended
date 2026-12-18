@@ -6,7 +6,7 @@
 import { Vector2, Vector3 } from 'three';
 import { KVNode, KVPair } from '../vmf/keyvalues.ts';
 import type { VmfDocument } from '../vmf/map.ts';
-import { boxFaces, prismFaces, solidNode } from '../edit/brushes.ts';
+import { boxFaces, prismFaces, solidNode, worldAlignedAxes } from '../edit/brushes.ts';
 import { editorBlock } from '../edit/actions.ts';
 import { entity } from '../gen/layout.ts';
 import { rectMinus, wallPieces, type HallWall } from '../gen/hall.ts';
@@ -23,6 +23,8 @@ const FACING: Record<Finish, { outer: string; inner: string; floor: string }> = 
   concrete: { outer: 'CONCRETE/CONCRETEWALL001A', inner: 'CONCRETE/CONCRETEWALL001A', floor: 'CONCRETE/CONCRETEFLOOR030A' },
   metal: { outer: 'METAL/METALWALL014A', inner: 'METAL/METALWALL014A', floor: 'CONCRETE/CONCRETEFLOOR031A' },
 };
+/** The wall textures are this many pixels square. */
+const TEXTURE = 512;
 const BLACK = 'TOOLS/TOOLSBLACK', NODRAW = 'TOOLS/TOOLSNODRAW';
 /** The ceiling: what stops sun, sight and movement, each with how far up it reaches (as in the game's maps). */
 const CEILING: [string, number][] = [['TOOLS/TOOLSBLOCKLIGHT', 16], ['TOOLS/TOOLSBLOCK_LOS', 8], ['TOOLS/TOOLSCLIP', 4]];
@@ -117,11 +119,21 @@ export function addBuilding(doc: VmfDocument, plan: Plan, design: Pick<Design, '
   }
 
   for (const wall of wallShapes(plan)) {
-    const node = solidNode(doc, prismFaces(wall.corners.map(([u, v]) => new Vector2(x + u, y + v)), z + wall.z0, z + wall.z1, {
+    const faces = prismFaces(wall.corners.map(([u, v]) => new Vector2(x + u, y + v)), z + wall.z0, z + wall.z1, {
       top: BLACK, bottom: NODRAW,
       // (The faces of a mitred end lie against the other wall's: never seen.)
       sides: wall.sides.map((side) => (side === 'outer' ? face.outer : side === 'inner' ? face.inner : NODRAW)),
-    }));
+    });
+    // One tile of the wall texture spans the whole height of the wall, so that it never repeats up the wall, and the
+    // scale along the wall is the same (the texture is 512 pixels square). Pieces above doors and below windows line up.
+    const scale = HEIGHT / TEXTURE;
+    for (const f of faces.slice(2)) {
+      const [pa, pb, pc] = f.points, n = new Vector3().subVectors(pc, pa).cross(new Vector3().subVectors(pb, pa)).normalize();
+      const aligned = worldAlignedAxes(n, scale);
+      f.u = aligned.u;
+      f.v = { axis: new Vector3(0, 0, -1), shift: ((z + HEIGHT) / scale) % TEXTURE, scale };
+    }
+    const node = solidNode(doc, faces);
     if (Math.abs(deg) > 0.5) turnSolidNode(node, { x, y, deg });
     solids.push(node);
   }

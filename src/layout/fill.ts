@@ -35,9 +35,9 @@ export function blending(l: Layout): Blend {
   const byId = new Map(l.areas.map((a) => [a.id, a]));
   const around = (k: number) => [k % n > 0 ? k - 1 : -1, k % n < n - 1 ? k + 1 : -1, k - n, k + n].filter((q) => q >= 0 && q < n * n);
   /** The neighbour a cell could go over to: any other filled ground but water, which keeps its shore. */
-  const other = (k: number) => around(k).map((q) => byId.get(l.cells[q])).find((b) => b && b.id && b.id !== l.cells[k] && b.fill !== 'water' && b.fill !== byId.get(l.cells[k])!.fill);
+  const other = (k: number) => around(k).map((q) => byId.get(l.cells[q])).find((b) => b && b.id && b.id !== l.cells[k] && b.fill !== 'water' && b.fill !== 'outside' && b.fill !== byId.get(l.cells[k])!.fill);
   for (const a of l.areas) {
-    if (!a.id || !(a.blend > 0) || a.fill === 'water') continue;
+    if (!a.id || !(a.blend > 0) || a.fill === 'water' || a.fill === 'outside') continue;
     const wide = Math.max(2, a.blend * WIDEST), seen = new Set<number>();
     let ring: [number, number][] = [];
     l.cells.forEach((c, k) => {
@@ -225,7 +225,7 @@ function zoneBuildings(l: Layout, g: Grown): void {
   if (!l.show.points) return;
   const h = l.size / 2;
   const fillAt = (x: number, y: number) => areaAt(l, x, y).fill;
-  const inside = (x: number, y: number) => Math.abs(x) < h - 32 && Math.abs(y) < h - 32 && fillAt(x, y) !== 'water' && fillAt(x, y) !== 'none';
+  const inside = (x: number, y: number) => Math.abs(x) < h - 32 && Math.abs(y) < h - 32 && fillAt(x, y) !== 'water' && fillAt(x, y) !== 'outside' && fillAt(x, y) !== 'none';
   for (const p of l.points) {
     if (p.kind !== 'capture') continue;
     const seed = areaAt(l, p.x, p.y).seed, lot = hash(seed, p.id, 5);
@@ -411,7 +411,7 @@ function straight(pts: XY[], within: number): XY[] {
 const SHORTEST = 640;
 
 /** How enclosed an area is asked to be. */
-const enclosure = (a: Area): number => (a.fill === 'water' ? 0 : a.enclose ?? (a.edge === 'none' ? 0 : ENCLOSED));
+const enclosure = (a: Area): number => (a.fill === 'water' || a.fill === 'outside' ? 0 : a.enclose ?? (a.edge === 'none' ? 0 : ENCLOSED));
 
 /**
  * Whether a stretch of an area's rim is its own to close. Two areas share their border, so that one wall stands there

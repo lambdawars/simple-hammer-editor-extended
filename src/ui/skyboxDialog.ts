@@ -1,7 +1,8 @@
 /** The 3D skybox window: what lies on each side of the map, made at full size around it (src/gen/skybox3d.ts). */
 import type { Editor } from '../editor.ts';
 import { h, toast } from './dom.ts';
-import { BACKDROPS, SIDES, addSkybox, generatedScenery, mapLine, skyboxSpec, type Backdrop, type Side, type SkyboxSpec } from '../gen/skybox3d.ts';
+import { edgeLine } from '../gen/playArea.ts';
+import { BACKDROPS, SIDES, addSkybox, generatedScenery, skyboxSpec, type Backdrop, type Side, type SkyboxSpec } from '../gen/skybox3d.ts';
 
 export function mountSkyboxDialog(editor: Editor): { open(): void; close(): void } {
   const backdrop = h('div.modal-backdrop', { hidden: true });
@@ -15,7 +16,7 @@ export function mountSkyboxDialog(editor: Editor): { open(): void; close(): void
 
   /** Takes away what was generated (what was made by hand stays), and lays the scenery again if asked. */
   const apply = (lay: boolean) => {
-    const line = mapLine(editor.doc);
+    const line = edgeLine(editor.doc);
     const old = generatedScenery(editor.doc);
     if (lay && !line) { toast(editor.container, 'The map is empty: there is no edge to lay a skybox round'); return; }
     if (!lay && !old.solids.length && !old.entities.length) {

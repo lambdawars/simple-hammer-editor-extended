@@ -42,6 +42,7 @@ import { mountMinimapDialog } from './ui/minimapDialog.ts';
 import { mountLayoutDialog } from './ui/layoutDialog.ts';
 import { mountWorkshopDialog } from './workshop/dialog.ts';
 import { mountSkyboxDialog } from './ui/skyboxDialog.ts';
+import { PlayAreaOverlay } from './render/playAreaOverlay.ts';
 import { mountPlayNow } from './ui/playNow.ts';
 import { mountInstallPicker } from './ui/installPicker.ts';
 import { mountStartScreen, skipsStartScreen } from './ui/startScreen.ts';
@@ -70,16 +71,17 @@ try { editor = new Editor(viewport); } catch (error) {
 }
 // Without a map in the address the editor opens on the start screen (startScreen.ts).
 // The dialogs the bar opens are mounted below; the hooks only run on a click.
+const playOverlay = new PlayAreaOverlay(editor);
 const topBar = mountTopBar(editor, document.getElementById('topbar')!, loading, {
   showStart: () => startScreen.show(),
   sketch: () => sketchDialog.open(),
   generateMap: () => generatorDialog.open(),
   compile: () => compileDialog.open(),
-  missionStudio: () => missionStudio.open(),
   minimap: () => minimapDialog.open(),
   layoutCreator: () => layoutDialog.open(),
   workshop: () => workshopDialog.open(),
   skybox: () => skyboxDialog.open(),
+  playOverlay,
   battlefield: () => battlefieldDialog.open(),
 });
 const recover = mountRecover(editor, topBar);
@@ -101,10 +103,10 @@ const missionLayoutDialog = mountMissionLayoutDialog(editor, () => sketchDialog.
 const battlefieldDialog = mountBattlefieldDialog(editor, () => sketchDialog.open(), () => missionLayoutDialog.open());
 // Minimal place-based mission designer: a prototype of the two-layer, sketch-like workflow.
 const minimapDialog = mountMinimapDialog(editor);
-const layoutDialog = mountLayoutDialog(editor);
+const layoutDialog = mountLayoutDialog(editor, { mission: () => missionStudio.open() });
 const workshopDialog = mountWorkshopDialog(editor);
 const skyboxDialog = mountSkyboxDialog(editor);
-const missionStudio = mountMissionStudio(editor, { play: (skipGenerate) => void playNow.run({ skipGenerate }) });
+const missionStudio = mountMissionStudio(editor, { play: (skipGenerate) => void playNow.run({ skipGenerate }), layout: (mode) => layoutDialog.open(mode), flow: () => missionFlow.open() });
 // F9 compiles and tests, as Run Map in Hammer.
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'F9' || e.ctrlKey || e.altKey || e.metaKey) return;

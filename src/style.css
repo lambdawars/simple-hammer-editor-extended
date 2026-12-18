@@ -1342,3 +1342,16 @@ body.rail-labels .tool-label, body.rail-labels .rail-label { display: block; }
 
 /* 3D skybox */
 .modal.skybox { width: min(440px, 94vw); max-height: 92vh; overflow: auto; }
+
+/* Mission creator: free-form sections */
+.ms-cond { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; }
+.ms-mini { display: flex; align-items: center; gap: 6px; }
+.ms-mini > span { min-width: 70px; opacity: 0.75; font-size: 11px; }
+.ms-mini > input, .ms-mini > select { flex: 1; min-width: 0; }
+.ms-branch { border-left: 2px solid var(--accent, #e8a33d); padding-left: 8px; margin: 6px 0; display: flex; flex-direction: column; gap: 4px; }
+.ms-action input { min-width: 0; flex: 1; }
+.ms-action input[type=number] { max-width: 56px; flex: none; }
+.ms-extra { margin: 4px 0; }
+.ms-extra > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.ms-extra > summary button { margin-left: auto; }
+.ms-flex-body { display: flex; flex-direction: column; gap: 4px; }

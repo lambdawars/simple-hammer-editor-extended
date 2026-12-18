@@ -191,3 +191,18 @@ patch generation and commit), `src/render/areaBrushPreview.ts` (the real-rendere
 `src/render/missionStudioOverlay.ts` (rings, route, labels, boundary, ground fit, space mask and scale props) and
 `src/ui/missionStudio.ts` (the dialog). The 3D ground fit is a preview: it clips the rendered scene to the playable
 bounds and adds a base slab, but does not crop the VMF.
+
+## Mission creator (single player)
+
+File → **Layout creator…** → kind **Single player**. It opens blank: ground and the player's Start. **Surprise me** and the mission templates are starters, not the way in. Built maps are named `sp_mission_<n>`.
+
+The mission is one graph (`MissionGraph`, the flowchart's own data) seen three ways: the sheet and strip (where), **🔀 Flow** (what happens, the full flowchart) and **👥 Units** (the player's start). An objective is a place; its beat (Clear, Escort, Hold out...) is a preset, and a place can be anything the flowchart can say:
+
+| On a place | Becomes |
+|---|---|
+| **Completes when** | the stage's winning transition: any of reach, destroy, destroy faction, troops, survive, lost, capture, build |
+| **Branches** | extra transitions, checked before the next place on the route, to another place, Victory or Defeat |
+| **When it starts** | the stage's actions: an input at a named entity, with a value and a delay |
+| **Also placed here** | any kit (units, a wave, a message, a capture point...), placed at the place when the mission is applied |
+
+Changes made in the Flow dialog are kept as edits next to the route (`StudioState.flow`: changed fields, stages of its own, stages taken out), so rerolling or moving places does not undo them, and a stage made in the flowchart shows in the strip under **Flow**. Starting a new draft (Surprise me, a template, Blank sheet) clears them. Code: `src/gen/missionStudio.ts` (`studioMission`, `reconcileFlow`), `src/ui/missionFlex.ts`.

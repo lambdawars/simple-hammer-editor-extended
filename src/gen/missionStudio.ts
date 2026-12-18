@@ -7,7 +7,8 @@
  */
 import { Feature, SKETCH_CELL, Surface, type Sketch, type SketchMarker } from './sketch.ts';
 import { Rng } from './rng.ts';
-import type { Condition, MissionGraph, Stage, StageAction } from '../lw/mission.ts';
+import { describeCondition, type Condition, type MissionGraph, type Stage, type StageAction } from '../lw/mission.ts';
+import type { ParamValue } from '../lw/kits.ts';
 import { UNITS } from '../lw/units.ts';
 
 type Pt = [number, number];
@@ -25,8 +26,33 @@ export type BeatKind =
 export type DialogueSlot = 'approach' | 'start' | 'escalate' | 'success' | 'failure';
 export type MissionTone = 'grim' | 'urgent' | 'defensive' | 'mysterious' | 'dark-comic';
 
+/** Another way out of a place: when the condition is met the mission goes on to `to` (a place's id, 'victory' or 'defeat'). */
+export interface PlaceExit { id: string; condition: Condition; to: string }
+/** Anything else placed at a place: a kit (units, a wave, a message, a capture point...) with its settings. */
+export interface PlaceExtra { id: string; kit: string; params: Record<string, ParamValue> }
+/**
+ * What was changed in the flowchart: kept apart from the route so the Mission creator can keep regenerating the
+ * stages while the mapper's own edits (a changed transition, a stage of their own, a moved card) stay.
+ */
+export interface FlowEdits {
+  /** Fields of a stage that differ from what the route makes. */
+  stages: Record<string, Partial<Stage>>;
+  /** Stages that are not part of the route. */
+  added: Stage[];
+  /** Route stages that were taken out. */
+  removed: string[];
+}
+
 export interface StudioPlace {
   id: string;
+  /** What completes the place, if not the beat's own rule: any condition the flowchart knows. */
+  condition?: Condition;
+  /** Other ways out of the place, besides the next one on the route. */
+  exits?: PlaceExit[];
+  /** Inputs fired at entities when the place's stage starts. */
+  actions?: StageAction[];
+  /** Anything else placed here. */
+  extras?: PlaceExtra[];
   kind: PlaceKind;
   stamp?: PlaceStamp;
   /** World position in Hammer units. */
@@ -133,6 +159,8 @@ export interface StudioState {
   tone?: MissionTone;
   /** Global reroll locks. Per-place locks live on StudioPlace.locked. */
   locks?: { beats?: boolean; story?: boolean };
+  /** The mapper's own edits in the flowchart. */
+  flow?: FlowEdits;
 }
 
 export interface GoalInfo {
@@ -612,6 +640,7 @@ export const effectiveGuards = (s: StudioState, p: StudioPlace): number =>
     : Math.max(0, Math.round(p.guards * DIFFICULTY_INFO[s.difficulty].factor));
 
 export const objectiveText = (s: StudioState, p: StudioPlace): string => {
+  if (p.condition && p.kind !== 'start') { const t = describeCondition(p.condition); return t.charAt(0).toUpperCase() + t.slice(1); }
   if (p.kind === 'start') return 'Start here';
   if (p.kind === 'exit') return 'Reach the extraction point';
   if (p.kind === 'enemy') return `Clear the guards (${effectiveGuards(s, p)})`;
@@ -655,6 +684,11 @@ export function routeMetrics(s: StudioState): { units: number; metres: number; s
  * the parent's main objective and rejoins the route.
  */
 export function studioMission(s: StudioState, sketch?: Sketch): MissionGraph {
+  return applyFlow(deriveMission(s, sketch), s.flow);
+}
+
+/** The stages the route makes, before the mapper's own flowchart edits. */
+export function deriveMission(s: StudioState, sketch?: Sketch): MissionGraph {
   const route = studioRoute(s);
   let mainGoals = route.filter((p) => p.kind === 'goal' && !p.optional);
   let sides = route.filter((p) => p.kind === 'goal' && p.optional);
@@ -663,6 +697,11 @@ export function studioMission(s: StudioState, sketch?: Sketch): MissionGraph {
   const exit = route.find((p) => p.kind === 'exit');
   const chain: StudioPlace[] = [...mainGoals, ...(exit ? [exit] : [])];
   const stageId = (p: StudioPlace) => 's_' + p.id;
+  const known = new Set([...chain, ...sides].map(stageId));
+  /** The place's own branches: to another place's stage, or to the end. */
+  const exitTransitions = (p: StudioPlace): Stage['transitions'] => (p.exits ?? [])
+    .filter((x) => x.to === 'victory' || x.to === 'defeat' || known.has('s_' + x.to))
+    .map((x) => ({ id: stageId(p) + '_x_' + x.id, condition: x.condition, to: x.to === 'victory' || x.to === 'defeat' ? x.to : 's_' + x.to, completes: x.to !== 'defeat' }));
   const nextAfter = (p: StudioPlace): string => {
     const i = chain.indexOf(p);
     return i >= 0 && i + 1 < chain.length ? stageId(chain[i + 1]) : 'victory';
@@ -684,6 +723,7 @@ export function studioMission(s: StudioState, sketch?: Sketch): MissionGraph {
         { id: stageId(side) + '_t', condition: conditionFor(s, parent, sketch), to: next, completes: true },
         { id: stageId(side) + '_lose', condition: { kind: 'destroy_faction', owner: '2' }, to: 'defeat', completes: false },
       ];
+      transitions.splice(1, 0, ...exitTransitions(side));
       if (side.goal === 'protect') transitions.push({ id: stageId(side) + '_vip', condition: { kind: 'lost', target: side.id + '_vip' }, to: 'defeat', completes: false });
       if (parent.goal === 'protect') transitions.push({ id: stageId(side) + '_pvip', condition: { kind: 'lost', target: parent.id + '_vip' }, to: 'defeat', completes: false });
       sideStages.push({
@@ -693,7 +733,7 @@ export function studioMission(s: StudioState, sketch?: Sketch): MissionGraph {
           { id: stageId(side) + '_o1', text: objectiveText(s, parent) },
           { id: stageId(side) + '_o2', text: objectiveText(s, side) },
         ],
-        actions: [], gates: [], transitions,
+        actions: (side.actions ?? []).map((a) => ({ ...a })), gates: [], transitions,
       });
     }
   }
@@ -713,8 +753,10 @@ export function studioMission(s: StudioState, sketch?: Sketch): MissionGraph {
         actions.push({ id: stageId(p) + '_enable_' + w, target: p.id + '_wave_' + (w + 1), input: 'Enable', param: '', delay: 0.5 });
       }
     }
+    for (const a of p.actions ?? []) actions.push({ ...a });
     const transitions: Stage['transitions'] = [
       { id: stageId(p) + '_t', condition: conditionFor(s, p, sketch), to: next, completes: true },
+      ...exitTransitions(p),
       ...(sidesByParent.get(p.id) ?? []).map((side) => ({
         id: stageId(p) + '_side_' + side.id,
         condition: conditionFor(s, side, sketch),
@@ -745,6 +787,7 @@ export function studioMission(s: StudioState, sketch?: Sketch): MissionGraph {
 
 /** The condition that completes a place. A hold is reach plus a timer; waves are enabled by the stage. */
 export function conditionFor(s: StudioState, p: StudioPlace, _sketch?: Sketch): Condition {
+  if (p.condition) return p.condition;
   const r = Math.round(p.radius);
   const reach: Condition = { kind: 'reach', area: [p.x - r, p.y - r, p.x + r, p.y + r], z: 0, owner: '2' };
   if (p.kind === 'exit') return reach;
@@ -1395,3 +1438,38 @@ export function missionSurvey(s: StudioState): MissionSurvey {
 }
 
 export const beatSuggestedNames = (beat: BeatKind): string[] => PLACE_NAMES[beat];
+
+
+/** The derived graph with the mapper's flowchart edits laid over it. */
+export function applyFlow(g: MissionGraph, flow?: FlowEdits): MissionGraph {
+  if (!flow) return g;
+  const gone = new Set(flow.removed);
+  const stages: Stage[] = g.stages.filter((st) => !gone.has(st.id)).map((st) => ({ ...st, ...JSON.parse(JSON.stringify(flow.stages[st.id] ?? {})), id: st.id }));
+  stages.push(...flow.added.map((st) => JSON.parse(JSON.stringify(st)) as Stage));
+  const ids = new Set(stages.map((st) => st.id));
+  // (A way to a stage that is gone is dropped.)
+  for (const st of stages) st.transitions = st.transitions.filter((t) => t.to === 'victory' || t.to === 'defeat' || ids.has(t.to));
+  return { ...g, stages, start: ids.has(g.start) ? g.start : stages[0]?.id ?? g.start };
+}
+
+const FLOW_FIELDS = ['title', 'messages', 'objectives', 'actions', 'gates', 'transitions', 'x', 'y'] as const;
+
+/**
+ * Takes what was changed in the flowchart: a stage field that differs from what the route makes is kept, a stage the
+ * route does not have is kept whole, and a route stage that is gone stays gone.
+ */
+export function reconcileFlow(s: StudioState, graph: MissionGraph): void {
+  const base = deriveMission(s);
+  const mine = new Map(base.stages.map((st) => [st.id, st]));
+  const flow: FlowEdits = { stages: {}, added: [], removed: [] };
+  for (const st of graph.stages) {
+    const was = mine.get(st.id);
+    if (!was) { flow.added.push(JSON.parse(JSON.stringify(st))); continue; }
+    const diff: Record<string, unknown> = {};
+    for (const f of FLOW_FIELDS) if (JSON.stringify(st[f] ?? null) !== JSON.stringify(was[f] ?? null)) diff[f] = JSON.parse(JSON.stringify(st[f] ?? null));
+    if (Object.keys(diff).length) flow.stages[st.id] = diff as Partial<Stage>;
+  }
+  const kept = new Set(graph.stages.map((st) => st.id));
+  for (const id of mine.keys()) if (!kept.has(id)) flow.removed.push(id);
+  if (Object.keys(flow.stages).length || flow.added.length || flow.removed.length) s.flow = flow; else delete s.flow;
+}

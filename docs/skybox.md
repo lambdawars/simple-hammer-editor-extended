@@ -4,6 +4,13 @@
 when the map is compiled. **Create map** in the [layout creator](layout.md) can also add one (**3D skybox** under
 *Map*); the Mission creator's **Map** section has the same choice.
 
+## The map's edge
+
+The skybox starts at the map's **outer edge**. Without a [play area](play-area.md) that is the box round everything in the
+map. When the map has one (**File › Play area…**), the skybox follows its true outline: ground fills the notches of an
+L-shaped or ragged map and the city rows follow the outline instead of four straight sides. Press **Make skybox** again
+after changing the play area.
+
 ## Using the window
 
 - **All sides** sets North, East, South and West together; the four buttons below it can then change a side on its own.
@@ -25,8 +32,10 @@ stays lined up when one style of country turns into another (instead of meeting 
 
 - **Forest**: rolling wooded hills, overlapping layers of bright green forest-tree-line cards and two rings of far
   mountain cards.
-- **City**: street-scale blocks stepping up gently into a modest skyline, detailed skybox landmarks (refineries, building
-  clusters, radio masts) and low ruined skyline cards, with distant mountain cards behind.
+- **City**: a paved floor with straight rows of buildings parallel to each map edge, like a city grid. Two rows of low
+  brush blocks stand nearest the map, then rows of the game's own skybox buildings (project blocks, destroyed blocks,
+  depots, slabs, industrial clusters, refineries), each row using larger and taller models the farther out it stands, so
+  the skyline climbs away from the map. Ruined skyline cards and distant mountain cards stand behind, with a radio mast.
 - **Coast**: water to the horizon, low green islands, a far rock-and-pine cliff shoreline with nearer broken headlands,
   and far snow-capped mountain cards.
 
@@ -36,6 +45,9 @@ cropped to each panel's shape. They shrink with the scenery, so they give a much
 Backdrop cards have their lighting painted in and are shown unlit in the editor, so the sides turned away from the sun
 don't turn nearly black. The city landmarks use the game's skybox models with `modelscale 16`, so you see their in-game
 size while editing.
+
+The scenery's ground starts at the height of the map's own ground along its edge (sampled from the map's terrain, not a
+fixed 0), so the two meet without a step, and eases to the typical edge height farther out. Water lies just below that level.
 
 The generated scenery is ordinary map content: every tool works on it, and **Show › 3D skybox** hides it in the view
 only.

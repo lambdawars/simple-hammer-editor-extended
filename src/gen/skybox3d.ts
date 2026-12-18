@@ -14,9 +14,11 @@ import { Box3, Vector2, Vector3 } from 'three';
 import { KVNode, KVPair } from '../vmf/keyvalues.ts';
 import { VmfDocument, type MapEntity, type MapSolid, type TexAxis } from '../vmf/map.ts';
 import { buildBrushFaces } from '../geom/brush.ts';
+import { buildDisplacement } from '../geom/displacement.ts';
 import { boxFaces, prismFaces, solidNode, worldAlignedAxes, type FaceSpec, type PrismMaterials } from '../edit/brushes.ts';
 import { entity, shellSolids, terrainPatch } from './layout.ts';
 import { encodeIds, idTest } from './buildingStore.ts';
+import { edgeDistance, inside, rayExit, scanExtent, signedOutside, type Pt } from './polygon.ts';
 
 export type Backdrop = 'none' | 'forest' | 'city' | 'coast';
 export type Side = 'n' | 'e' | 's' | 'w';
@@ -29,18 +31,19 @@ export const BACKDROPS: [Backdrop, string, string][] = [
 export const SIDES: [Side, string][] = [['n', 'North'], ['e', 'East'], ['s', 'South'], ['w', 'West']];
 
 export const MARKER = 'she_skybox3d';
-const LINE_KEY = 'she_sky_line', SIDES_KEY = 'she_sky_sides', SEED_KEY = 'she_sky_seed', MADE_KEY = 'she_sky_made';
+const POLY_KEY = 'she_sky_poly', LINE_KEY = 'she_sky_line', SIDES_KEY = 'she_sky_sides', SEED_KEY = 'she_sky_seed', MADE_KEY = 'she_sky_made';
 /** Key on the generated entities, so that making it again takes away only what was generated. */
 const MADE_TAG = 'she_sky';
 
 export const SCALE = 16;
 /** How far the generated scenery reaches past the line, and the size of the ground patches near the map. */
 const FAR = 24576, PATCH = 2048, OUTER = 6144;
+const CITY_GROUND = 'CONCRETE/CONCRETEFLOOR028A';
 const NODRAW = 'TOOLS/TOOLSNODRAW', SKY = 'TOOLS/TOOLSSKYBOX';
 const WATER = 'NATURE/WATER_CANALS_WATER2';
 const FACADES = ['BUILDING_TEMPLATE/BUILDING_TEMPLATE012B', 'BUILDING_TEMPLATE/BUILDING_TEMPLATE002B', 'BUILDING_TEMPLATE/BUILDING_TEMPLATE003E'];
 /** Models made for skyboxes (besides those named so): the only ones that can stand in one. */
-const SKY_MODEL = /_skybox[^/]*\.mdl$|props_buildings\/(long_building|short_building|row_industrial|project_building)/i;
+const SKY_MODEL = /skybox[^/]*\.mdl$|props_buildings\/(long_building|short_building|row_industrial|project_building)/i;
 
 /** Texture cards laid round the map to give the skyline depth. */
 interface CardTex { material: string; w: number; h: number }
@@ -54,26 +57,45 @@ const CARD = {
   ruin: { material: 'effects/building_card01', w: 512, h: 512 },
 } as const satisfies Record<string, CardTex>;
 const CARD_THICK = 48;
-/** Skybox building models placed round a city side (x, y, z size before modelscale 16). */
-const SKY_PROPS = [
-  'models/props_buildings/project_building02_skybox.mdl',
-  'models/props_canal/refinery_01_skybox.mdl',
-  'models/props_canal/refinery_05_skybox.mdl',
-  'models/props_buildings/short_building001a.mdl',
-  'models/props_buildings/long_building001a.mdl',
-  'models/props_buildings/row_industrial_cluster.mdl',
+/**
+ * Skybox building models for the city rows (size and lowest corner as the model file's hull gives them, before
+ * modelscale 16). `tier` is how far out they belong: 0 near (small blocks), 3 far (refineries, big landmarks).
+ */
+interface CityModel { model: string; size: [number, number, number]; min: [number, number, number]; tier: number }
+const CITY_MODELS: CityModel[] = [
+  { model: 'models/props_buildings/project_building01_skybox.mdl', size: [78, 56, 127], min: [-40, -12, 0], tier: 0 },
+  { model: 'models/props_buildings/project_building03_skybox.mdl', size: [75, 75, 97], min: [-39, -20, 0], tier: 0 },
+  { model: 'models/props_buildings/project_destroyedbuildings01_skybox.mdl', size: [77, 58, 121], min: [-39, -29, 0], tier: 0 },
+  { model: 'models/props_buildings/project_destroyedbuildings03_skybox.mdl', size: [83, 75, 96], min: [-39, -19, 0], tier: 0 },
+  { model: 'models/props_buildings/project_destroyedbuildings04_skybox.mdl', size: [99, 55, 117], min: [-61, -28, -1], tier: 0 },
+  { model: 'models/props_wasteland/depot_skybox.mdl', size: [152, 71, 121], min: [-80, -30, 0], tier: 1 },
+  { model: 'models/props_buildings/project_building02_skybox.mdl', size: [236, 95, 87], min: [-138, -55, 0], tier: 1 },
+  { model: 'models/props_buildings/short_building001a.mdl', size: [151, 101, 190], min: [-75, -51, -95], tier: 1 },
+  { model: 'models/props_buildings/long_building001a.mdl', size: [48, 283, 147], min: [-24, -141, -74], tier: 2 },
+  { model: 'models/props_buildings/buildingskybox_002a.mdl', size: [70, 92, 195], min: [-35, -46, -98], tier: 2 },
+  { model: 'models/props_buildings/row_industrial_cluster.mdl', size: [291, 353, 238], min: [-146, -176, 0], tier: 2 },
+  { model: 'models/props_canal/refinery_03_skybox.mdl', size: [82, 150, 143], min: [-46, -84, -8], tier: 2 },
+  { model: 'models/props_canal/refinery_02_skybox.mdl', size: [81, 203, 225], min: [-37, -119, -14], tier: 3 },
+  { model: 'models/props_canal/refinery_05_skybox.mdl', size: [134, 165, 157], min: [-44, -103, 0], tier: 3 },
+  { model: 'models/props_canal/refinery_01_skybox.mdl', size: [126, 290, 239], min: [-70, -153, -8], tier: 3 },
 ];
 const TOWER_MODEL = 'models/props_radiostation/radio_antenna01_skybox.mdl';
 
 /** The line: the rectangle of the playable map. */
-export interface Line { x0: number; y0: number; x1: number; y1: number }
+/** The map's edge: its box, and its true outline when the map is not a plain rectangle. */
+export interface Line { x0: number; y0: number; x1: number; y1: number; poly?: Pt[] }
 export interface SkyboxSpec { sides: Record<Side, Backdrop>; seed: number }
 
 export const skyboxMarker = (doc: VmfDocument): MapEntity | null => doc.entities.find((e) => e.classname === 'info_target' && e.get(LINE_KEY) !== undefined) ?? null;
 
 export function skyboxLine(doc: VmfDocument): Line | null {
-  const n = skyboxMarker(doc)?.get(LINE_KEY)?.split(' ').map(Number);
-  return n?.length === 4 && n.every(Number.isFinite) ? { x0: n[0], y0: n[1], x1: n[2], y1: n[3] } : null;
+  const e = skyboxMarker(doc), n = e?.get(LINE_KEY)?.split(' ').map(Number);
+  if (!e || !(n?.length === 4 && n.every(Number.isFinite))) return null;
+  let text = '';
+  for (let i = 0; ; i++) { const part = e.get(i ? `${POLY_KEY}${i}` : POLY_KEY); if (part === undefined) break; text += part; }
+  const pts = text ? text.split(';').map((p) => p.trim().split(/\s+/).map(Number)) : [];
+  const poly = pts.length >= 3 && pts.every((p) => p.length === 2 && p.every(Number.isFinite)) ? (pts as Pt[]) : undefined;
+  return { x0: n[0], y0: n[1], x1: n[2], y1: n[3], ...(poly ? { poly } : {}) };
 }
 
 export function skyboxSpec(doc: VmfDocument): SkyboxSpec | null {
@@ -87,7 +109,7 @@ function boundsOf(s: MapSolid): Box3 {
   for (const f of buildBrushFaces(s)) for (const v of f.verts) box.expandByPoint(v);
   return box;
 }
-const past = (l: Line, x: number, y: number) => x < l.x0 || x > l.x1 || y < l.y0 || y > l.y1;
+const past = (l: Line, x: number, y: number) => (l.poly ? !inside(l.poly, x, y) : x < l.x0 || x > l.x1 || y < l.y0 || y > l.y1);
 
 /** Whether a brush is scenery: something seen (not a tool brush) with its middle past the line. */
 export function isSceneryBrush(line: Line, s: MapSolid): boolean {
@@ -186,13 +208,49 @@ function placedBoxFaces(cx: number, cy: number, yaw: number, wide: number, deep:
   });
 }
 
+
+/**
+ * The height of the map's own ground along its edge. The scenery must start at that level (not at a fixed 0) or a step
+ * shows where the two meet. `level` is the typical edge height; `at` is the local one next to the edge.
+ */
+function edgeGround(doc: VmfDocument, line: Line): { level: number; at(x: number, y: number): number } {
+  const CELL = 512, REACH = 768, cells = new Map<string, number[]>(), near: number[] = [];
+  const key = (x: number, y: number) => `${Math.floor(x / CELL)},${Math.floor(y / CELL)}`;
+  for (const s of doc.allSolids()) {
+    if (!s.isDisplacement || isSceneryBrush(line, s)) continue;
+    for (const f of buildBrushFaces(s)) {
+      if (!f.side.dispinfo) continue;
+      const grid = buildDisplacement(f, f.side.dispinfo);
+      if (!grid) continue;
+      for (const p of grid.positions) {
+        if ((line.poly ? edgeDistance(line.poly, p.x, p.y) : Math.min(p.x - line.x0, line.x1 - p.x, p.y - line.y0, line.y1 - p.y)) > REACH) continue;
+        near.push(p.z);
+        const k = key(p.x, p.y), list = cells.get(k);
+        if (list) list.push(p.z); else cells.set(k, [p.z]);
+      }
+    }
+  }
+  near.sort((a, b) => a - b);
+  const level = near.length ? near[Math.floor(near.length / 2)] : 0;
+  return {
+    level,
+    at(x, y) {
+      const i = Math.floor(x / CELL), j = Math.floor(y / CELL);
+      let sum = 0, n = 0;
+      for (let a = i - 1; a <= i + 1; a++) for (let b = j - 1; b <= j + 1; b++) for (const z of cells.get(`${a},${b}`) ?? []) { sum += z; n++; }
+      return n ? sum / n : level;
+    },
+  };
+}
+
 /** The scenery's brushes and entities for a map whose edge is `line`, not yet added to the document. */
 export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground: string): { solids: KVNode[]; entities: KVNode[] } {
   const { x0, y0, x1, y1 } = line, { sides, seed } = spec;
   const solids: KVNode[] = [], entities: KVNode[] = [];
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hw = Math.max(1, (x1 - x0) / 2), hh = Math.max(1, (y1 - y0) / 2);
   /** Distance from the map's middle to its edge along a ray. */
-  const rEdge = (angle: number) => 1 / Math.max(Math.abs(Math.cos(angle)) / hw, Math.abs(Math.sin(angle)) / hh);
+  const poly = line.poly;
+  const rEdge = (angle: number) => (poly ? rayExit(poly, cx, cy, angle) || 1 : 1 / Math.max(Math.abs(Math.cos(angle)) / hw, Math.abs(Math.sin(angle)) / hh));
   /** A point `d` past the map's edge along a ray from its middle. */
   const ringPoint = (angle: number, d: number): [number, number] => {
     const r = rEdge(angle) + d;
@@ -200,19 +258,25 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
   };
   /** How far outside the line a point is along its ray from the map's middle. */
   const outDist = (x: number, y: number) => {
+    if (poly) return signedOutside(poly, x, y);
     const dx = x - cx, dy = y - cy, r = Math.hypot(dx, dy);
     return r ? r - rEdge(Math.atan2(dy, dx)) : 0;
   };
-  const inLine = (x: number, y: number) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+  const inLine = (x: number, y: number) => (poly ? inside(poly, x, y) : x >= x0 && x <= x1 && y >= y0 && y <= y1);
   const kindAt = (angle: number) => sides[sideAt(angle)];
   /** Height at a point: each side's ground style rises from the map's edge, blending smoothly round the corners. */
+  const edge = edgeGround(doc, line);
+  const nearEdge = (x: number, y: number) => (poly ? edge.at(x, y) : edge.at(Math.max(x0, Math.min(x1, x)), Math.max(y0, Math.min(y1, y))));
   const height = (x: number, y: number): number => {
     const d = outDist(x, y);
-    if (d <= 0) return 0;
+    // (Inside a traced outline, and a hair beyond it, the scenery ground dips under the map's own ground: the outline is traced on a grid, so a cell that overlaps the edge must not z-fight with it.)
+    if (d <= 0) return nearEdge(x, y) - (poly ? 48 * smooth((64 - d) / 160) : 0);
+    // Start at the map's own height next to its edge, easing to its typical edge height farther out.
+    const base = nearEdge(x, y) + (edge.level - nearEdge(x, y)) * smooth(d / 2400) - (poly ? 48 * smooth((64 - d) / 160) : 0);
     const angle = Math.atan2(y - cy, x - cx);
     let z = 0, sum = 0;
     for (const [side, w] of sideWeights(angle)) { z += w * rise(sides[side], d, x, y, seed); sum += w; }
-    return sum ? z / sum : 0;
+    return base + (sum ? z / sum : 0);
   };
   const prop = (model: string, x: number, y: number, z: number, yaw: number): void => {
     entities.push(entity(doc, 'prop_static', new Vector3(Math.round(x), Math.round(y), Math.round(z)), {
@@ -221,8 +285,9 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
   };
 
   // --- Ground: breakpoints close to the map, coarser patches far out for the mountains and hills.
+  const patch = poly ? 1024 : PATCH;
   const breaks = (lo: number, hi: number) => {
-    const inner = Math.max(1, Math.ceil((hi - lo) / PATCH)), ring = Math.ceil(FAR / OUTER);
+    const inner = Math.max(1, Math.ceil((hi - lo) / patch)), ring = Math.ceil(FAR / OUTER);
     return [
       ...Array.from({ length: ring }, (_, i) => lo - FAR + i * OUTER),
       ...Array.from({ length: inner + 1 }, (_, i) => Math.round(lo + ((hi - lo) * i) / inner)),
@@ -238,11 +303,13 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
     for (let j = 0; j + 1 < ys.length; j++) {
       const px0 = xs[i], px1 = xs[i + 1], py0 = ys[j], py1 = ys[j + 1];
       const mx = (px0 + px1) / 2, my = (py0 + py1) / 2;
-      if (inLine(mx, my)) continue;
+      // A cell that lies wholly inside the map's outline is the map's own ground. (Rectangle: judged by its middle.)
+      if (poly ? [[mx, my], [px0, py0], [px1, py0], [px1, py1], [px0, py1]].every(([x, y]) => inLine(x, y)) : inLine(mx, my)) continue;
       // Include a patch touching a styled quarter even if its middle is over a "none" quarter.
       const near = [[mx, my], [px0 + 1, py0 + 1], [px1 - 1, py0 + 1], [px1 - 1, py1 - 1], [px0 + 1, py1 - 1]];
       if (!near.some(([x, y]) => active(x, y))) continue;
-      solids.push(terrainPatch(doc, px0, py0, px1 - px0, ground, height, () => 0, 3, 0, py1 - py0));
+      const paved = kindAt(Math.atan2(my - cy, mx - cx)) === 'city';
+      solids.push(terrainPatch(doc, px0, py0, px1 - px0, paved ? CITY_GROUND : ground, height, () => 0, 3, 0, py1 - py0));
     }
   }
 
@@ -283,7 +350,7 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
     });
     if (!touchesCoast) continue;
     const wet = [ringPoint(from, 0), ringPoint(from, FAR), ringPoint(to, FAR), ringPoint(to, 0)].map(([x, y]) => new Vector2(x, y));
-    solids.push(solidNode(doc, prismFaces(wet, -256, -24, { top: WATER, bottom: NODRAW, sides: NODRAW })));
+    solids.push(solidNode(doc, prismFaces(wet, edge.level - 256, edge.level - 24, { top: WATER, bottom: NODRAW, sides: NODRAW })));
   }
 
   // --- Backdrop mountain rings: every quarter shares the same slot grid and distance, so the range lines up where
@@ -326,29 +393,90 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
   treeLine(1, FAR * 0.30, 32, 1950);
   treeLine(2, FAR * 0.44, 32, 2400);
 
-  // --- City: modest street-scale blocks turned to face the middle, a few industrial landmarks and ruined skyline.
-  const CITY_ROWS = [
-    { d: 1100, n: 24, w: [480, 860], deep: [400, 680], h: [320, 896] },
-    { d: 2600, n: 24, w: [680, 1250], deep: [500, 950], h: [576, 1792] },
-    { d: 5200, n: 16, w: [1000, 1900], deep: [750, 1400], h: [960, 2880] },
-    { d: 9000, n: 16, w: [1500, 2800], deep: [1000, 2000], h: [1400, 3840] },
-  ];
-  CITY_ROWS.forEach((row, ri) => {
-    const step = TAU / row.n;
-    for (let i = 0; i < row.n; i++) {
-      const angle = (i + 0.5) * step;
-      if (kindAt(angle) !== 'city') continue;
-      const lot = (k: number) => hash(seed, 500 + ri, i, k);
-      const dd = row.d + (lot(2) - 0.5) * 520;
-      const [x, y] = ringPoint(angle + (lot(1) - 0.5) * step * 0.2, dd);
-      const wide = row.w[0] + lot(3) * (row.w[1] - row.w[0]);
-      const deep = row.deep[0] + lot(4) * (row.deep[1] - row.deep[0]);
-      const tall = Math.round((row.h[0] + lot(5) * (row.h[1] - row.h[0])) / 64) * 64;
-      const top = lot(7) < 0.3 ? 'CONCRETE/CONCRETEFLOOR001A' : 'CONCRETE/CONCRETEWALL001A';
-      const base = height(x, y);
-      solids.push(solidNode(doc, placedBoxFaces(x, y, angle + Math.PI / 2, wide, deep, -16, Math.round(base + tall), {
-        top, bottom: NODRAW, sides: FACADES[Math.floor(lot(6) * FACADES.length) % FACADES.length],
-      })));
+  // --- City: straight rows of blocks parallel to each map edge, like a real city grid (not rings curling round the
+  // map): two rows of low brush blocks near the map, then rows of true skybox buildings, higher and larger the
+  // farther they stand, so the skyline climbs away from the map.
+  const alongOf = (side: Side): [number, number] => (side === 'e' || side === 'w' ? [0, 1] : [1, 0]);
+  const outOf = (side: Side): [number, number] => ({ e: [1, 0], w: [-1, 0], n: [0, 1], s: [0, -1] } as Record<Side, [number, number]>)[side];
+  /** The point `t` along side's edge and `d` out from it (t measured from the map's middle). */
+  const sidePoint = (side: Side, t: number, d: number): [number, number] => {
+    const [ox, oy] = outOf(side), [ax, ay] = alongOf(side);
+    let edgeAt = side === 'e' || side === 'w' ? hw : hh;
+    if (poly) {
+      // Rows follow the map's real outline: where it reaches on the line through this spot.
+      const along = side === 'e' || side === 'w' ? cy + t : cx + t;
+      const reach = scanExtent(poly, side === 'e' || side === 'w' ? 'x' : 'y', along, side === 'e' || side === 'n');
+      if (reach !== null) edgeAt = Math.abs(reach - (side === 'e' || side === 'w' ? cx : cy));
+    }
+    return [cx + ox * (edgeAt + d) + ax * t, cy + oy * (edgeAt + d) + ay * t];
+  };
+  /** Whether a point belongs to `side`'s quarter and that quarter is a city (so rows of two sides never overlap). */
+  const inCity = (side: Side, x: number, y: number) => {
+    const a = Math.atan2(y - cy, x - cx);
+    return sideAt(a) === side && sides[side] === 'city' && !inLine(x, y);
+  };
+  SIDE_ORDER.forEach((side, n) => {
+    if (sides[side] !== 'city') return;
+    const [ox, oy] = outOf(side), [ax] = alongOf(side);
+    // A side's quarter is the wedge between the diagonals, so its rows reach as far along as they stand out.
+    const halfAlong = (side === 'e' || side === 'w' ? hw : hh);
+    const face = (Math.atan2(-oy, -ox) * 180) / Math.PI;
+    const row = (ri: number, d: number, maxDeep: number, sized: (b: CityModel) => boolean, gap: [number, number], skip: number) => {
+      let t = -halfAlong - d, k = 0;
+      while (t < halfAlong + d) {
+        const lot = (j: number) => hash(seed, 900 + n * 10 + ri, k, j);
+        k++;
+        const models = CITY_MODELS.filter((b) => sized(b) && Math.min(b.size[0], b.size[1]) * SCALE <= maxDeep);
+        const m = models[Math.floor(lot(1) * models.length) % models.length];
+        // The long side of a model runs along the row, so slabs line up like a street front.
+        const flip = lot(2) < 0.5 ? 0 : 180;
+        const longX = m.size[0] >= m.size[1];
+        const alongLen = Math.max(m.size[0], m.size[1]) * SCALE, deepLen = Math.min(m.size[0], m.size[1]) * SCALE;
+        const along = t + alongLen / 2, out = d + deepLen / 2 + (lot(3) - 0.5) * 220;
+        t += alongLen + gap[0] + lot(4) * (gap[1] - gap[0]);
+        if (lot(5) < skip) continue;
+        const [x, y] = sidePoint(side, along, out);
+        if (!inCity(side, x, y)) continue;
+        // Yaw puts the model's long axis (x or y) along the row.
+        const alongYaw = ax !== 0 ? 0 : 90;
+        const yaw = alongYaw + (longX ? 0 : 90) + flip;
+        const r = (yaw * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+        // The model's origin is not its middle: put its middle on the spot.
+        const mx = (m.min[0] + m.size[0] / 2) * SCALE, my = (m.min[1] + m.size[1] / 2) * SCALE;
+        const base = height(x, y);
+        prop(m.model, x - (mx * c - my * s), y - (mx * s + my * c), base - m.min[2] * SCALE - 8, yaw);
+      }
+    };
+    // Low brush blocks near the map: street-scale and straight, so the first rows do not look like toys.
+    const LOW = [[1000, 700, 700, 320, 640], [2300, 900, 800, 480, 1100]];
+    LOW.forEach(([d, , , hLo, hHi], ri) => {
+      let t = -halfAlong - d, k = 0;
+      while (t < halfAlong + d) {
+        const lot = (j: number) => hash(seed, 800 + n * 10 + ri, k, j);
+        k++;
+        const wide = 520 + lot(1) * 800, deep = 420 + lot(2) * 520;
+        const along = t + wide / 2;
+        t += wide + 80 + lot(3) * 260;
+        if (lot(4) < 0.12) continue;
+        const [x, y] = sidePoint(side, along, d + deep / 2);
+        if (!inCity(side, x, y)) continue;
+        const tall = Math.round((hLo + lot(5) * (hHi - hLo)) / 64) * 64;
+        const top = lot(7) < 0.3 ? 'CONCRETE/CONCRETEFLOOR001A' : 'CONCRETE/CONCRETEWALL001A';
+        solids.push(solidNode(doc, placedBoxFaces(x, y, 0, ax !== 0 ? wide : deep, ax !== 0 ? deep : wide, -16, Math.round(height(x, y) + tall), {
+          top, bottom: NODRAW, sides: FACADES[Math.floor(lot(6) * FACADES.length) % FACADES.length],
+        })));
+      }
+    });
+    // Skybox buildings farther out. Each row only draws on models that suit its distance.
+    row(0, 3200, 1600, (b) => b.tier === 0, [120, 520], 0.08);
+    row(1, 5200, 2400, (b) => b.tier <= 1, [160, 640], 0.1);
+    row(2, 8000, 3000, (b) => b.tier >= 1 && b.tier <= 2, [240, 900], 0.1);
+    row(3, 11200, 4800, (b) => b.tier >= 2, [400, 1400], 0.15);
+    row(4, 15500, 6400, (b) => b.tier >= 3, [800, 2400], 0.3);
+    if (hash(seed, n, 116) < 0.7) {
+      const t = (hash(seed, n, 117) - 0.5) * halfAlong;
+      const [x, y] = sidePoint(side, t, 11500);
+      if (inCity(side, x, y)) prop(TOWER_MODEL, x, y, height(x, y), face);
     }
   });
 
@@ -363,24 +491,6 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
     const h = Math.round(Math.max(minH, 3900 + hash(seed, 600, i, 120) * 1000));
     ringCard(angle, span, d, -512, -512 + h, CARD.ruin, 600 + i);
   }
-
-  SIDE_ORDER.forEach((side, n) => {
-    if (sides[side] !== 'city') return;
-    const center = SIDE_ANGLE[side];
-    for (let k = 0; k < 4; k++) {
-      const model = SKY_PROPS[Math.floor(hash(seed, n, k, 111) * SKY_PROPS.length) % SKY_PROPS.length];
-      const frac = 0.08 + 0.84 * ((k + 0.3 + hash(seed, n, k, 112) * 0.4) / 4);
-      const angle = center - Math.PI / 4 + frac * (Math.PI / 2);
-      const d = 3600 + hash(seed, n, k, 113) * 6200;
-      const [x, y] = ringPoint(angle, d);
-      prop(model, x, y, height(x, y), (angle * 180) / Math.PI - 90);
-    }
-    if (hash(seed, n, 116) < 0.55) {
-      const angle = center - Math.PI / 4 + (0.16 + hash(seed, n, 117) * 0.68) * (Math.PI / 2);
-      const [x, y] = ringPoint(angle, 11500);
-      prop(TOWER_MODEL, x, y, height(x, y), (angle * 180) / Math.PI - 90);
-    }
-  });
 
   // --- Coast: rock-and-pine cliff cards along two rings. The farther ring is a continuous shoreline; the nearer
   // ring is broken into headlands with open bays in front of it. Cards map one whole texture tile so neighbours
@@ -408,6 +518,14 @@ export function sceneryOf(doc: VmfDocument, line: Line, spec: SkyboxSpec, ground
     prop(TOWER_MODEL, x, y, height(x, y), (angle * 180) / Math.PI - 90);
   }
   return { solids, entities };
+}
+
+/** The outline as marker keys, split so that no value is long. */
+function polyPairs(line: Line): KVPair[] {
+  if (!line.poly) return [];
+  const text = line.poly.map(([x, y]) => `${Math.round(x)} ${Math.round(y)}`).join(';'), out: KVPair[] = [];
+  for (let i = 0, n = 0; i < text.length; i += 700, n++) out.push(new KVPair(n ? `${POLY_KEY}${n}` : POLY_KEY, text.slice(i, i + 700)));
+  return out;
 }
 
 /** What was generated before: its brushes and entities, and the marker. */
@@ -441,7 +559,7 @@ export function addSkybox(doc: VmfDocument, spec: SkyboxSpec, line = mapLine(doc
   const solids = made.solids.map((n) => doc.addSolid(n));
   const marker = new KVNode('entity');
   marker.items.push(new KVPair('id', String(doc.nextId())), new KVPair('classname', 'info_target'), new KVPair('targetname', MARKER), new KVPair('origin', '0 0 -112'),
-    new KVPair(LINE_KEY, `${line.x0} ${line.y0} ${line.x1} ${line.y1}`), new KVPair(SIDES_KEY, SIDES.map(([s]) => spec.sides[s]).join(' ')), new KVPair(SEED_KEY, String(spec.seed)), new KVPair(MADE_KEY, encodeIds(ids)));
+    new KVPair(LINE_KEY, `${line.x0} ${line.y0} ${line.x1} ${line.y1}`), ...polyPairs(line), new KVPair(SIDES_KEY, SIDES.map(([s]) => spec.sides[s]).join(' ')), new KVPair(SEED_KEY, String(spec.seed)), new KVPair(MADE_KEY, encodeIds(ids)));
   return { solids, entities: [marker, ...made.entities].map((n) => doc.addEntity(n)) };
 }
 
