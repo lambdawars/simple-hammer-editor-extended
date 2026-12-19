@@ -52,9 +52,10 @@ export function drawBeyond(c: Ctx, l: Layout, grown: Grown, m: Manner, to: To, k
     else if (kind === 'woods') treeField(c, l, patch.area, to, k, m, u);
     c.restore();
     if (kind === 'cliffs') ticks(c, l, patch, to, k, m, u);
+    if (m === 'survey') continue; // (the survey sheet shows the edge by its hatching alone)
     for (const ring of patch.rings) {
       // The limit of the playable ground: a heavy broken line, with a pale margin so that it reads over anything.
-      stroke(c, ring, to, 5 * u, m === 'survey' ? 'rgba(220,219,211,0.7)' : 'rgba(233,222,185,0.7)', 0, 0, true);
+      stroke(c, ring, to, 5 * u, 'rgba(233,222,185,0.7)', 0, 0, true);
       stroke(c, ring, to, 2.4 * u, t.limit, 2.2 * u, 5, true, [12 * u, 7 * u]);
     }
   }

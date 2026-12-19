@@ -19,6 +19,8 @@ export interface PropSettings {
   amount: number;
   /** Cover: compositions of larger pieces on open ground (none when missing). */
   cover?: number;
+  /** Brush only: turn of the groups on open ground, in degrees. */
+  turn?: number;
 }
 
 export interface PropResult { placed: number; removed: number; capped: number; made: MapEntity[] }
@@ -194,7 +196,7 @@ export function planBrush(editor: Editor, center: Vector3, radius: number, s: Pr
   const replaced = region.wall ? editor.doc.entities.filter((e) => e.get(PROPS_KEY) && e.origin && onBrushedWall(e.origin, region)) : propsNear(editor, center, radius);
   const gone = replaced.filter((e) => !keep.has(e));
   const box = new Box3().setFromCenterAndSize(center, new Vector3(radius * 2, radius * 2, radius * 2));
-  const r = scatterProps(faces, propPreset(s.preset), { seed: s.seed, amount: s.amount, cover: s.cover, only, region, probe: groundProbe(editor, center.z) }, obstacles(editor, box, new Set(gone)));
+  const r = scatterProps(faces, propPreset(s.preset), { seed: s.seed, amount: s.amount, cover: s.cover, only, region, probe: groundProbe(editor, center.z), turn: s.turn }, obstacles(editor, box, new Set(gone)));
   // (On open ground a wall ends the brush's reach: nothing is laid on its far side.)
   const walled = (from: Vector3, to: Vector3): boolean => {
     const way = to.clone().sub(from), far = way.length();

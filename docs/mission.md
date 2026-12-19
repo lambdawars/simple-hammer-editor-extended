@@ -196,6 +196,8 @@ bounds and adds a base slab, but does not crop the VMF.
 
 File → **Layout creator…** → kind **Single player**. It opens blank: ground and the player's Start. **Surprise me** and the mission templates are starters, not the way in. Built maps are named `sp_mission_<n>`.
 
+The screen is built so that it needs no tutorial: a line under the toolbar always says what to do next, with the button that does it (steps ① Start ② objectives ③ Extraction ④ Apply). Start is selected when the creator opens, labelled "your units begin here", and its units are in the inspector. The left panel is a palette of objective types (pick one, then click the map; a ghost of it follows the pointer); the terrain tools are put away behind **🖌 Terrain**. A first-use card offers *Build it myself*, *Surprise me* or a template. The order of the mission is drawn on the map as arrows (Start → objectives → Extraction), with branches dashed.
+
 The mission is one graph (`MissionGraph`, the flowchart's own data) seen three ways: the sheet and strip (where), **🔀 Flow** (what happens, the full flowchart) and **👥 Units** (the player's start). An objective is a place; its beat (Clear, Escort, Hold out...) is a preset, and a place can be anything the flowchart can say:
 
 | On a place | Becomes |
@@ -206,3 +208,52 @@ The mission is one graph (`MissionGraph`, the flowchart's own data) seen three w
 | **Also placed here** | any kit (units, a wave, a message, a capture point...), placed at the place when the mission is applied |
 
 Changes made in the Flow dialog are kept as edits next to the route (`StudioState.flow`: changed fields, stages of its own, stages taken out), so rerolling or moving places does not undo them, and a stage made in the flowchart shows in the strip under **Flow**. Starting a new draft (Surprise me, a template, Blank sheet) clears them. Code: `src/gen/missionStudio.ts` (`studioMission`, `reconcileFlow`), `src/ui/missionFlex.ts`.
+
+## Zoom, scout routes and defences
+
+- **Zoom and pan the sheet.** The mouse wheel zooms about the pointer (the `＋ −` buttons and `⤢` fit-the-map sit top right of the sheet). Drag empty ground to pan, or hold the middle button anywhere. A ruler bottom left reads in map units and metres, and the chosen objective shows its true footprint as a dotted ring. While painting terrain with the brush or rubber, the wheel sizes the tool instead (Ctrl+wheel zooms).
+- **Scout points** are a route from the objective: 1 → 2 → 3, drawn in full only for the chosen objective. Drag a point to move it, right-click to remove it, *Scatter* to reset them, or *Place on map* to click them down one by one. They move with the objective when it is dragged.
+- **Units are chips, not dropdowns.** Each unit is `Name × 3 − ＋`; click the name to swap the unit. The likely units are one-click `＋` buttons, anything else is under *More…*.
+- **Attack waves** (Hold out) are cards in arrival order: unit, size and the time they arrive (steps of 10 s), plus a `＋ Wave` card. *Come from* sets where the waves appear and *Defend* adds up to six points they march to, one after another; both are placed on the map and can be dragged there. Not yet checked in the game: how the waves path to a defend point, and losing when a point falls (the game has no condition for that yet).
+
+## Less on screen, more on the map
+
+- The map carries no instructions: the line above the sheet says what to do next. Start is one ring with a short label.
+- The chosen objective shows its true-size dotted ring with a handle: drag the handle to resize it. A small bar beside it removes it (🗑) or draws a branch (⤳ Branch, then click the objective it can lead to; the condition is edited under More options → Branches).
+- The inspector opens on the name, type, guards and waves. Everything rarely needed (position, your own win rule, branches, timed actions, extra units, optional objective, radio lines) is in one **More options** drawer, which opens itself only when something in it has been changed.
+
+## One badge, one Goal card, units on the map
+
+- An objective's type shows once in the inspector, as a badge (icon and name) with **Change**; the eight-button strip opens only then. The left palette is only for adding.
+- The **Goal card** replaces the old "What happens" box and the Win/Fails line. It says in plain words, using the objective's own name, what wins (🏆), what finishes it and leads on (✓), and any loss it adds of its own (💀). "All your units are lost" holds for every objective, so it is stated once, under Mission ▾ → Settings.
+- Past about 220% zoom the sheet shows the units: your squad at Start, the defenders ("GUARDS") at each objective, and each wave at its source. Blue dots are friendly, red are hostile, with the unit name and count. They are coloured dots, not unit pictures: the editor has no unit icons, only models.
+
+## Triggers on the objective, and exact spawns
+
+- The top of an objective's inspector is a strip: **▶ Starts** (when the objective before it is done, as a link to it), **✓ Done** / **🏆 Win** / **💀 Lose**. There are no Where / Completes when / Branches / When it starts folds any more.
+- Everything extra is a visible card (↪ Branch, ⚙ Switch something, a placed kit, 📐 Position and size, ◇ Side objective), each with its own ✕. One **＋ Add to this objective** menu adds them in plain words; nothing is added until it is chosen.
+- Hold out waves say they start when the objective does and each wait their own time; a bar under the cards shows the waves along the hold. ("Start when the previous wave is cleared" is not offered: the mission engine only fires a wave on a timer.)
+- On the map the chosen objective shows "⚡ starts when … is done", its own arrows stay bold and the others fade.
+- Units are dots at the exact spawn point (guards at `guardSpawn`, waves at the wave source, your squad at Start), one dot per unit up to 10 per kind with a ×n badge. Names, and each wave's wait, show for the chosen objective once zoomed in; other objectives show dots from about 220% zoom.
+
+## Enemy groups, typed counts, one legend
+
+- **Enemies on the map** (left palette): Patrol, Combine squad, Elite team, Hunters, Strider, Zombie horde, Poison pack, Antlion swarm, Antlion guards. Pick one, click the map; the group is made of real game units and stays editable. An enemy group's inspector has the same kinds as buttons, and an objective with no defenders can start from one too. The list is `ENEMY_PRESETS` in `src/gen/missionStudio.ts`.
+- Counts are typed (1–999), not stepped; a wave's wait is in seconds.
+- On the map, units are dots with a ×n badge. The words (which units, when each wave comes, when the objective starts) are in one legend card at the bottom right for the chosen objective, so nothing overlaps at any zoom.
+
+## The palette: a few big tiles, the rest on request
+
+Objectives show Capture, Clear, Hold out and Escort as large icon tiles; Scout, Retrieve, Sabotage and Escape are under **More objectives**. Enemies show Patrol, Combine squad and Zombie horde as icon tiles; the rest (and a blank **Custom** group) are under **More enemies**. Extraction sits under its own Route heading. The "optional side objective" choice is a small checkbox under the objectives.
+
+## Look and icons
+
+Enemy groups use the game's own unit portraits (`materials/vgui/combine/units/…`, `vgui/antlions/…`; the zombie groups borrow the headcrab launch icons, as the game has no zombie portrait), loaded through the same VTF decoder as the material browser and printed as stencils on paper plates. The Mission creator is styled as a Resistance briefing room: concrete-and-olive panels pinned with masking tape, typewriter headings, square stamped tiles and the field sheet taped to the wall. The styling is the last block of `src/style.css`, scoped to `.mission-studio`.
+
+The look follows the in-game paper maps (`references/map`): cream stock with a double border and masking tape, red marker headings and rings, typewriter and serif type, pinned on stained planks under a warm lamp. The last two blocks of `src/style.css` carry it; the colours are `--rs-*` variables on `.mission-studio`.
+
+## Blackboard and survey sheets (current look)
+
+The Mission creator is a chalkboard with survey sheets taped to it. Assets are in `public/ui/resistance/` and were cut from the generated sheets in `references/map/style` (ink and red marks keyed to transparent PNGs, tape keyed from magenta): `board.jpg` (backdrop), `paper.jpg` (sheet texture), `box*.png` (drawn outlines used as `border-image` for tiles and buttons), `red*.png` (marker rings and marks; `red03` circles the chosen tile), `w-*.png` (hand-lettered headings), `chalk*.png` (chalk boxes for the toolbar and stage strip), `tape*.png`. Text uses the system handwriting font (Ink Free, falling back to Segoe Print). Survey is the default sheet look. The CSS is the last block of `src/style.css`, scoped to `.mission-studio`.
+
+**Update:** the backdrop is now a cork board (`cork.jpg`; `wall.jpg`, the plank wall, is kept as an alternative); the toolbar, step row and stage dock are strips of paper with the actions written on them with survey paper pinned on it, and the objective icons are hand-scribbled pen-and-crayon field marks (`i-<objective>.png`, shown by `beatMark` in `src/ui/missionStudio.ts`).

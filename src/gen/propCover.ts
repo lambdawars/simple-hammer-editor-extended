@@ -26,6 +26,13 @@ export interface Member {
   onTop?: number;
   /** Left out when there is no room, without the group failing. */
   optional?: boolean;
+  /**
+   * Along a path: the length it occupies along x. It is then laid along the chord of that stretch of the path, so a stroke
+   * that wobbles or bends does not turn each piece a different way.
+   */
+  span?: number;
+  /** The yaw to use when the group is mirrored, where turning it the other way would put its front on the same side (a gate). */
+  flipYaw?: number;
 }
 
 export interface CoverCtx {
@@ -47,6 +54,8 @@ export interface Composition {
   line?: (c: CoverCtx, length: number) => Member[] | null;
   /** The roles it needs first, and the optional ones after. */
   roles: string[];
+  /** Has a front: laid facing one way only (never turned about or mirrored to make it fit), so a stroke or brush stays coherent. */
+  oriented?: boolean;
   build: (c: CoverCtx) => Member[] | null;
 }
 
@@ -58,6 +67,21 @@ export function dims(model: string): { len: number; dep: number; h: number; lenY
   // (A Combine barricade's wall runs along y even where the feet make it deeper than wide.)
   return ex >= ey && !model.startsWith('props_combine/combine_barricade') ? { len: ex, dep: ey, h: b[5] - b[2], lenYaw: 0 } : { len: ey, dep: ex, h: b[5] - b[2], lenYaw: 90 };
 }
+
+/**
+ * Where each Combine wall piece's actual wall stands inside its box, measured from the meshes: how far to move a piece
+ * across the line (y, towards the front) so that its wall plane lies on y = 0, whatever its box looks like. A slab's wall
+ * is on the +x side of its box (a grate shelf reaches back the other way), a gate's on its -y side (its scanner arms reach +y; it is turned round so they face the slabs' back), a booth's front is on its +x side. Without this, slabs, gates and booths of one line stand in different rows.
+ */
+const PLATE_Y: Record<string, number> = {
+  'props_combine/combine_barricade_tall01a': -33,
+  'props_combine/combine_barricade_med01a': -33,
+  'combine_gate_citizen': -41,
+  'combine_gate_vehicle': -41,
+  'props_combine/combine_booth_short01a': -34,
+};
+/** How far behind its wall plane a slab reaches (its shelf), and a gate in front of it (its arms). */
+const SLAB_BEHIND = 104;
 
 /** A member whose long side runs along x (turned `yaw` more). */
 const mem = (model: string, x: number, y: number, yaw = 0, extra: Partial<Member> = {}): Member => ({ model, x, y, yaw: dims(model).lenYaw + yaw, ...extra });
@@ -367,11 +391,79 @@ const checkpoint: Composition = {
   },
 };
 
+/**
+ * An occupation wall: one kind of tall Combine slab shoulder to shoulder along the whole line, as the plaza and checkpoint
+ * walls are built, a lamp up on some. Pieces touch, so the wall is one straight face (it follows the stroke).
+ */
+const combineWall: Composition = {
+  id: 'combineWall', label: 'Occupation wall', height: 'high', shape: 'linear', roles: ['panel', 'light'], oriented: true,
+  line: (c, length) => {
+    const model = c.pick('panel', 10);
+    if (!model) return null;
+    const { len } = dims(model);
+    const n = Math.floor((length + 1) / (len + 1));
+    if (n < 1) return null;
+    const lamp = c.pick('light', 30);
+    const start = (length - (n * (len + 1) - 1)) / 2;
+    const out: Member[] = [];
+    for (let i = 0; i < n; i++) {
+      out.push(mem(model, start + len / 2 + i * (len + 1), PLATE_Y[model] ?? 0, 0, { span: len }));
+      if (lamp && i % 3 === 1 && c.r(60 + i) < 0.7) out.push(mem(lamp, start + len / 2 + i * (len + 1), PLATE_Y[model] ?? 0, 0, { onTop: out.length - 1, optional: true }));
+    }
+    return out;
+  },
+  build: (c) => {
+    const ms = combineWall.line!(c, 448);
+    return ms && ms.map((m) => ({ ...m, x: m.x - 224 }));
+  },
+};
+
+/**
+ * A checkpoint: a scanner gate (or the wide vehicle gate) in the middle of a wall of slabs, a booth beside the gate
+ * and the lane for vehicles, an APC parked behind. Everything stands on one straight line, so it reads as one structure.
+ */
+const combineCheckpoint: Composition = {
+  id: 'combineCheckpoint', label: 'Checkpoint', height: 'high', shape: 'linear', roles: ['gate', 'panel', 'booth', 'vehicle'], oriented: true,
+  line: (c, length) => {
+    const gate = c.pick('gate', 20), panel = c.pick('panel', 10);
+    if (!gate || !panel) return combineWall.line!(c, length);
+    const g = dims(gate), w = dims(panel);
+    const booth = c.pick('booth', 21);
+    const person = g.len < 280;
+    // the middle: the gate, and (for people) the lane for vehicles and the booth beside it
+    const lane = person ? 192 : 0, b = booth && person ? dims(booth).len : 0;
+    const centre = g.len + lane + b;
+    const side = Math.floor((length - centre) / 2 / (w.len + 1));
+    if (side < 1) return combineWall.line!(c, length);
+    const out: Member[] = [];
+    let x = (length - (centre + 2 * side * (w.len + 1) - 2)) / 2;
+    const slabs = (k: number) => { for (let i = 0; i < k; i++) { out.push(mem(panel, x + w.len / 2, PLATE_Y[panel] ?? 0, 0, { span: w.len })); x += w.len + 1; } };
+    slabs(side);
+    out.push(mem(gate, x + g.len / 2, PLATE_Y[gate] ?? 0, 180, { span: g.len, flipYaw: 0 }));
+    x += g.len;
+    if (person) {
+      x += lane;
+      if (booth) { out.push(mem(booth, x + b / 2, PLATE_Y[booth] ?? 0, 0, { span: b })); x += b; }
+    }
+    slabs(side);
+    const park = c.pick('vehicle', 22);
+    if (park) {
+      const v = dims(park);
+      out.push(mem(park, (length / 2) + (c.r(23) < 0.5 ? -1 : 1) * (g.len / 2 + lane / 2), -(SLAB_BEHIND + v.dep / 2 + 36), 0, { optional: true }));
+    }
+    return out;
+  },
+  build: (c) => {
+    const ms = combineCheckpoint.line!(c, 880);
+    return ms && ms.map((m) => ({ ...m, x: m.x - 440 }));
+  },
+};
+
 export const COMPOSITIONS: Composition[] = [
   line('barricadeLine', 'Barricade line', 'barrier', 'low'),
   line('hedgerow', 'Hedgerow', 'hedge', 'low'),
   nest('nest', 'Firing position', 'low'),
-  containers, wreck, rubble, crates, machinery, ruin, checkpoint,
+  containers, wreck, rubble, crates, machinery, ruin, checkpoint, combineWall, combineCheckpoint,
 ];
 
 export const composition = (id: string): Composition | undefined => COMPOSITIONS.find((x) => x.id === id);

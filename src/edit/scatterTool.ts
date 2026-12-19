@@ -185,7 +185,7 @@ export class ScatterTool implements Tool {
   private current(): ScatterPlan | null {
     const s = scatterSettings();
     const only = scatterFilter();
-    const f = `${s.preset}|${s.seed}|${s.amount}|${s.cover}|${only.shape}|${only.comp ?? ''}|${scatterState.mirror}`;
+    const f = `${s.preset}|${s.seed}|${s.amount}|${s.cover}|${only.shape}|${only.comp ?? ''}|${scatterState.mirror}|${scatterState.turn}`;
     const r = (v: number) => Math.round(v);
     let key = '';
     let make: (() => ScatterPlan) | null = null;
@@ -194,7 +194,7 @@ export class ScatterTool implements Tool {
       key = `S${r(p.x)},${r(p.y)},${r(p.z)}|${scatterState.radius}|${f}`;
       const n = this.normal.clone();
       key += `|${r(n.x * 10)},${r(n.y * 10)},${r(n.z * 10)}`;
-      make = () => planBrush(this.editor, p, scatterState.radius, s, this.stroke.made, only, n);
+      make = () => planBrush(this.editor, p, scatterState.radius, { ...s, turn: scatterState.turn }, this.stroke.made, only, n);
     } else if (this.mode === 'stamp' && (this.stamp.anchor ?? this.point)) {
       const p = this.stamp.anchor ?? this.point!;
       const yaw = this.stampYaw(p);
@@ -460,6 +460,13 @@ export class ScatterTool implements Tool {
     const mode = this.mode;
     if (this.adjusting) return false;
     if (e.key === 'Escape' && (this.line.pending || this.line.down)) { this.cancelLine(); this.refresh(); return true; }
+    if (mode === 'scatter' && (e.key === ',' || e.key === '.')) {
+      scatterState.turn = (scatterState.turn + (e.key === ',' ? -15 : 15) + 360) % 360;
+      this.dirty = true;
+      this.editor.emit('scatterhover');
+      this.refresh();
+      return true;
+    }
     if (mode !== 'scatter') {
       if (e.key === 'm' || e.key === 'M') { scatterState.mirror = !scatterState.mirror; this.dirty = true; this.editor.emit('scatterhover'); this.refresh(); return true; }
       if (mode === 'stamp' && (e.key === ',' || e.key === '.')) {

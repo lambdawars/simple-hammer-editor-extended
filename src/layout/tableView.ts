@@ -4,7 +4,7 @@
  */
 import {
   AmbientLight, BoxGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DirectionalLight, DoubleSide, Float32BufferAttribute, Group, HemisphereLight,
-  IcosahedronGeometry, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, Quaternion, Scene,
+  IcosahedronGeometry, InstancedMesh, Line, LineBasicMaterial, Matrix4, Mesh, MeshStandardMaterial, PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, Quaternion, Scene,
   SRGBColorSpace, RepeatWrapping, BufferGeometry, Vector3, WebGLRenderer, type Object3D,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -41,12 +41,17 @@ function woodTexture(): CanvasTexture {
 
 export class TableView {
   readonly canvas: HTMLCanvasElement;
-  private renderer: WebGLRenderer;
-  private scene = new Scene();
-  private camera = new PerspectiveCamera(38, 1, 50, 200000);
-  private controls: OrbitControls;
-  private model = new Group();
-  private size = 12288;
+  protected renderer: WebGLRenderer;
+  protected scene = new Scene();
+  protected camera = new PerspectiveCamera(38, 1, 50, 200000);
+  protected controls: OrbitControls;
+  protected model = new Group();
+  protected size = 12288;
+  /** The look of the rim and whether string is stretched over the model: a subclass changes them. */
+  protected rimColour = 0xa57d52;
+  protected strings = true;
+  /** How far the ground is stretched up, in the model maker's way. */
+  protected stretch = STRETCH;
   private frame = 0;
   private running = false;
   private sheet: CanvasTexture | null = null;
@@ -73,7 +78,7 @@ export class TableView {
     this.controls.maxPolarAngle = 1.5;
     this.home();
   }
-  private sun: DirectionalLight;
+  protected sun: DirectionalLight;
 
   resize(w: number, h: number): void {
     this.renderer.setSize(w, h, false);
@@ -109,6 +114,13 @@ export class TableView {
     };
     tick();
   }
+
+  /** Stops drawing (the tab is hidden); start() carries on. */
+  stop(): void { this.running = false; cancelAnimationFrame(this.frame); }
+
+  /** The shared flight keys of the hologram: this view is orbited with the mouse alone. */
+  readonly isLooking = false;
+  keyDown(_e: KeyboardEvent): void { /* nothing */ }
 
   dispose(): void {
     this.running = false;
@@ -147,7 +159,7 @@ export class TableView {
 
     // The land: a grid of heights with the sheet over it, and a cardboard edge down to the table.
     const N = Math.min(192, n * 2), pos: number[] = [], uv: number[] = [], idx: number[] = [];
-    const z = (i: number, j: number) => relief.at((i / N - 0.5) * S, (j / N - 0.5) * S) * STRETCH;
+    const z = (i: number, j: number) => relief.at((i / N - 0.5) * S, (j / N - 0.5) * S) * this.stretch;
     for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) { pos.push((i / N - 0.5) * S, (j / N - 0.5) * S, z(i, j)); uv.push(i / N, j / N); }
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const a = j * (N + 1) + i, b = a + 1, c = a + N + 1, d = c + 1; idx.push(a, b, d, a, d, c); }
     const land = new BufferGeometry();
@@ -177,17 +189,39 @@ export class TableView {
     skirt.computeVertexNormals();
     this.model.add(new Mesh(skirt, new MeshStandardMaterial({ color: 0xcdbd98, roughness: 1, side: DoubleSide })));
 
+    // A wooden rim round the model, as on a sand table, and white string stretched across it in a grid.
+    {
+      const rim = S * 0.035, top = 230, rimMat = new MeshStandardMaterial({ color: this.rimColour, roughness: 0.7 });
+      const beams: [number, number, number, number][] = [[0, -half - rim / 2, S + rim * 2, rim], [0, half + rim / 2, S + rim * 2, rim], [-half - rim / 2, 0, rim, S], [half + rim / 2, 0, rim, S]];
+      for (const [bx, by, bw, bd] of beams) {
+        const m = new Mesh(new BoxGeometry(bw, bd, top + BASE), rimMat);
+        m.position.set(bx, by, (top - BASE) / 2);
+        m.castShadow = m.receiveShadow = true;
+        this.model.add(m);
+      }
+      const string = new LineBasicMaterial({ color: 0xf2eee2, transparent: true, opacity: 0.8 });
+      const GRID = 8;
+      for (let k = 1; this.strings && k < GRID; k++) {
+        const c = (k / GRID - 0.5) * S;
+        for (const alongX of [true, false]) {
+          const pts: Vector3[] = [];
+          for (let t = 0; t <= N; t++) { const u = (t / N - 0.5) * S; const x = alongX ? u : c, y = alongX ? c : u; pts.push(new Vector3(x, y, relief.at(x, y) * this.stretch + 12)); }
+          this.model.add(new Line(new BufferGeometry().setFromPoints(pts), string));
+        }
+      }
+    }
+
     // The table.
     const wood = woodTexture();
     const tableMat = new MeshStandardMaterial({ map: wood, roughness: 0.8 });
     const table = new Mesh(new PlaneGeometry(S * 5, S * 5), tableMat);
     // The editor's own wood, from the game's files, when it can be had: the painted one stands in until then.
-    void this.gameWood(tableMat, S * 5);
+    void this.surface(tableMat, S * 5);
     table.position.z = -BASE;
     table.receiveShadow = true;
     this.model.add(table);
 
-    const stand = (x: number, y: number) => relief.at(x, y) * STRETCH;
+    const stand = (x: number, y: number) => relief.at(x, y) * this.stretch;
     this.addBuildings(l, grown, stand);
     this.addWalls(grown, stand);
     this.addRounds(grown, stand);
@@ -200,10 +234,25 @@ export class TableView {
     const sc = sun.shadow.camera;
     sc.left = sc.bottom = -S * 0.75; sc.right = sc.top = S * 0.75; sc.near = 1; sc.far = S * 4;
     sc.updateProjectionMatrix();
+    this.dress(l, relief);
     if (first) this.home();
   }
 
+  /** For a subclass: whatever else stands round the model, added to it in the model's own axes. */
+  protected dress(_l: Layout, _relief: ReturnType<typeof makeRelief>): void { /* nothing */ }
+
+  /** What the big plane under (or behind) the model is covered with. */
+  protected surface(mat: MeshStandardMaterial, span: number): Promise<void> { return this.gameWood(mat, span); }
+
   private async gameWood(mat: MeshStandardMaterial, span: number): Promise<void> {
+    // The scuffed laminate of a briefing-room table, then the game's own wood if that can't be had.
+    try {
+      const img = await new Promise<HTMLImageElement>((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = '/ui/resistance/table.jpg'; });
+      const t = new CanvasTexture(img);
+      t.colorSpace = SRGBColorSpace; t.userData.keep = true; t.wrapS = t.wrapT = RepeatWrapping; t.repeat.set(span / 9000, span / 9000); t.anisotropy = 8;
+      mat.map = t; mat.roughness = 0.55; mat.needsUpdate = true;
+      return;
+    } catch { /* fall through */ }
     for (const name of ['wood/woodfloor001a', 'wood/woodfloor008a', 'wood/woodbeam001a', 'wood/woodwall012a']) {
       const got = await loadTexture(name).catch(() => null);
       if (!got) continue;
@@ -220,7 +269,7 @@ export class TableView {
     }
   }
 
-  private box(w: number, d: number, h: number, colour: number, x: number, y: number, z: number, angle: number): Mesh {
+  protected box(w: number, d: number, h: number, colour: number, x: number, y: number, z: number, angle: number): Mesh {
     const m = new Mesh(new BoxGeometry(w, d, h), new MeshStandardMaterial({ color: colour, roughness: 0.85 }));
     m.position.set(x, y, z + h / 2);
     m.rotation.z = angle;

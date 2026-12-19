@@ -73,9 +73,9 @@ export const PROP_PRESETS: PropPreset[] = [
     mounts: { models: [['props_forest/floodlight', 2], ['props_wasteland/light_spotlight01_base', 1]], height: [140, 230] },
   },
   {
-    id: 'combine', label: 'Combine outpost', icon: '⬡', hint: 'Stacked Combine supply crates and low barricades, cameras and monitors on the walls.',
-    cover: { roles: {'barrier':[['props_combine/combine_barricade_short01a',2],['props_combine/combine_barricade_short02a',2],['props_combine/combine_barricade_med01a',2],['props_combine/combine_barricade_tall01a',1]], 'low':[['props_combine/combine_barricade_short01a',2],['props_combine/combine_barricade_short02a',2]], 'crate':[['pg_props/pg_obj/ja_combine_crate',3],['pg_props/pg_obj/ja_combine_crate_big',1]], 'vehicle':[['combine_apc_static',2],['combine_apc_destroyed_gib01_static',1]], 'wall':[['props_combine/combine_barricade_med02a',2],['props_combine/combine_barricade_tall01a',1]], 'chunk':[['pg_props/pg_obj/ja_combine_crate',1]], 'accent':[['props_junk/trafficcone001a',1]]}, comps: [['barricadeLine',4],['nest',3],['crates',2],['checkpoint',1],['wreck',1]] },
-    sets: [['combineStack', 4], ['combineSupply', 3], ['combineCover', 3]],
+    id: 'combine', label: 'Combine outpost', icon: '⬡', hint: 'Occupation walls of tall Combine slabs, checkpoints with scanner gates and booths, guard posts and low barricades; cameras and monitors on the walls.',
+    cover: { roles: {'panel':[['props_combine/combine_barricade_tall01a',3],['props_combine/combine_barricade_med01a',2]], 'gate':[['combine_gate_citizen',3],['combine_gate_vehicle',1]], 'booth':[['props_combine/combine_booth_short01a',1]], 'light':[['props_combine/combine_light002a',1]], 'vehicle':[['combine_apc_static',1]]}, comps: [['combineWall',3],['combineCheckpoint',4]] },
+    sets: [['combineWall', 4], ['combineCheckpoint', 3], ['combineGate', 2], ['combinePost', 2], ['combineCover', 2]],
     mounts: { models: [['props_combine/combinecamera001', 2], ['props_combine/combine_light002a', 2], ['props_combine/combine_intmonitor001', 1]], height: [110, 220] },
   },
   {
@@ -179,6 +179,8 @@ export interface ScatterOptions {
   region?: Region;
   /** Brush mode: floors are found by asking the world (displacements and any brush) instead of from faces. */
   probe?: GroundProbe;
+  /** Brush mode: every group out in the open is turned this many degrees from where the layout puts it. */
+  turn?: number;
 }
 export interface ScatterResult { placements: PropPlacement[]; capped: number; groups: number }
 
@@ -379,7 +381,7 @@ function standSet(face: number, pieces: SetPiece[], f: SetFrame, mirror: boolean
   const side = mirror ? -1 : 1;
   const out: (PropPlacement | null)[] = [];
   for (const piece of pieces) {
-    const turn = turned(piece.model, f.facing, side * (piece.yaw ?? 0), piece.pitch ?? 0, side * (piece.roll ?? 0));
+    const turn = turned(piece.model, f.facing, side < 0 && piece.flip !== undefined ? piece.flip : side * (piece.yaw ?? 0), piece.pitch ?? 0, side * (piece.roll ?? 0));
     const below = piece.on === undefined ? undefined : out[piece.on];
     if (!turn || below === null) { out.push(null); continue; }
     const { cs, angles } = turn;
@@ -806,7 +808,7 @@ export function coverChoices(preset: PropPreset, filter: CoverFilter = {}, need?
 }
 
 /** What a composition is made of in a theme, and how far it reaches. */
-function buildCover(k: number, preset: PropPreset, filter: CoverFilter, length?: number): { id: string; height: CoverHeight; members: Member[]; reach: number } | null {
+function buildCover(k: number, preset: PropPreset, filter: CoverFilter, length?: number): { id: string; height: CoverHeight; members: Member[]; reach: number; oriented: boolean } | null {
   const cover = preset.cover;
   const choices = coverChoices(preset, filter, length === undefined ? undefined : 'linear');
   if (!cover || !choices.length) return null;
@@ -823,7 +825,7 @@ function buildCover(k: number, preset: PropPreset, filter: CoverFilter, length?:
   const members = length !== undefined ? comp.line?.(ctx, length) : comp.build(ctx);
   if (!members?.length) return null;
   const extent = (m: Member) => Math.hypot(m.x, m.y) + Math.hypot(dims(m.model).len, dims(m.model).dep) / 2;
-  return { id: comp.id, height: comp.height, members, reach: Math.max(...members.map(extent)) };
+  return { id: comp.id, height: comp.height, members, reach: Math.max(...members.map(extent)), oriented: !!comp.oriented };
 }
 
 const pickModel = (models: [string, number][], r: number): string => {
@@ -883,12 +885,43 @@ function anchoredFrame(at: Vector3, yaw: number, mirror: boolean): Frame {
   const co = Math.cos(rad(yaw)), si = Math.sin(rad(yaw));
   return (m) => {
     const ly = mirror ? -m.y : m.y;
-    return { x: at.x + m.x * co - ly * si, y: at.y + m.x * si + ly * co, yaw: yaw + (mirror ? -m.yaw : m.yaw) };
+    return { x: at.x + m.x * co - ly * si, y: at.y + m.x * si + ly * co, yaw: yaw + (mirror ? (m.flipYaw ?? -m.yaw) : m.yaw) };
   };
 }
 
+/**
+ * A hand-drawn stroke wobbles by a few units at every mouse sample, which turns each piece a different way. This resamples
+ * it evenly and averages each point with its neighbours a few pieces either side, keeping the ends and the real bends.
+ */
+export function smoothPath(path: Vector3[]): Vector3[] {
+  if (path.length < 3) return path;
+  const STEP = 16, REACH = 6;
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y));
+  const total = cum[cum.length - 1];
+  if (total < STEP * 2) return path;
+  const n = Math.max(2, Math.round(total / STEP));
+  const pts: Vector3[] = [];
+  let seg = 1;
+  for (let k = 0; k <= n; k++) {
+    const d = (k / n) * total;
+    while (seg < cum.length - 1 && cum[seg] < d) seg++;
+    const span = cum[seg] - cum[seg - 1] || 1, t = Math.min(1, Math.max(0, (d - cum[seg - 1]) / span));
+    pts.push(new Vector3(path[seg - 1].x + (path[seg].x - path[seg - 1].x) * t, path[seg - 1].y + (path[seg].y - path[seg - 1].y) * t, path[seg - 1].z + (path[seg].z - path[seg - 1].z) * t));
+  }
+  return pts.map((p, k) => {
+    if (k === 0 || k === n) return p;
+    // (a narrower window near the ends, so they stay where they were drawn)
+    const w = Math.min(REACH, k, n - k);
+    let x = 0, y = 0;
+    for (let j = k - w; j <= k + w; j++) { x += pts[j].x; y += pts[j].y; }
+    return new Vector3(x / (2 * w + 1), y / (2 * w + 1), p.z);
+  });
+}
+
 /** The frame of a group laid along a path: x is the distance along it, y the distance to the side. */
-function pathFrame(path: Vector3[], mirror: boolean): { frame: Frame; length: number } {
+function pathFrame(rough: Vector3[], mirror: boolean): { frame: Frame; length: number } {
+  const path = smoothPath(rough);
   const cum = [0];
   for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y));
   const length = cum[cum.length - 1];
@@ -903,9 +936,15 @@ function pathFrame(path: Vector3[], mirror: boolean): { frame: Frame; length: nu
   return {
     length,
     frame: (m) => {
-      const p = at(m.x);
       const ly = mirror ? -m.y : m.y;
-      return { x: p.x - p.ty * ly, y: p.y + p.tx * ly, yaw: (Math.atan2(p.ty, p.tx) * 180) / Math.PI + (mirror ? -m.yaw : m.yaw) };
+      let p = at(m.x);
+      if (m.span) {
+        // along the chord of the stretch it covers: one straight piece of wall, its ends on the path
+        const a = at(m.x - m.span / 2), b = at(m.x + m.span / 2);
+        const d = Math.hypot(b.x - a.x, b.y - a.y);
+        if (d > 1) p = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, tx: (b.x - a.x) / d, ty: (b.y - a.y) / d };
+      }
+      return { x: p.x - p.ty * ly, y: p.y + p.tx * ly, yaw: (Math.atan2(p.ty, p.tx) * 180) / Math.PI + (mirror ? (m.flipYaw ?? -m.yaw) : m.yaw) };
     },
   };
 }
@@ -920,11 +959,13 @@ function layCover(groups: CoverGroup[], preset: PropPreset, o: ScatterOptions, w
     if (!b) continue;
     if (sites.some((s) => s.c.distanceTo(g.at) < s.r + b.reach + LANE)) continue;
     const along = wallYaw(g.at, walls);
-    // away from walls every group of one layout keeps to the same two directions
-    const free = Math.floor(hash01(o.seed, 910) * 2) * 90 + (hash01(g.k, 910) < 0.5 ? 0 : 90);
-    const turns = along !== null ? [along, along + 180, along + 90, along + 270] : [free, free + 180, free + 90, free + 270];
+    // away from walls every group of one layout faces the same way (the Rotate setting turns them all)
+    const free = Math.floor(hash01(o.seed, 910) * 2) * 90;
+    const base = (along ?? free) + (o.turn ?? 0);
+    // (a group with a front is never turned about or mirrored to make it fit: it is left out instead)
+    const turns = b.oriented ? [base] : [base, base + 180, base + 90, base + 270];
     let made: PropPlacement[] | null = null;
-    for (let v = 0; v < turns.length * 2 && !made; v++) {
+    for (let v = 0; v < turns.length * (b.oriented ? 1 : 2) && !made; v++) {
       const mirror = (v & 1) === 1;
       made = tryCover(g.at.z, b.members, anchoredFrame(g.at, turns[v >> 1], mirror), g.ground, seq.n, b.id, env, placed);
     }
@@ -1029,7 +1070,13 @@ export function scatterProps(faces: SurfaceFace[], preset: PropPreset, o: Scatte
   if (o.region && o.probe) all.push(...terrainGroups(o.region, o.probe, o.seed));
   if (o.region) { const { center, radius } = o.region; all = all.filter((g) => g.terrain || anchorOf(g).distanceTo(center) <= radius); }
   const walls = wallsOf(faces);
-  for (const g of all) { const along = g.at ? wallYaw(g.at, walls) : null; if (along !== null) g.facing = along - 90; }
+  const turn = o.turn ?? 0;
+  for (const g of all) {
+    if (!g.at) continue;
+    const along = wallYaw(g.at, walls);
+    // (away from walls every set of one layout faces the same way as the cover groups do, so a brush lays a coherent area)
+    g.facing = (along ?? Math.floor(hash01(o.seed, 910) * 2) * 90) - 90 + turn;
+  }
   // fittings first: the sets keep clear of them
   layGroups(all.filter((g) => g.p < share).sort((a, b) => Number(!!b.mount) - Number(!!a.mount) || a.p - b.p), preset, env, laid);
   // a circle the layout left empty still gets something

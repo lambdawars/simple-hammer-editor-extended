@@ -18,6 +18,7 @@ import { grow, nothing, type Grown } from '../layout/fill.ts';
 import { SHAPES, clearBorder, defaultBorder, makeBorder, randomBorder } from '../layout/border.ts';
 import { HEIGHT_MODES, flatten, heightAtCell, paintHeight, rollingHills, type HeightMode } from '../layout/relief.ts';
 import { TableView } from '../layout/tableView.ts';
+import { BriefingView } from '../layout/briefingView.ts';
 import { INSIDES } from '../layout/interiors.ts';
 import { LOOKS, drawLayout, layoutShapes, type Look } from '../layout/view.ts';
 import { HologramView } from '../minimap/hologram.ts';
@@ -82,9 +83,9 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
   /** The stretch of road chosen (its two points). */
   let road: string | null = null;
   type Viewer = { canvas: HTMLCanvasElement; start(): void; resize(w: number, h: number): void; home(): void; dispose(): void };
-  let view: (Viewer & { kind: 'table' | 'holo' }) | null = null;
+  let view: (Viewer & { kind: 'table' | 'holo' | 'room' }) | null = null;
   /** The 3D view: the table (survey sheet over real hills, toy buildings) or the glowing hologram. */
-  let viewKind: 'table' | 'holo' = localStorage.getItem('she_layout_view') === 'holo' ? 'holo' : 'table';
+  let viewKind: 'table' | 'holo' | 'room' = ((v) => (v === 'holo' || v === 'room' ? v : 'table'))(localStorage.getItem('she_layout_view'));
   let heightMode: HeightMode = 'raise';
   let in3d = true;
   const past: Layout[] = [], future: Layout[] = [];
@@ -154,6 +155,7 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
   const showView = () => {
     if (!view) return;
     if (view.kind === 'table') (view as unknown as TableView).show(layout, grown);
+    else if (view.kind === 'room') (view as unknown as BriefingView).show(layout, grown);
     else (view as unknown as HologramView).show(layoutShapes(layout, grown), { palette: 'teal', height: 1.4, zones: true, spin: false, table: true });
   };
   const remember = () => { past.push(cloneLayout(layout)); if (past.length > 40) past.shift(); future.length = 0; };
@@ -502,7 +504,7 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
       }, look === id))),
       button('↶', 'Undo (Ctrl+Z)', () => step(past, future)),
       button('↷', 'Redo (Ctrl+Y)', () => step(future, past)),
-      ...(in3d ? [h('div.layout-group', {}, button('Table', 'A model on a table: the survey sheet over the real hills, with toy buildings', () => { viewKind = 'table'; localStorage.setItem('she_layout_view', viewKind); renderAll(); }, viewKind === 'table'), button('Hologram', 'The glowing hologram', () => { viewKind = 'holo'; localStorage.setItem('she_layout_view', viewKind); renderAll(); }, viewKind === 'holo'))] : []),
+      ...(in3d ? [h('div.layout-group', {}, button('Table', 'A model on a table: the survey sheet over the real hills, with toy buildings', () => { viewKind = 'table'; localStorage.setItem('she_layout_view', viewKind); renderAll(); }, viewKind === 'table'), button('Briefing room', 'The relief map on a bunker wall under a strip light, as in the Resistance briefing room', () => { viewKind = 'room'; localStorage.setItem('she_layout_view', viewKind); renderAll(); }, viewKind === 'room'), button('Hologram', 'The glowing hologram', () => { viewKind = 'holo'; localStorage.setItem('she_layout_view', viewKind); renderAll(); }, viewKind === 'holo'))] : []),
       ...(in3d ? [button('⌖ Reset view', 'The 3D view as it opens (or double click it)', () => view?.home())] : []),
       button('3D', in3d ? 'Hide the 3D view' : 'Show the 3D view', () => { in3d = !in3d; renderAll(); }, in3d),
       create);
@@ -534,7 +536,7 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
     watch.disconnect();
     if (in3d) {
       if (view && view.kind !== viewKind) { view.dispose(); view = null; }
-      if (!view) view = Object.assign(viewKind === 'table' ? new TableView() : new HologramView(), { kind: viewKind }) as unknown as Viewer & { kind: 'table' | 'holo' };
+      if (!view) view = Object.assign(viewKind === 'table' ? new TableView() : viewKind === 'room' ? new BriefingView() : new HologramView(), { kind: viewKind }) as unknown as Viewer & { kind: 'table' | 'holo' | 'room' };
       view.canvas.className = 'mm-holo';
       view.start();
     } else { view?.dispose(); view = null; }

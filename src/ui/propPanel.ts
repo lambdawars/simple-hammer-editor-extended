@@ -12,6 +12,8 @@ import type { DressTarget } from '../edit/dress.ts';
 /** How the Scatter props tool works: a circle over an area, one group stamped and turned, or a line along a stroke. */
 export type ScatterMode = 'scatter' | 'stamp' | 'line' | 'seat' | 'nudge';
 const state = { preset: 'alley', amount: 1, cover: 2, seed: 1, radius: 384, lock: false, preview: true, synced: '', mode: 'scatter' as ScatterMode, shape: 'any' as 'any' | 'linear' | 'round', comp: '', mirror: false,
+  /** Brush: turn of the groups laid on open ground (degrees). */
+  turn: 0,
   /** Settle: how much further than touching props are pushed into the ground. */
   sink: 0,
   nudge: { turn: 25, move: 8, tilt: 3, sink: 2, skin: false } as NudgeAmounts,
@@ -209,6 +211,13 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
       : 'Drag a stroke, or click a start and then an end. Shift keeps it straight; Esc cancels. The pieces follow the stroke.'));
   }
 
+  if (mode === 'scatter') {
+    const turnSlider = h('input', { type: 'range', min: '0', max: '345', step: '15', value: String(state.turn), title: 'Turn the groups laid on open ground (, and . turn 15°)' }) as HTMLInputElement;
+    const turnShown = h('span.muted', {}, `${state.turn}°`);
+    turnSlider.oninput = () => { state.turn = Number(turnSlider.value); turnShown.textContent = `${state.turn}°`; editor.emit('scatterpreview'); };
+    turnSlider.onchange = changed;
+    rows.push(h('div.row', {}, h('span', {}, 'Rotate'), turnSlider, turnShown));
+  }
   const radiusSlider = h('input', { type: 'range', min: '64', max: '1024', step: '32', value: String(state.radius) }) as HTMLInputElement;
   const radiusNum = h('input.prop-num', { type: 'number', min: '64', max: '1024', step: '32', value: String(state.radius), title: 'Brush radius in Hammer units' }) as HTMLInputElement;
   const setRadius = (v: number) => {

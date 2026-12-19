@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- Added a Rotate control to the Scatter brush (and , and . keys, 15° each): groups on open ground in the preview turn before they are placed
+
+### Changed
+- Line tool: a hand-drawn stroke is smoothed, and each Combine wall piece is laid along its own stretch of it, so slabs no longer turn a different way at every mouse wobble
+- Combine outpost walls and checkpoints now use only the straight slab models (tall01a, med01a), and each slab, gate and booth is placed by where its own wall plane sits and which way its front faces, measured from the models, so they stand on one line facing the same way
+- Rebuilt the Combine outpost props on the occupation references: walls of tall Combine slabs, checkpoints with a scanner gate, booth and funnelling barricades, a vehicle gate, guard posts and low cover. The reskinned supply crates and traffic cones are gone from it
+
 ## 0.4.0 - 2026-12-10
 
 ### Added

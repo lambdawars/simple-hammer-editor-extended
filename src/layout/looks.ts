@@ -2,7 +2,8 @@
  * The sheet in the manner of the maps the rebels pin up: a painted poster (hatched ground you cannot cross, black
  * pictures of what stands there, red marker) and a grey survey sheet (contour lines, thin roads, red lambdas).
  */
-import { CLEAR, ZONE, areaAt, hash, type Fill, type Layout, type Point, type XY } from './model.ts';
+import { handWidth, handWrite } from './handwriting.ts';
+import { CELL, CLEAR, ZONE, areaAt, hash, type Fill, type Layout, type Point, type XY } from './model.ts';
 import { outline, type Building, type Grown, type Mark } from './fill.ts';
 import { drawBeyond } from './beyond.ts';
 import { RUIN_WALLS, planHouse } from './interiors.ts';
@@ -63,17 +64,44 @@ function wear(s: number, edge: string): HTMLCanvasElement {
   return over;
 }
 
+/**
+ * Text as a hand writes it with a marker: every letter a little off the line, turned, and a little too big or small, the stroke
+ * gone over twice. The same text always shakes the same way, so that nothing crawls while it is drawn.
+ */
+export function handText(c: Ctx, text: string, x: number, y: number, size: number, colour: string, halo: string, align: CanvasTextAlign = 'center', tilt = 0, bold = true): void {
+  if (handWrite(c, text, x, y, size, colour, halo, align, tilt)) return;
+  c.save();
+  c.font = `${bold ? 'bold ' : ''}${size}px ${HAND}`;
+  c.textBaseline = 'middle'; c.textAlign = 'left'; c.lineJoin = 'round';
+  const chars = [...text], adv = chars.map((ch) => c.measureText(ch).width);
+  const total = adv.reduce((p, q) => p + q, 0) * 0.97;
+  let seed = 0;
+  for (const ch of chars) seed = (seed * 31 + ch.charCodeAt(0)) % 9973;
+  c.translate(x, y); c.rotate(tilt);
+  let px = align === 'center' ? -total / 2 : align === 'right' ? -total : 0;
+  chars.forEach((ch, i) => {
+    const j = (n: number) => hash(i + 1, seed, n) - 0.5, w = adv[i] * 0.97;
+    c.save();
+    c.translate(px + w / 2 + j(4) * size * 0.06, j(2) * size * 0.14);
+    c.rotate(j(1) * 0.2);
+    c.scale(1 + j(3) * 0.2, 1 + j(5) * 0.18);
+    if (halo) { c.lineWidth = Math.max(3, size * 0.22); c.strokeStyle = halo; c.strokeText(ch, -w / 2, 0); }
+    c.fillStyle = colour; c.fillText(ch, -w / 2, 0);
+    c.globalAlpha = 0.55; c.fillText(ch, -w / 2 + size * 0.025, size * 0.012);
+    c.restore();
+    px += w * (1 + j(6) * 0.12);
+  });
+  c.restore();
+}
+
 /** A letter or two of red marker, or a name, with the paper showing round it so that it reads over anything. */
 function marker(c: Ctx, text: string, x: number, y: number, size: number, colour: string, halo: string, tilt = -0.05): void {
+  // (A name near the edge is moved in, not cut off.)
   c.save();
   c.font = `bold ${size}px ${HAND}`;
-  // (A name near the edge is moved in, not cut off.)
-  const half = c.measureText(text).width / 2 + size * 0.6;
-  c.translate(Math.max(half, Math.min(c.canvas.width - half, x)), Math.max(size, Math.min(c.canvas.height - size, y))); c.rotate(tilt);
-  c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
-  c.lineWidth = size * 0.22; c.strokeStyle = halo; c.strokeText(text, 0, 0);
-  c.fillStyle = colour; c.fillText(text, 0, 0);
+  const half = (handWidth(text, size, colour) ?? c.measureText(text).width) / 2 + size * 0.6;
   c.restore();
+  handText(c, text, Math.max(half, Math.min(c.canvas.width - half, x)), Math.max(size, Math.min(c.canvas.height - size, y)), size, colour, halo, 'center', tilt);
 }
 
 /** A circle gone round twice by hand. */
@@ -175,7 +203,106 @@ function silhouette(c: Ctx, l: Layout, b: Building, to: To, k: number, u: number
  * the doorways simply left open, over a light floor. Seen in the building's own frame: the caller has moved and turned
  * the canvas to its middle. A ruin is its two stretches of wall; what lies between them is the way in.
  */
-function floorPlan(c: Ctx, l: Layout, b: Building, k: number, u: number, ink: string, floor: string): void {
+/** Walls, fences and low walls on the survey sheet, in pencil: tall walls solid and dark, low walls in dashes, fences as a thin line with crosses. */
+function penFree(c: Ctx, list: Grown['walls'], to: To, u: number): void {
+  const runs: { kind: Grown['walls'][number]['kind']; pts: [number, number][] }[] = [];
+  for (const w of list) {
+    const a = to(...w.a), b = to(...w.b), last = runs[runs.length - 1], end = last?.pts[last.pts.length - 1];
+    if (last && last.kind === w.kind && Math.hypot(end[0] - a[0], end[1] - a[1]) < 0.5) last.pts.push(b);
+    else runs.push({ kind: w.kind, pts: [a, b] });
+  }
+  const path = (pts: [number, number][]) => { c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); };
+  const tall: [number, number][][] = [];
+  for (const { kind, pts } of runs) {
+    if (kind === 'wall') {
+      // One path with round joins, so that a bend or a meeting of two walls is one clean shape.
+      tall.push(pts);
+    } else if (kind === 'fence') {
+      c.save(); c.lineCap = 'round'; c.strokeStyle = 'rgba(38,37,33,0.85)'; c.lineWidth = 1.3 * u;
+      path(pts); c.stroke();
+      c.lineWidth = 1.1 * u; c.beginPath();
+      let due = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, ay] = pts[i - 1], [bx, by] = pts[i], len = Math.hypot(bx - ax, by - ay);
+        for (; due <= len; due += 13 * u) { const x = ax + ((bx - ax) * due) / (len || 1), y = ay + ((by - ay) * due) / (len || 1); c.moveTo(x - 3.2 * u, y - 3.2 * u); c.lineTo(x + 3.2 * u, y + 3.2 * u); c.moveTo(x + 3.2 * u, y - 3.2 * u); c.lineTo(x - 3.2 * u, y + 3.2 * u); }
+        due -= len;
+      }
+      c.stroke(); c.restore();
+    } else {
+      // A low wall is one unbroken strip (so that bends and meetings join), marked across with short ticks.
+      c.save(); c.lineCap = 'round'; c.lineJoin = 'round';
+      c.strokeStyle = 'rgba(38,37,33,0.8)'; c.lineWidth = 7.4 * u; path(pts); c.stroke();
+      c.strokeStyle = '#b0ada2'; c.lineWidth = 4.8 * u; path(pts); c.stroke();
+      c.strokeStyle = 'rgba(38,37,33,0.7)'; c.lineWidth = 0.9 * u; c.lineCap = 'butt'; c.beginPath();
+      let due = 5 * u;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, ay] = pts[i - 1], [bx, by] = pts[i], len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
+        for (; due < len - 1.5 * u; due += 9 * u) { const x = ax + ((bx - ax) * due) / len, y = ay + ((by - ay) * due) / len; c.moveTo(x - nx * 3 * u, y - ny * 3 * u); c.lineTo(x + nx * 3 * u, y + ny * 3 * u); }
+        due -= len;
+      }
+      c.stroke();
+      c.restore();
+    }
+  }
+  if (tall.length) {
+    c.save(); c.lineJoin = 'round'; c.lineCap = 'square';
+    for (const [width, col] of [[10.4 * u, '#2a2925'], [7.6 * u, '#4d4a44']] as [number, string][]) {
+      c.strokeStyle = col; c.lineWidth = width;
+      for (const pts of tall) { path(pts); c.stroke(); }
+    }
+    c.restore();
+  }
+}
+
+/** One stretch of wall for the hand-drawn plan: from (x0,y0) to (x1,y1), t thick. */
+type Seg = [number, number, number, number, number, number?];
+
+/**
+ * Walls as an architect's pencil draws them: each is two thin wobbly lines with the thickness of the wall between them,
+ * lightly shaded, the lines gone over twice. Walls that meet merge into one outline, and a wall that ends at a doorway is closed off.
+ */
+function penWalls(c: Ctx, segs: Seg[], u: number, ink: string, core: string): void {
+  if (!segs.length) return;
+  const route = (g: Seg, grow: number, wob: number, salt: number, cut0 = 0, cut1 = 0): [number, number][] => {
+    const [x0, y0, x1, y1] = g, len = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / len, uy = (y1 - y0) / len;
+    const n = Math.max(1, Math.round(len / (16 * u))), out: [number, number][] = [];
+    for (let i = 0; i <= n; i++) {
+      const along = (i / n) * (len + 2 * grow + cut0 + cut1) - grow - cut0, off = (hash(Math.round(x0 + y1), Math.round(y0 + x1), i * 7 + salt) - 0.5) * 2 * wob;
+      out.push([x0 + ux * along - uy * off, y0 + uy * along + ux * off]);
+    }
+    return out;
+  };
+  const draw = (g: Seg, width: number, grow: number, wob: number, salt: number, cut0 = 0, cut1 = 0) => {
+    const p = route(g, grow, wob, salt, cut0, cut1);
+    c.lineWidth = width; c.beginPath(); p.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.stroke();
+  };
+  c.save();
+  c.lineCap = 'butt'; c.lineJoin = 'round';
+  c.strokeStyle = ink;
+  c.globalAlpha = 0.5;
+  for (const g of segs) draw(g, g[4] + 2.6 * u, 1.3 * u, 0.5 * u, 1);
+  c.globalAlpha = 0.85;
+  for (const g of segs) draw(g, g[4] + 1.5 * u, 0.6 * u, 0.35 * u, 2);
+  c.globalAlpha = 1;
+  c.strokeStyle = core;
+  // (The fill stops a little short of a corner it runs into, so that it leaves the other wall's outline whole.)
+  for (const g of segs) draw(g, g[4] - 1.2 * u, 0, 0, 3, (g[5] ?? 0) & 1 ? -0.7 * u : 0, (g[5] ?? 0) & 2 ? -0.7 * u : 0);
+  // Faint hatching across the thicker walls.
+  c.strokeStyle = ink; c.globalAlpha = 0.3; c.lineWidth = 0.7 * u;
+  for (const g of segs) {
+    if (g[4] < 6.5 * u) continue;
+    const [x0, y0, x1, y1, t] = g, len = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / len, uy = (y1 - y0) / len, h = t / 2 - 1.2 * u;
+    c.beginPath();
+    for (let q = 3 * u; q < len - 2 * u; q += 4.5 * u) {
+      const bx = x0 + ux * q, by = y0 + uy * q;
+      c.moveTo(bx - uy * h - ux * h, by + ux * h - uy * h); c.lineTo(bx + uy * h + ux * h, by - ux * h + uy * h);
+    }
+    c.stroke();
+  }
+  c.restore();
+}
+
+function floorPlan(c: Ctx, l: Layout, b: Building, k: number, u: number, ink: string, floor: string, hand = false): void {
   const w = b.w * k, d = b.d * k, t = Math.max(4.6 * u, 26 * k);
   c.save();
   c.lineJoin = 'miter'; c.lineCap = 'butt'; c.strokeStyle = ink;
@@ -184,20 +311,42 @@ function floorPlan(c: Ctx, l: Layout, b: Building, k: number, u: number, ink: st
   if (b.look === 'ruin') {
     const rw = Math.round(b.w / 16) * 16 * k, rd = Math.round(b.d / 16) * 16 * k;
     c.lineWidth = t;
-    for (const run of RUIN_WALLS) { c.beginPath(); run.forEach(([su, sv], i) => (i ? c.lineTo(su * rw, -sv * rd) : c.moveTo(su * rw, -sv * rd))); c.stroke(); }
+    if (hand) {
+      const segs: Seg[] = [];
+      for (const run of RUIN_WALLS) {
+        for (let i = 1; i < run.length; i++) {
+          const ax = run[i - 1][0] * rw, ay = -run[i - 1][1] * rd, bx = run[i][0] * rw, by = -run[i][1] * rd, len = Math.hypot(bx - ax, by - ay) || 1, ux = (bx - ax) / len, uy = (by - ay) / len, e = t / 2;
+          // Each stretch runs on by half its thickness, so that where two meet the outside edges join in a clean corner.
+          segs.push([ax - ux * e, ay - uy * e, bx + ux * e, by + uy * e, t, 3]);
+        }
+      }
+      penWalls(c, segs, u, ink, '#c6c3b8');
+    } else for (const run of RUIN_WALLS) { c.beginPath(); run.forEach(([su, sv], i) => (i ? c.lineTo(su * rw, -sv * rd) : c.moveTo(su * rw, -sv * rd))); c.stroke(); }
   } else if (inside === 'detailed') {
-    c.lineWidth = t; c.strokeRect(-w / 2 + t / 2, -d / 2 + t / 2, w - t, d - t);
+    if (hand) {
+      const x0 = -w / 2 + t / 2, x1 = w / 2 - t / 2, y0 = -d / 2 + t / 2, y1 = d / 2 - t / 2, e = t / 2;
+      penWalls(c, [[x0 - e, y0, x1 + e, y0, t], [x0 - e, y1, x1 + e, y1, t], [x0, y0, x0, y1, t], [x1, y0, x1, y1, t]], u, ink, '#c6c3b8');
+    } else { c.lineWidth = t; c.strokeRect(-w / 2 + t / 2, -d / 2 + t / 2, w - t, d - t); }
   } else {
     // (Plan coordinates run up the page; the canvas runs down it.)
+    const segs: Seg[] = [];
     for (const wall of planHouse(b, inside).walls) {
       const dx = wall.b[0] - wall.a[0], dy = wall.b[1] - wall.a[1], len = Math.hypot(dx, dy) || 1;
       const at = (q: number): [number, number] => [(wall.a[0] + (dx / len) * q) * k, -(wall.a[1] + (dy / len) * q) * k];
       c.lineWidth = wall.outer ? t : t * 0.7;
       let from = 0;
-      const stroke = (p: number, q: number) => { if (q - p < 1) return; const [x0, y0] = at(p), [x1, y1] = at(q); c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); };
+      const half = c.lineWidth / 2 / k;
+      const stroke = (p: number, q: number) => {
+        if (q - p < 1) return;
+        // A wall that ends at a corner runs on by half its thickness, so that the outside edges meet cleanly.
+        const [x0, y0] = at(p === 0 ? -half : p), [x1, y1] = at(q === len ? len + half : q);
+        if (hand) segs.push([x0, y0, x1, y1, c.lineWidth, (p === 0 ? 1 : 0) | (q === len ? 2 : 0)]);
+        else { c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); }
+      };
       for (const o of [...wall.openings].filter((o) => o.z0 === 0).sort((p, q) => p.from - q.from)) { stroke(from, o.from); from = o.to; }
       stroke(from, len);
     }
+    if (hand) penWalls(c, segs, u, ink, '#c6c3b8');
   }
   c.restore();
 }
@@ -367,8 +516,7 @@ export const poster: Look = (c, l, grown, marked, small) => {
 
 // --- The survey sheet -----------------------------------------------------------------------------------------
 
-const S = { paper: '#dddcd5', water: '#a3a49d', line: '#34332f', contour: 'rgba(78,76,70,0.34)', road: '#4c4a45', red: '#a3241c' };
-const SURVEY_WALLS: WallInk = { ink: '#262521', margin: 'rgba(225,224,216,0.85)', barrier: '#77736a' };
+const S = { paper: '#dddcd5', water: '#989896', line: '#34332f', contour: 'rgba(78,76,70,0.34)', road: '#4c4a45', red: '#a3241c' };
 
 /** Smooth noise, 0 to 1. */
 
@@ -441,7 +589,7 @@ export const survey: Look = (c, l, grown, marked, small) => {
     c.fillStyle = S.water; c.fillRect(0, 0, s, s);
     c.lineJoin = 'round';
     for (const off of [46, 30, 17, 7]) {
-      for (const ring of patch.rings) { stroke(c, ring, to, off * 2 * u, 'rgba(96,95,88,0.55)', 0, 0, true); stroke(c, ring, to, (off * 2 - 2.4) * u, S.water, 0, 0, true); }
+      for (const ring of patch.rings) { stroke(c, ring, to, off * 2 * u, 'rgba(70,70,68,0.12)', 0, 0, true); stroke(c, ring, to, (off * 2 - 2.4) * u, S.water, 0, 0, true); }
     }
     c.restore();
     for (const ring of patch.rings) stroke(c, ring, to, 3.2 * u, S.line, 2.5 * u, 5, true);
@@ -459,7 +607,10 @@ export const survey: Look = (c, l, grown, marked, small) => {
   c.lineCap = c.lineJoin = 'round';
   borders(l, grown, (run, patch) => {
     if (patch.area.fill === 'water' || patch.area.fill === 'outside') return;
-    stroke(c, run, to, 1.3 * u, 'rgba(70,68,60,0.55)', 2 * u, 3, false, patch.area.fill === 'woods' ? [2 * u, 5 * u] : [9 * u, 4 * u, 2 * u, 4 * u]);
+    // (Where an area runs along the edge of the sheet there is no border to draw: the sheet's own frame is there.)
+    const lim = l.size / 2 - 3 * CELL, parts: XY[][] = [[]];
+    for (const p of run) { if (Math.abs(p[0]) > lim || Math.abs(p[1]) > lim) parts.push([]); else parts[parts.length - 1].push(p); }
+    for (const part of parts) if (part.length >= 3) stroke(c, part, to, 1.3 * u, 'rgba(70,68,60,0.55)', 2 * u, 3, false, patch.area.fill === 'woods' ? [2 * u, 5 * u] : [9 * u, 4 * u, 2 * u, 4 * u]);
   });
 
   const laid = grown.roads.filter((r) => r.kind !== 'none');
@@ -479,13 +630,12 @@ export const survey: Look = (c, l, grown, marked, small) => {
     c.save(); c.translate(x, y); c.rotate(-v.angle); c.fillRect((-v.w * k) / 2, -1.5 * u, v.w * k, 3 * u); c.restore();
   }
   marked();
-  walls(c, grown.walls, to, u, SURVEY_WALLS);
+  penFree(c, grown.walls, to, u);
   c.lineJoin = 'miter';
   for (const b of grown.buildings) {
-    const [x, y] = to(b.x, b.y), w = b.w * k, d = b.d * k;
+    const [x, y] = to(b.x, b.y);
     c.save(); c.translate(x, y); c.rotate(-b.angle);
-    floorPlan(c, l, b, k, u, S.line, b.look === 'ruin' ? 'rgba(110,106,98,0.2)' : 'rgba(236,235,229,0.95)');
-    if (b.look === 'compound') { c.strokeStyle = S.line; c.lineWidth = u; c.strokeRect(-w / 2 - 5 * u, -d / 2 - 5 * u, w + 10 * u, d + 10 * u); }
+    floorPlan(c, l, b, k, u, S.line, b.look === 'ruin' ? 'rgba(110,106,98,0.2)' : 'rgba(236,235,229,0.95)', true);
     c.restore();
   }
   for (const t of grown.rounds) {
@@ -494,7 +644,7 @@ export const survey: Look = (c, l, grown, marked, small) => {
     c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.stroke();
     c.beginPath(); c.arc(x, y, r * 0.35, 0, 7); c.stroke();
   }
-  c.drawImage(wear(s, 'rgba(90,86,70,0.3)'), 0, 0);
+  c.drawImage(wear(s, 'rgba(90,86,70,0)'), 0, 0);
 
   if (l.show.points) {
     const halo = 'rgba(225,224,216,0.92)';
@@ -520,18 +670,23 @@ export const survey: Look = (c, l, grown, marked, small) => {
   if (small) return;
   // The ruled border, and the key with its scale in a fixed corner: it must stay put while the sheet is edited.
   c.lineJoin = 'miter';
-  c.strokeStyle = 'rgba(52,51,47,0.85)'; c.lineWidth = 2 * u; c.strokeRect(10 * u, 10 * u, s - 20 * u, s - 20 * u);
-  const w = 196 * u, tall = 132 * u, edge = 22 * u;
-  const x = edge, y = edge;
+  // A frame of two ruled lines, a heavy one close to the edge of the sheet and a fine one inside it.
+  // The old two-line frame, moved out to the edge of the print.
+  c.strokeStyle = 'rgba(52,51,47,0.62)'; c.lineWidth = 1.9 * u; c.strokeRect(2.5 * u, 2.5 * u, s - 5 * u, s - 5 * u);
+  c.strokeStyle = 'rgba(52,51,47,0.45)'; c.lineWidth = 0.9 * u; c.strokeRect(8 * u, 8 * u, s - 16 * u, s - 16 * u);
+  c.strokeStyle = 'rgba(52,51,47,0.45)'; c.lineWidth = 0.9 * u; c.strokeRect(11.5 * u, 11.5 * u, s - 23 * u, s - 23 * u);
+  const w = 196 * u, tall = 150 * u, edge = 22 * u;
+  const x = s - edge - w, y = edge;
   c.fillStyle = 'rgba(228,228,218,0.94)'; c.fillRect(x, y, w, tall);
   c.lineWidth = 1.4 * u; c.strokeRect(x, y, w, tall);
   const row = (i: number) => y + (16 + i * 18) * u;
   const key: [string, () => void][] = [
     ['ROAD', () => { c.fillStyle = S.road; c.fillRect(x + 10 * u, row(0) - 3 * u, 40 * u, 6 * u); }],
     ['TRACK', () => { c.fillStyle = S.road; c.fillRect(x + 10 * u, row(1) - u, 40 * u, 2 * u); }],
-    ['WALL', () => { c.fillStyle = SURVEY_WALLS.ink; c.fillRect(x + 10 * u, row(2) - 4 * u, 40 * u, 8 * u); }],
-    ['FENCE', () => { c.fillStyle = SURVEY_WALLS.ink; c.fillRect(x + 10 * u, row(3) - u, 40 * u, 2 * u); for (let i = 0; i < 4; i++) c.fillRect(x + (10 + i * 12) * u, row(3) - 3.5 * u, 4 * u, 7 * u); }],
-    ['BUILDING', () => { c.fillStyle = '#726e66'; c.fillRect(x + 20 * u, row(4) - 6 * u, 20 * u, 12 * u); }],
+    ['WALL', () => { c.fillStyle = '#4d4a44'; c.fillRect(x + 10 * u, row(2) - 4 * u, 40 * u, 8 * u); c.strokeStyle = '#2a2925'; c.lineWidth = u; c.strokeRect(x + 10 * u, row(2) - 4 * u, 40 * u, 8 * u); }],
+    ['LOW WALL', () => { c.save(); c.setLineDash([9 * u, 2.5 * u]); c.strokeStyle = 'rgba(38,37,33,0.8)'; c.lineWidth = 7.4 * u; c.beginPath(); c.moveTo(x + 10 * u, row(3)); c.lineTo(x + 50 * u, row(3)); c.stroke(); c.strokeStyle = '#b0ada2'; c.lineWidth = 4.8 * u; c.stroke(); c.restore(); }],
+    ['FENCE', () => { c.strokeStyle = 'rgba(38,37,33,0.85)'; c.lineWidth = 1.2 * u; c.beginPath(); c.moveTo(x + 10 * u, row(4)); c.lineTo(x + 50 * u, row(4)); for (let i = 0; i < 4; i++) { const px = x + (16 + i * 12) * u; c.moveTo(px - 3 * u, row(4) - 3 * u); c.lineTo(px + 3 * u, row(4) + 3 * u); c.moveTo(px + 3 * u, row(4) - 3 * u); c.lineTo(px - 3 * u, row(4) + 3 * u); } c.stroke(); }],
+    ['BUILDING', () => { c.fillStyle = '#eceae2'; c.strokeStyle = '#2a2925'; c.lineWidth = 1.3 * u; c.fillRect(x + 20 * u, row(5) - 6 * u, 20 * u, 12 * u); c.strokeRect(x + 20 * u, row(5) - 6 * u, 20 * u, 12 * u); c.strokeRect(x + 22 * u, row(5) - 4 * u, 16 * u, 8 * u); }],
   ];
   c.textAlign = 'left'; c.textBaseline = 'middle'; c.font = `${13 * u}px ${PRINT}`;
   key.forEach(([label, sign], i) => { sign(); c.fillStyle = S.line; c.fillText(label, x + 62 * u, row(i)); });
@@ -541,7 +696,7 @@ export const survey: Look = (c, l, grown, marked, small) => {
   let units = steps[0];
   for (const step of steps) if (step * k <= maxBar) units = step;
   const bar = units * k;
-  for (let i = 0; i < 2; i++) { c.fillStyle = i % 2 ? S.paper : S.line; c.fillRect(x + 10 * u + i * bar, row(5) + 2 * u, bar, 6 * u); }
-  c.strokeRect(x + 10 * u, row(5) + 2 * u, bar * 2, 6 * u);
-  c.fillStyle = S.line; c.fillText(String(units * 2), x + 16 * u + bar * 2, row(5) + 5 * u);
+  for (let i = 0; i < 2; i++) { c.fillStyle = i % 2 ? S.paper : S.line; c.fillRect(x + 10 * u + i * bar, row(6) + 2 * u, bar, 6 * u); }
+  c.strokeRect(x + 10 * u, row(6) + 2 * u, bar * 2, 6 * u);
+  c.fillStyle = S.line; c.fillText(String(units * 2), x + 16 * u + bar * 2, row(6) + 5 * u);
 };

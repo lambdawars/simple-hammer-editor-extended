@@ -4,7 +4,7 @@ import {
   addPlace, applyPresetToPlace, applyStudioToSketch, BEAT_INFO, cloneStudio, conditionFor, effectiveGuards, emptyStudio,
   fillDialogue, generateMissionDraft, loadoutSquad, loadoutSummary, mainRoute, missionFromTemplate, missionSurvey, objectiveText,
   placeRules, playerLoopText, presetOf, removePlace, rerollStory, setLoadout, sideGoals, START_UNIT_GROUPS, studioMarkers,
-  studioMission, studioRoute, studioSummary,
+  studioMission, studioRoute, studioSummary, waveSource,
   type GoalKind, type StudioPlace,
 } from '../src/gen/missionStudio.ts';
 
@@ -246,6 +246,28 @@ describe('minimal mission studio', () => {
     expect(allMarkers.some((m) => m.params?.name === hold.id + '_wave_2')).toBe(true);
   });
 
+  it('waves arrive when set, come from the chosen source and march to the chosen defend points', () => {
+    const s = emptyStudio();
+    place(s, 'start', -2000, 0);
+    const hold = addPlace(s, 'goal', [1000, 0], BEAT_INFO.holdout.goal, undefined, 'holdout');
+    hold.waveUnits = [{ unit: 'combine', count: 4, delay: 0 }, { unit: 'unit_hunter', count: 2, delay: 45 }, { unit: 'combine', count: 3, delay: 90 }];
+    hold.waveFrom = [-500, 200];
+    hold.defendPoints = [[1200, 300], [900, -400]];
+    place(s, 'exit', 2000, 0);
+    const stage = studioMission(s).stages.find((st) => st.id === 's_' + hold.id)!;
+    expect(stage.actions.map((a) => [a.target, a.delay])).toEqual([[hold.id + '_wave_1', 0.5], [hold.id + '_wave_2', 45], [hold.id + '_wave_3', 90]]);
+    const waves = studioMarkers(s, emptySketch(64, 64, 'rural')).filter((m) => m.kind === 'combine_wave');
+    expect(waves).toHaveLength(3);
+    // The source is the same for every wave; each goes to the next defend point in turn (offset from the source).
+    const world = (m: (typeof waves)[number]) => [Number(m.params?.goal), Number(m.params?.goaly)];
+    expect(world(waves[0])).toEqual([1700, 100]);
+    expect(world(waves[1])).toEqual([1400, -600]);
+    expect(world(waves[2])).toEqual([1700, 100]);
+    // Without a source they start well to the west, and without defend points they attack the objective.
+    hold.waveFrom = undefined; hold.defendPoints = undefined;
+    expect(waveSource(hold)[0]).toBeLessThan(hold.x - 600);
+  });
+
   it('Start roster uses actual game units and feeds the start marker squad', () => {
     const s = emptyStudio();
     setLoadout(s, [{ unit: 'unit_rebel_scout', count: 2 }, { unit: 'unit_jeep', count: 1 }], 150);
@@ -281,5 +303,20 @@ describe('minimal mission studio', () => {
       expect(t.places.some((p) => p.kind === 'exit')).toBe(true);
       expect(t.title).toBeTruthy();
     }
+  });
+});
+
+describe('enemy group presets', () => {
+  it('offers several kinds, each made only of real game units, with fresh rosters', async () => {
+    const { ENEMY_PRESETS, presetRoster } = await import('../src/gen/missionStudio.ts');
+    const { UNITS } = await import('../src/lw/units.ts');
+    expect(ENEMY_PRESETS.length).toBeGreaterThanOrEqual(6);
+    for (const p of ENEMY_PRESETS) {
+      expect(p.units.length).toBeGreaterThan(0);
+      for (const u of p.units) expect(UNITS.some((x) => x.id === u.unit)).toBe(true);
+    }
+    const roster = presetRoster(ENEMY_PRESETS[0]);
+    roster[0].count = 999;
+    expect(ENEMY_PRESETS[0].units[0].count).not.toBe(999);
   });
 });

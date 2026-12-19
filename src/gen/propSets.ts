@@ -22,6 +22,8 @@ export interface SetPiece {
   dz?: number;
   /** Left out when there is no room, without the set failing. */
   opt?: boolean;
+  /** The yaw to use when the set is mirrored, where turning it the other way would not keep its front on the same side (a gate). */
+  flip?: number;
 }
 
 /** A number in [0, 1), a new one each call, the same sequence for the same group. */
@@ -61,8 +63,30 @@ const SCREEN = 'props_c17/tv_monitor01';
 const CANISTER = 'props_c17/canister_propane01a';
 const BARRIER = 'props_c17/concrete_barrier001a';
 const COMBINE_LOW = 'props_combine/combine_barricade_short01a';
-const COMBINE_CRATE = 'pg_props/pg_obj/ja_combine_crate';
-const COMBINE_BIG = 'pg_props/pg_obj/ja_combine_crate_big';
+const COMBINE_BOOTH = 'props_combine/combine_booth_short01a';
+const COMBINE_GATE = 'combine_gate_citizen';
+const COMBINE_VEHICLE_GATE = 'combine_gate_vehicle';
+const COMBINE_LIGHT = 'props_combine/combine_light002a';
+const COMBINE_GENERATOR = 'props_combine/combine_generator01';
+/**
+ * The straight Combine slabs (the other slab models are angled or chevron pieces that do not stand in a row), 64 wide.
+ * Measured from the meshes: a slab's wall is on its +x side with a grate shelf reaching back to -x (94 deep in all), so at
+ * yaw 0 its front is away from the line and its wall stands 80 in from its back edge.
+ */
+const SLABS: [string, number][] = [
+  ['props_combine/combine_barricade_tall01a', 64],
+  ['props_combine/combine_barricade_tall01a', 64],
+  ['props_combine/combine_barricade_med01a', 64],
+];
+const SLAB_WIDE = 64;
+/** The scanner gate and the vehicle gate are wide along their x, their wall on their -y side and their arms to +y: turned +90 the arms point to the wall and the gate faces out as the slabs' backs do. */
+const GATE_WIDE = 234;
+const VEHICLE_GATE_WIDE = 300;
+/** How far out from the back line each piece stands so that all their walls lie on the slab's (gate: wall 12 in from its back edge; booth: front 74 out). */
+const SLAB_BACK = 20;
+const GATE_BACK = 6;
+const VEHICLE_GATE_BACK = 3;
+const BOOTH_BACK = 26;
 const CONE = 'props_junk/trafficcone001a';
 const TIRE = 'props_vehicles/tire001b_truck_static';
 const TIRES = 'props_silo/tirestack';
@@ -270,24 +294,53 @@ export const SETS = {
     p(PIPE, 0, 44, nudge(r, 1)),
     ...(r() < 0.7 ? [top(0, PIPE, 0, 44, 0, { dz: -11 })] : []),
   ]),
-  combineStack: set('combineStack', 'any', (r) => [
-    p(COMBINE_CRATE, 0, -45, nudge(r, 2)),
-    p(COMBINE_CRATE, 0, 0, nudge(r, 2)),
-    p(COMBINE_CRATE, 0, 45, nudge(r, 2)),
-    top(0, COMBINE_CRATE, 0, 22, nudge(r, 3)),
-    top(1, COMBINE_CRATE, 0, 22, nudge(r, 3), { opt: true }),
-  ]),
-  combineSupply: set('combineSupply', 'any', (r) => [
-    p(COMBINE_BIG, 0, 0, nudge(r, 2)),
-    p(COMBINE_CRATE, 0, 76, nudge(r, 3)),
-    p(COMBINE_CRATE, 46, 76, nudge(r, 3), { opt: true }),
-    top(1, COMBINE_CRATE, 0, 0, nudge(r, 8)),
-  ]),
-  combineCover: set('combineCover', 'any', (r) => [
-    p(COMBINE_LOW, 0, -36, nudge(r, 2)),
-    p(COMBINE_LOW, 0, 36, nudge(r, 2)),
-    p(COMBINE_CRATE, 2, 102, nudge(r, 10), { opt: true }),
-  ]),
+  // a Combine wall: slabs shoulder to shoulder in a straight face, a lamp up on one
+  combineWall: set('combineWall', 'any', (r) => {
+    const n = 4 + Math.floor(r() * 3);
+    const out: SetPiece[] = [];
+    for (let i = 0; i < n; i++) out.push(p(one(r, SLABS)[0], SLAB_BACK, (i - (n - 1) / 2) * (SLAB_WIDE + 1), 0));
+    out.push(top(Math.floor(r() * n), COMBINE_LIGHT, 0, 0, nudge(r, 10), { opt: true }));
+    return out;
+  }),
+  // a checkpoint: the scanner gate in a wall of slabs (its wall on the slabs' line), a booth at one end
+  combineCheckpoint: set('combineCheckpoint', 'any', (r) => {
+    const reach = GATE_WIDE / 2 + 1;
+    const model = one(r, SLABS)[0];
+    const side = (sign: number, k: number) => Array.from({ length: k }, (_, i) => p(model, SLAB_BACK, sign * (reach + SLAB_WIDE / 2 + i * (SLAB_WIDE + 1)), 0, i > 1 ? { opt: true } : {}));
+    return [
+      p(COMBINE_GATE, GATE_BACK, 0, 90, { flip: 90 }),
+      ...side(-1, 3),
+      ...side(1, 3),
+      p(COMBINE_BOOTH, BOOTH_BACK, reach + 3 * (SLAB_WIDE + 1) + 67, 0, { opt: true }),
+    ];
+  }),
+  // the vehicle gate in a wall of slabs
+  combineGate: set('combineGate', 'any', (r) => {
+    const reach = VEHICLE_GATE_WIDE / 2 + 1;
+    const model = one(r, SLABS)[0];
+    const side = (sign: number) => Array.from({ length: 3 }, (_, i) => p(model, SLAB_BACK, sign * (reach + SLAB_WIDE / 2 + i * (SLAB_WIDE + 1)), 0, i ? { opt: true } : {}));
+    return [
+      p(COMBINE_VEHICLE_GATE, VEHICLE_GATE_BACK, 0, 90, { flip: 90 }),
+      ...side(-1),
+      ...side(1),
+      top(0, COMBINE_LIGHT, 0, 0, nudge(r, 10), { opt: true }),
+    ];
+  }),
+  // a guard post: the booth, a generator beside it, a straight row of low barricades in front
+  combinePost: set('combinePost', 'any', () => {
+    const low = COMBINE_LOW;
+    return [
+      p(COMBINE_BOOTH, 0, 0, 0),
+      p(COMBINE_GENERATOR, 0, 118, 0, { opt: true }),
+      p(low, 100, -35, 0),
+      p(low, 100, 35, 0),
+    ];
+  }),
+  // low barricades in one straight row
+  combineCover: set('combineCover', 'any', () => {
+    const low = COMBINE_LOW;
+    return [p(low, 0, -70), p(low, 0, 0), p(low, 0, 70), p(low, 0, 140, 0, { opt: true })];
+  }),
   bales: set('bales', 'any', (r) => [
     p(BALE, 0, -52, nudge(r, 3)),
     p(BALE, 0, 52, nudge(r, 3)),

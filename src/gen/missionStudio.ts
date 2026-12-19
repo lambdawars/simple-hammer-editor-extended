@@ -76,6 +76,10 @@ export interface StudioPlace {
   enemyUnits?: LoadoutUnit[];
   /** Units that arrive in waves for a multi-wave hold objective. */
   waveUnits?: LoadoutUnit[];
+  /** Where the attack waves come from (world units); defaults to the west edge of the objective. */
+  waveFrom?: [number, number];
+  /** Spots the waves march to, one after another; with none they attack the objective itself. */
+  defendPoints?: [number, number][];
   /** Actual unit used as the destroy target for Destroy/Sabotage objectives. */
   targetUnit?: string;
   /** Actual unit escorted/protected for Escort objectives. */
@@ -102,6 +106,8 @@ export interface LoadoutUnit {
   /** Actual unit id from the Lambda Wars unit catalog (e.g. rebel, unit_rebel_scout, unit_jeep). */
   unit: string;
   count: number;
+  /** For an attack wave: seconds after the objective starts before it arrives. */
+  delay?: number;
 }
 export interface StudioLoadout {
   units: LoadoutUnit[];
@@ -123,7 +129,7 @@ export const START_UNIT_GROUPS: { faction: string; label: string; units: { id: s
 export const defaultLoadout = (): StudioLoadout => ({ units: [{ unit: 'rebel', count: 4 }], resources: 100 });
 export function setLoadout(s: StudioState, units: LoadoutUnit[], resources?: number): void {
   s.loadout = {
-    units: units.filter((u) => u.unit && u.count > 0).map((u) => ({ unit: u.unit, count: Math.max(1, Math.min(40, Math.round(u.count))) })),
+    units: units.filter((u) => u.unit && u.count > 0).map((u) => ({ unit: u.unit, count: Math.max(1, Math.min(999, Math.round(u.count))) })),
     resources: resources ?? s.loadout?.resources ?? 100,
   };
 }
@@ -362,7 +368,8 @@ export function defaultEnemyRoster(beat: BeatKind, presetId: string | undefined,
 export function defaultWaveRoster(beat: BeatKind, _presetId: string | undefined, enemy: StudioEnemy = 'combine'): LoadoutUnit[] {
   if (beat !== 'holdout') return [];
   const { primary, secondary } = enemyPair(enemy);
-  return [{ unit: primary, count: 4 }, { unit: secondary, count: 2 }];
+  // (The second wave arrives half a minute after the first.)
+  return [{ unit: primary, count: 4, delay: 0 }, { unit: secondary, count: 2, delay: 30 }];
 }
 
 export function defaultTargetUnit(beat: BeatKind, enemy: StudioEnemy = 'combine'): string {
@@ -438,7 +445,8 @@ export function scatterScoutPoints(p: StudioPlace, count: number): void {
   while (points.length < target) {
     const i = points.length;
     const angle = -Math.PI * 0.75 + (i / Math.max(1, target - 1)) * Math.PI * 1.5;
-    const r = Math.max(160, p.radius) * (0.85 + (i % 2) * 0.18);
+    // (Spread well out from the objective so the route reads as a route, not a knot of dots.)
+    const r = Math.max(720, p.radius * 2.8) * (0.85 + (i % 2) * 0.3);
     points.push([Math.round(p.x + Math.cos(angle) * r), Math.round(p.y + Math.sin(angle) * r)]);
   }
   p.scoutPoints = points.slice(0, target);
@@ -750,7 +758,8 @@ export function deriveMission(s: StudioState, sketch?: Sketch): MissionGraph {
     if (p.goal === 'hold') {
       const waves = Math.max(1, (p.waveUnits ?? []).filter((u) => u.count > 0).length);
       for (let w = 0; w < waves; w++) {
-        actions.push({ id: stageId(p) + '_enable_' + w, target: p.id + '_wave_' + (w + 1), input: 'Enable', param: '', delay: 0.5 });
+        const wait = p.waveUnits?.[w]?.delay;
+        actions.push({ id: stageId(p) + '_enable_' + w, target: p.id + '_wave_' + (w + 1), input: 'Enable', param: '', delay: Math.max(0.5, wait ?? 0.5) });
       }
     }
     for (const a of p.actions ?? []) actions.push({ ...a });
@@ -867,23 +876,25 @@ export function studioMarkers(s: StudioState, sketch: Sketch): SketchMarker[] {
       add('rebels', at, { name: p.id + '_vip', count: 1, owner: '2', unit: p.escortUnit ?? defaultEscortUnit(p.requiresVehicle) });
     }
     if (p.enemyUnits?.length) {
-      const away: Pt = [p.x + p.radius * 0.38, p.y - p.radius * 0.22];
+      const away: Pt = guardSpawn(p);
       rosterMarkers(p, p.enemyUnits, 'guards', away);
     } else {
       const guards = effectiveGuards(s, p);
       if (guards > 0) {
-        const away: Pt = [p.x + p.radius * 0.38, p.y - p.radius * 0.22];
+        const away: Pt = guardSpawn(p);
         add(unit.owner === '3' ? 'combine' : 'zombies', away, { name: p.id + '_guards', count: guards, owner: unit.owner, unit: unit.unit });
       }
     }
     if (p.goal === 'hold') {
-      const from: Pt = [p.x - p.radius * 0.9, p.y];
+      const from: Pt = waveSource(p);
       if (p.waveUnits?.length) {
         scaledUnits(s, p.waveUnits).forEach((u, i) => {
           const count = u.count;
+          // Each wave marches to the next spot to defend, taking them in turn.
+          const dest: Pt = p.defendPoints?.length ? p.defendPoints[i % p.defendPoints.length] : [p.x, p.y];
           add('combine_wave', from, {
             name: `${p.id}_wave_${i + 1}`, unit: u.unit, count, live: Math.max(2, Math.round(count / 2)), freq: 4,
-            owner: unitOwner(u.unit), goal: Math.round(p.x - from[0]), goaly: Math.round(p.y - from[1]), disabled: true,
+            owner: unitOwner(u.unit), goal: Math.round(dest[0] - from[0]), goaly: Math.round(dest[1] - from[1]), disabled: true,
           });
         });
       } else {
@@ -1473,3 +1484,30 @@ export function reconcileFlow(s: StudioState, graph: MissionGraph): void {
   for (const id of mine.keys()) if (!kept.has(id)) flow.removed.push(id);
   if (Object.keys(flow.stages).length || flow.added.length || flow.removed.length) s.flow = flow; else delete s.flow;
 }
+
+/** Where an objective's attack waves appear: the spot chosen for them, else a way off to the west of the objective. */
+export function waveSource(p: StudioPlace): [number, number] {
+  return p.waveFrom ?? [p.x - Math.max(p.radius * 0.9, 640), p.y];
+}
+
+/** Where an objective's guards are spawned: off to one side of its centre (a guard group stands at its own spot). */
+export function guardSpawn(p: StudioPlace): [number, number] {
+  return p.kind === 'goal' ? [p.x + p.radius * 0.38, p.y - p.radius * 0.22] : [p.x, p.y];
+}
+
+export interface EnemyPreset { id: string; label: string; hint: string; units: LoadoutUnit[] }
+const ENEMY_PRESET_LIST: EnemyPreset[] = [
+  { id: 'patrol', label: 'Patrol', hint: 'A few light troops: a nuisance on the road', units: [{ unit: 'metropolice', count: 6 }] },
+  { id: 'squad', label: 'Combine squad', hint: 'A standard squad of soldiers with some AR2s', units: [{ unit: 'combine', count: 8 }, { unit: 'unit_combine_ar2', count: 3 }] },
+  { id: 'elite', label: 'Elite team', hint: 'Elites with snipers behind them', units: [{ unit: 'combine_elite', count: 4 }, { unit: 'unit_combine_sniper', count: 2 }] },
+  { id: 'armour', label: 'Hunters', hint: 'Armour: hunters with manhacks', units: [{ unit: 'unit_hunter', count: 2 }, { unit: 'unit_manhack', count: 6 }] },
+  { id: 'strider', label: 'Strider', hint: 'A strider with an escort', units: [{ unit: 'unit_strider', count: 1 }, { unit: 'combine', count: 6 }] },
+  { id: 'horde', label: 'Zombie horde', hint: 'A big crowd of zombies with fast ones in front', units: [{ unit: 'zombie', count: 24 }, { unit: 'fastzombie', count: 8 }] },
+  { id: 'poison', label: 'Poison pack', hint: 'Poison zombies with headcrabs', units: [{ unit: 'poisonzombie', count: 3 }, { unit: 'zombie', count: 12 }, { unit: 'headcrab', count: 10 }] },
+  { id: 'antlions', label: 'Antlion swarm', hint: 'A swarm of antlions with workers', units: [{ unit: 'unit_antlion', count: 20 }, { unit: 'unit_antlionworker', count: 6 }] },
+  { id: 'guards', label: 'Antlion guards', hint: 'Two guards with antlions around them', units: [{ unit: 'unit_antlionguard', count: 2 }, { unit: 'unit_antlion', count: 10 }] },
+];
+/** Hostile groups to drop on the map, each made of real game units (a preset naming a unit the catalog lacks is left out). */
+export const ENEMY_PRESETS: EnemyPreset[] = ENEMY_PRESET_LIST.filter((p) => p.units.every((u) => UNITS.some((x) => x.id === u.unit)));
+/** A preset's units as a fresh roster. */
+export const presetRoster = (p: EnemyPreset): LoadoutUnit[] => p.units.map((u) => ({ ...u }));
