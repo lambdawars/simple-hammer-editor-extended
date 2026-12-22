@@ -1,0 +1,35 @@
+"MultiBlend"
+{
+	"%keywords" "wars"
+
+	"$bumpmap" "she/blend/arctic_tundra_gravel_normal"
+	"$basetexture" "she/blend/arctic_tundra_gravel"
+	"$spectexture" "she/blend/arctic_tundra_edge"
+	"$surfaceprop" "gravel"
+	"$scale" "1.00"
+	"$rotation" "0.0"
+
+	"$bumpmap2" "she/blend/arctic_tundra_rock_normal"
+	"$basetexture2" "she/blend/arctic_tundra_rock"
+	"$spectexture2" "she/blend/arctic_tundra_edge"
+	"$surfaceprop2" "rock"
+	"$scale2" "1.00"
+	"$rotation2" "0.0"
+
+	"$bumpmap3" "she/blend/arctic_tundra_dusted_normal"
+	"$basetexture3" "she/blend/arctic_tundra_dusted"
+	"$spectexture3" "she/blend/arctic_tundra_edge"
+	"$surfaceprop3" "snow"
+	"$scale3" "1.00"
+	"$rotation3" "0.0"
+
+	"$bumpmap4" "she/blend/arctic_tundra_snow_normal"
+	"$basetexture4" "she/blend/arctic_tundra_snow"
+	"$spectexture4" "she/blend/arctic_tundra_edge"
+	"$surfaceprop4" "snow"
+	"$scale4" "1.00"
+	"$rotation4" "0.0"
+
+	"%tooltexture" "she/blend/arctic_tundra_snow"
+	"$fow" "_rt_fog_of_war"
+}

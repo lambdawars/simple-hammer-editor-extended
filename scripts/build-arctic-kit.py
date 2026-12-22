@@ -19,8 +19,8 @@ MODEL_DIR = 'she/arctic'
 # a step gives every rock of a kind the same overall size (its cube-root volume): NORM scales a rock to its kind's base size.
 STEPS = [0.6, 1, 1.6, 2.4, 3.4]
 NORM = {
-    'boulder_a': 0.853, 'boulder_b': 0.921, 'boulder_c': 0.971, 'rock_a': 0.77, 'rock_b': 0.992, 'slab_a': 0.769,
-    'stone_a': 0.702, 'stone_b': 0.768, 'stone_c': 1.273, 'pebble_a': 0.888, 'pebble_b': 0.902,
+    'boulder_a': 0.864, 'boulder_b': 0.957, 'boulder_c': 0.994, 'rock_a': 0.785, 'rock_b': 0.845, 'slab_a': 0.791,
+    'stone_a': 0.702, 'stone_b': 0.766, 'stone_c': 1.29, 'pebble_a': 0.75, 'pebble_b': 0.969,
     'spires': 1, 'ridge': 1, 'columns': 1, 'blocks': 1, 'twin': 1, 'fang': 1, 'arch': 1,
     'craggy': 1, 'split': 1, 'flat': 1, 'outcrop': 1, 'crag': 1, 'pair': 1,
 }
@@ -101,6 +101,7 @@ def main():
         nrm = np.asarray(Image.fromarray(nrm.astype(np.uint8)).resize((side, side), Image.LANCZOS)).astype(np.float32)
         v = nrm / 127.5 - 1
         v /= np.maximum(1e-6, np.linalg.norm(v, axis=2, keepdims=True))
+        v[v[:, :, 2] < 0.5] = (0, 0, 1)      # a bake ray that struck the wrong surface draws a black speck: leave those flat
         v[:, :, 1] *= -1                                         # Blender bakes green up; Source wants green down
         write_vtf(os.path.join(mat_dir, full + '.vtf'), col, 0)
         write_vtf(os.path.join(mat_dir, full + '_normal.vtf'), (v + 1) * 127.5, TEXTUREFLAGS_NORMAL, normal=True, fmt=BGR888)

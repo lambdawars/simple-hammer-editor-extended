@@ -38,15 +38,15 @@ def audit(ob):
 
 # --- the material (on the detailed copy, for baking): rock texture projected from all sides, snow on what faces up ----------
 ROCK_DARK = float(os.environ.get('ROCK_DARK', 0.62))
-def material(name, snow_from=1.12, light=0.01, patch=0.035):
+def material(name, snow_from=1.04, light=0.01, patch=0.035, grain=1.0):
     m = bpy.data.materials.new(name); m.use_nodes = True
     nt = m.node_tree; nt.nodes.clear()
     out = nt.nodes.new('ShaderNodeOutputMaterial'); bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled')
     bsdf.inputs['Roughness'].default_value = 0.85
     tc = nt.nodes.new('ShaderNodeTexCoord')
     def img(path, scale):
-        t = nt.nodes.new('ShaderNodeTexImage'); t.image = path if isinstance(path, bpy.types.Image) else bpy.data.images.load(path); t.projection = 'BOX'; t.projection_blend = 0.25
-        mp = nt.nodes.new('ShaderNodeMapping'); mp.inputs['Scale'].default_value = (scale, scale, scale)
+        t = nt.nodes.new('ShaderNodeTexImage'); t.image = path if isinstance(path, bpy.types.Image) else bpy.data.images.load(path); t.projection = 'BOX'; t.projection_blend = 0.2
+        mp = nt.nodes.new('ShaderNodeMapping'); mp.inputs['Scale'].default_value = (scale * grain,) * 3
         nt.links.new(tc.outputs['Object'], mp.inputs['Vector']); nt.links.new(mp.outputs['Vector'], t.inputs['Vector'])
         return t
     basalt = img(pick('Weathered_volcanic'), 1 / 200)
@@ -71,7 +71,7 @@ def material(name, snow_from=1.12, light=0.01, patch=0.035):
     nt.links.new(tc.outputs['Object'], nz.inputs['Vector'])
     add = nt.nodes.new('ShaderNodeMath'); add.operation = 'ADD'
     nt.links.new(sep.outputs['Z'], add.inputs[0]); nt.links.new(nz.outputs['Fac'], add.inputs[1])
-    ramp = nt.nodes.new('ShaderNodeMapRange'); ramp.inputs['From Min'].default_value = snow_from; ramp.inputs['From Max'].default_value = snow_from + 0.07
+    ramp = nt.nodes.new('ShaderNodeMapRange'); ramp.inputs['From Min'].default_value = snow_from; ramp.inputs['From Max'].default_value = snow_from + 0.24
     # snow lies in the hollows and cracks first: the rock's own light and dark breaks up the edge of each patch
     lum = nt.nodes.new('ShaderNodeRGBToBW'); nt.links.new(r2, lum.inputs['Color'])
     crack = nt.nodes.new('ShaderNodeMath'); crack.operation = 'MULTIPLY_ADD'; crack.inputs[1].default_value = -0.9; crack.inputs[2].default_value = 0.14
@@ -83,48 +83,47 @@ def material(name, snow_from=1.12, light=0.01, patch=0.035):
     nt.links.new(fin, bsdf.inputs['Base Color'])
     # fine grain for the normal map: the rock texture's own light and dark as a height
     bw = nt.nodes.new('ShaderNodeRGBToBW'); nt.links.new(r2, bw.inputs['Color'])
-    bump = nt.nodes.new('ShaderNodeBump'); bump.inputs['Distance'].default_value = 2.5; bump.inputs['Strength'].default_value = 1.0
+    bump = nt.nodes.new('ShaderNodeBump'); bump.inputs['Distance'].default_value = float(os.environ.get('BUMP', 14)); bump.inputs['Strength'].default_value = 1.0
     nt.links.new(bw.outputs['Val'], bump.inputs['Height'])
     nt.links.new(bump.outputs['Normal'], bsdf.inputs['Normal'])
     nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])
     return m
 
 
-def bake_maps(name, lo, hi, res):
-    """UV-unwrap the game mesh and bake the detailed copy's normals and colour onto it; the game mesh then uses only those."""
-    hi.hide_render = False; hi.hide_viewport = False
+def bake_maps(name, lo, hi, res, mat):
+    """UV-unwrap the game mesh and bake its colour, grain and shading straight onto it. The colour is painted from the
+    rock's place in space with every normal smoothed, so it runs on unbroken over every edge and UV seam and the snow
+    fades round a corner. (Nothing is cast from a detailed copy: rays that missed at an edge left seams and black spots.)"""
     for o in sc.objects: o.select_set(False)
     bpy.context.view_layer.objects.active = lo; lo.select_set(True)
     bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.uv.smart_project(angle_limit=math.radians(80), island_margin=0.004)
     bpy.ops.object.mode_set(mode='OBJECT')
+    hi.hide_render = True; hi.hide_viewport = True
     imgs = {}
-    bm_ = bpy.data.materials.new(name + '_bake'); bm_.use_nodes = True
-    nt = bm_.node_tree; node = nt.nodes.new('ShaderNodeTexImage'); nt.nodes.active = node
-    lo.data.materials.clear(); lo.data.materials.append(bm_)
-    ext = max(lo.dimensions) * 0.06
+    lo.data.materials.clear(); lo.data.materials.append(mat)
+    for p in lo.data.polygons: p.material_index = 0
+    nt = mat.node_tree; node = nt.nodes.new('ShaderNodeTexImage'); nt.nodes.active = node
     if not sc.world: sc.world = bpy.data.worlds.new('ao')
     sc.world.light_settings.distance = max(lo.dimensions) * 0.22     # how far the shading in the cracks reaches
     rb = sc.render.bake
-    rb.use_selected_to_active = True; rb.cage_extrusion = ext; rb.max_ray_distance = ext * 2.5; rb.margin = max(6, res // 256)
-    for kind, typ in (('n', 'NORMAL'), ('c', 'DIFFUSE'), ('ao', 'AO')):
+    rb.use_selected_to_active = False; rb.margin = max(8, res // 128)
+    for o in sc.objects: o.hide_render = o != lo      # (the rocks baked before stand on this same spot)
+    for kind, typ in (('c', 'DIFFUSE'), ('n', 'NORMAL'), ('ao', 'AO')):
         im = bpy.data.images.new('%s_%s' % (name, kind), res, res)
         im.colorspace_settings.name = 'sRGB' if kind == 'c' else 'Non-Color'
         node.image = im
-        for o in sc.objects: o.select_set(False)
-        hi.select_set(True); lo.select_set(True); bpy.context.view_layer.objects.active = lo
         if typ == 'DIFFUSE':
             rb.use_pass_direct = False; rb.use_pass_indirect = False; rb.use_pass_color = True
-        if typ == 'AO':
-            # from the game mesh itself: cast from the detailed copy, the game mesh's own faces shut the light out
-            hi.select_set(False); hi.hide_render = True; rb.use_selected_to_active = False
-            for o in sc.objects: o.hide_render = o != lo      # (the rocks baked before stand on this same spot)
+            bpy.ops.object.shade_smooth()
+        else:
+            bpy.ops.object.shade_smooth_by_angle(angle=math.radians(60))
         bpy.ops.object.bake(type=typ)
-        if typ == 'AO':
-            for o in sc.objects: o.hide_render = False
         im.filepath_raw = os.path.join(OUT, '%s_%s.png' % (name, kind)); im.file_format = 'PNG'; im.save()
         imgs[kind] = im
-    hi.hide_render = True; hi.hide_viewport = True
+    nt.nodes.remove(node)
+    for o in sc.objects: o.hide_render = False
+    hi.hide_render = True
     # the game mesh's material: the baked colour, and the baked normal map on top
     fm = bpy.data.materials.new(name + '_game'); fm.use_nodes = True
     ft = fm.node_tree; ft.nodes.clear()
@@ -141,7 +140,7 @@ def bake_maps(name, lo, hi, res):
 # One stone and one fall of snow for the whole kit, so that any rubble belongs to any rock. (The small ones only take finer
 # patches, so that a stone is not wholly white or wholly bare.)
 mat = material('rock')
-small_mat = material('small', patch=0.08)
+small_mat = material('small', snow_from=0.96, patch=0.08, grain=2.5)     # (or a stone shows one blurred corner of a picture)
 ground_mat = bpy.data.materials.new('snow'); ground_mat.use_nodes = True
 gb = ground_mat.node_tree.nodes['Principled BSDF']; gb.inputs['Base Color'].default_value = (0.78, 0.82, 0.9, 1); gb.inputs['Roughness'].default_value = 0.9
 
@@ -152,9 +151,8 @@ for name in [n for n in FORMATIONS if not ONLY or n in ONLY]:
     lo, hi, parts = formation(name)
     made[name] = (lo, hi); pieces[name] = parts
     size = max(lo.dimensions)
-    hi.data.materials.clear(); hi.data.materials.append(mat if size > 90 else small_mat)
     sc.render.engine = 'CYCLES'; sc.cycles.samples = 16; sc.cycles.use_denoising = False
-    bake_maps(name, lo, hi, 2048 if size > 90 else 1024 if size > 24 else 512)
+    bake_maps(name, lo, hi, 2048 if size > 90 else 1024 if size > 24 else 512, mat if size > 90 else small_mat)
     log.append(audit(lo))
     print(log[-1], flush=True)
 open(os.path.join(OUT, 'audit.txt'), 'w').write('\n'.join(log))

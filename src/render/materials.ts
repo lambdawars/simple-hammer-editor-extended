@@ -95,16 +95,21 @@ function makeBlend(mat: MeshLambertMaterial, map2: Texture, scale: Vector2): voi
 /** What the engine binds when a $spectexture is missing: alpha 0, so that layer's edges are hard. */
 const BLACK = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
 BLACK.needsUpdate = true;
+/** A normal map that tilts nothing, for a MultiBlend layer with no $bumpmap. */
+const FLAT = new DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+FLAT.needsUpdate = true;
 
 /**
  * Makes a Lambert material show a MultiBlend: four textures mixed by the per-vertex `mblend` weights with the
  * engine's rules (common_deferred_fxc.h ComputeMultiBlendFactor): slots take their share in order, base texture
  * alpha is the blend height, spec texture alpha the softness, and slot 4 gets the rest.
  */
-function makeMultiBlend(mat: MeshLambertMaterial, maps: Texture[], specs: (Texture | null)[], rotations: number[], scales: number[]): void {
+function makeMultiBlend(mat: MeshLambertMaterial, maps: Texture[], specs: (Texture | null)[], rotations: number[], scales: number[], normals: (Texture | null)[] = []): void {
+  const bumped = normals.some(Boolean);
   mat.onBeforeCompile = (shader) => {
     maps.forEach((m, i) => (shader.uniforms[`mbMap${i}`] = { value: m }));
     specs.forEach((s, i) => (shader.uniforms[`mbSpec${i}`] = { value: s ?? BLACK }));
+    if (bumped) normals.forEach((n, i) => (shader.uniforms[`mbNormal${i}`] = { value: n ?? FLAT }));
     shader.uniforms.mbRot = { value: new Vector4(...rotations.map((d) => (d * Math.PI) / 180)) };
     shader.uniforms.mbScale = { value: new Vector4(...scales.map((s) => (s > 0 ? s : 1))) };
     shader.vertexShader =
@@ -144,8 +149,19 @@ float mbFactor( float bstart, float bend, float amount, inout float remaining ) 
 	diffuseColor.rgb *= c0.rgb * f0 + c1.rgb * f1 + c2.rgb * f2 + c3.rgb * remaining;
 #endif`,
       );
+    if (bumped) {
+      // each layer's normal map, mixed in the same shares as its colour (green points down in Source's, up in three's)
+      shader.fragmentShader = 'uniform sampler2D mbNormal0, mbNormal1, mbNormal2, mbNormal3;\n' + shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `#ifdef USE_MAP
+\tvec3 mbN = ( texture2D( mbNormal0, uv0 ).xyz * f0 + texture2D( mbNormal1, uv1 ).xyz * f1 + texture2D( mbNormal2, uv2 ).xyz * f2 + texture2D( mbNormal3, uv3 ).xyz * remaining ) * 2.0 - 1.0;
+\tmbN.y = -mbN.y;
+\tnormal = normalize( tbn * mbN );
+#endif`,
+      );
+    }
   };
-  mat.customProgramCacheKey = () => 'multiblend';
+  mat.customProgramCacheKey = () => (bumped ? 'multiblend-bumped' : 'multiblend');
 }
 
 /**
@@ -283,7 +299,22 @@ export class MaterialLibrary {
           const s = slot(i, '$spectexture') ?? (own ? null : DEFAULT_SPEC);
           specs.push(s ? (await loadTexture(s))?.texture ?? null : null);
         }
-        makeMultiBlend(mat, maps, specs, [0, 1, 2, 3].map((i) => parseFloat(slot(i, '$rotation') ?? '0') || 0), [0, 1, 2, 3].map((i) => parseFloat(slot(i, '$scale') ?? '1') || 1));
+        const normals: (Texture | null)[] = [];
+        for (let i = 0; i < 4; i++) {
+          const b = slot(i, '$bumpmap');
+          const t = b ? (await loadTexture(b))?.texture.clone() ?? null : null;
+          if (t) { t.colorSpace = NoColorSpace; t.needsUpdate = true; }
+          normals.push(t);
+        }
+        const first = normals.find(Boolean);
+        if (first) {
+          // (three.js works out which way the surface's texture runs from its normal map's UVs: the same as the colour's)
+          const n = first.clone();
+          if (!isModel) n.repeat.set(1 / base.width, 1 / base.height);
+          n.needsUpdate = true;
+          mat.normalMap = n;
+        }
+        makeMultiBlend(mat, maps, specs, [0, 1, 2, 3].map((i) => parseFloat(slot(i, '$rotation') ?? '0') || 0), [0, 1, 2, 3].map((i) => parseFloat(slot(i, '$scale') ?? '1') || 1), normals);
       } else if (kind === 'blend' && p.get('$basetexture2')) {
         const b2 = await loadTexture(p.get('$basetexture2')!);
         if (b2) makeBlend(mat, b2.texture, new Vector2(base.width / b2.width, base.height / b2.height));

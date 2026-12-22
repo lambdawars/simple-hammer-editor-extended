@@ -193,23 +193,27 @@ FORMATIONS = {
     'twin': (twin, 9, 2200), 'fang': (fang, 14, 2000), 'arch': (arch, 21, 2600),
     'craggy': (craggy, 31, 2000), 'split': (split, 32, 2000), 'flat': (flat, 33, 1800), 'outcrop': (outcrop, 34, 2400),
     'crag': (crag, 35, 2600), 'pair': (pair, 36, 2000),
-    'boulder_a': (round_boulder, 11, 1400), 'boulder_b': (broad, 23, 1100), 'boulder_c': (pillar, 101, 1600), 'slab_a': (slab, 85, 420),
-    'rock_a': (chunk((128, 104, 82), 6, 2), 37, 600), 'rock_b': (chunk((104, 118, 68), 5, 2), 41, 500),
-    'stone_a': (chunk((56, 46, 34)), 52, 220), 'stone_b': (chunk((44, 50, 28), 4), 66, 200), 'stone_c': (chunk((30, 26, 20), 4), 78, 140),
-    'pebble_a': (chunk((18, 15, 11), 4, 0), 91, 80), 'pebble_b': (chunk((14, 12, 9), 5, 0), 93, 60),
+    'boulder_a': (round_boulder, 11, 3000), 'boulder_b': (broad, 23, 2600), 'boulder_c': (pillar, 101, 2800), 'slab_a': (slab, 85, 1400),
+    'rock_a': (chunk((128, 104, 82), 6, 2), 37, 1600), 'rock_b': (chunk((104, 118, 68), 5, 2), 41, 1500),
+    'stone_a': (chunk((56, 46, 34), 7, 0), 52, 800), 'stone_b': (chunk((44, 50, 28), 6, 0), 66, 700), 'stone_c': (chunk((30, 26, 20), 6, 0), 78, 550),
+    'pebble_a': (chunk((18, 15, 11), 6, 0), 91, 320), 'pebble_b': (chunk((14, 12, 9), 6, 0), 93, 260),
 }
 
 
 EVERYDAY = ('craggy', 'split', 'flat', 'outcrop', 'crag', 'pair', 'boulder_a', 'boulder_b', 'boulder_c', 'rock_a', 'rock_b', 'slab_a')
 
 
-def hull_mesh(name, pts):
+def hull_mesh(name, pts, bevel=0.0):
     bm = bmesh.new()
     verts = [bm.verts.new(p) for p in pts]
     r = bmesh.ops.convex_hull(bm, input=verts)
     gone = list({g for g in r['geom_interior'] + r['geom_unused'] if isinstance(g, bmesh.types.BMVert)})
     bmesh.ops.delete(bm, geom=gone, context='VERTS')
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if bevel:       # worn edges: a knife edge reads as a flat card, and the snow stops dead at it
+        xs = [v.co for v in bm.verts]
+        width = bevel * min(max(p[i] for p in xs) - min(p[i] for p in xs) for i in range(3))
+        bmesh.ops.bevel(bm, geom=bm.edges[:], offset=width, segments=2, profile=0.5, affect='EDGES', clamp_overlap=True)
     me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
     return me
 
@@ -221,28 +225,37 @@ def formation(name):
     parts = build(rng)
     bm = bmesh.new()
     for pts in parts:
-        me = hull_mesh('p', pts); bm.from_mesh(me); bpy.data.meshes.remove(me)
+        me = hull_mesh('p', pts, bevel=0.1); bm.from_mesh(me); bpy.data.meshes.remove(me)
     me = bpy.data.meshes.new(name + '_hi'); bm.to_mesh(me); bm.free()
     hi = bpy.data.objects.new(name + '_hi', me)
     bpy.context.scene.collection.objects.link(hi)
     bpy.ops.object.select_all(action='DESELECT'); hi.select_set(True); bpy.context.view_layer.objects.active = hi
     scale = max(hi.dimensions)
-    k = min(1.0, scale / 280)
+    k = max(0.35, min(1.0, scale / 280))     # (the floor: small rubble is broken stone too, not a smooth-faced die)
 
     def apply(kind, **props):
         m = hi.modifiers.new('m', kind)
         for k, v in props.items(): setattr(m, k, v)
         bpy.ops.object.modifier_apply(modifier='m')
 
-    rough = 2.6 if name in EVERYDAY else 1.0      # weathered for the everyday rocks, crisp for the striking ones
-    apply('REMESH', mode='VOXEL', voxel_size=scale / (190 if scale > 120 else 90))
+    rough = 2.6 if name in EVERYDAY else 1.6 if name.startswith(('stone', 'pebble')) else 1.0   # crisp for the striking ones
+    voxel = scale / (190 if scale > 120 else 90)
+    apply('REMESH', mode='VOXEL', voxel_size=voxel)
     off = Vector((rng.uniform(-50, 50), rng.uniform(-50, 50), rng.uniform(-50, 50)))
     hi.data.update()
-    for v in hi.data.vertices:      # broken, not rounded: small breaks only, so the flat faces stay flat
+    # (every direction is read before any point moves: Blender works them out afresh from a half-moved surface otherwise,
+    # which crumpled it, and took an hour over the kit)
+    for v, out in zip(hi.data.vertices, [v.normal.copy() for v in hi.data.vertices]):     # broken, not rounded
         p = v.co / (60 * k) + off
-        v.co += v.normal * rough * k * (noise.noise(p) * 3.2 + noise.noise(p * 2.9) * 1.6 + noise.noise(p * 7.0) * 0.7)
-        if v.co.z < 0: v.co.z = 0
-    hi.data.update()
+        v.co += out * rough * k * (noise.noise(p) * 3.2 + noise.noise(p * 2.9) * 1.1)     # (finer breaks than this the game mesh cannot hold: they came out as spikes)
+    # cut the bottom off flat, then skin the rock anew: the roughening folds the surface through itself here and there, and
+    # a folded skin thins out into slivers whose baked normals point anywhere (black patches in the game)
+    bm = bmesh.new(); bm.from_mesh(hi.data)
+    bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=(0, 0, 0), plane_no=(0, 0, 1), clear_inner=True)
+    bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary])
+    bm.to_mesh(hi.data); bm.free()
+    apply('REMESH', mode='VOXEL', voxel_size=voxel)
+    apply('SMOOTH', factor=0.6, iterations=6)
     lo = hi.copy(); lo.data = hi.data.copy(); lo.name = name
     bpy.context.scene.collection.objects.link(lo)
     bpy.ops.object.select_all(action='DESELECT'); lo.select_set(True); bpy.context.view_layer.objects.active = lo
@@ -252,5 +265,5 @@ def formation(name):
     for ob in (hi, lo):
         bpy.context.view_layer.objects.active = ob
         bpy.ops.object.select_all(action='DESELECT'); ob.select_set(True)
-        bpy.ops.object.shade_smooth_by_angle(angle=math.radians(38))
+        bpy.ops.object.shade_smooth_by_angle(angle=math.radians(60))
     return lo, hi, parts

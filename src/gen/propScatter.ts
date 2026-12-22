@@ -894,7 +894,7 @@ function tryCover(anchorZ: number | null, members: Member[], frame: Frame, groun
       for (const d of domes) { const k = Math.hypot(f.x - d.x, f.y - d.y) / d.r; if (k < 1) under = Math.max(under, d.base + d.h * Math.sqrt(1 - k * k)); }
       const up = Math.min(Math.max(0, m.lift ?? 0), under - floorZ), sunk = Math.min(0, m.lift ?? 0);
       raised = up > 2;
-      origin.set(f.x, f.y, floorZ + up + sunk - high * (raised ? 0.25 : 0.12) - across * tip);
+      origin.set(f.x, f.y, floorZ + up + sunk - high * (raised ? 0.25 : 0.2) - across * tip);
       if (mine.length) domes.push({ x: f.x, y: f.y, r: across * 0.85, base: origin.z, h: high * 0.85 });
     }
     const p = place(g?.id ?? base!.face, m.model, cs, origin, [m.pitch ?? 0, f.yaw, m.roll ?? 0], 'floor');

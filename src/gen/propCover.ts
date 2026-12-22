@@ -233,9 +233,8 @@ const GRIT = ['pebble_a', 'pebble_b', 'stone_c'];
 const APRON: PileTier[] = [
   { how: 'lean', n: 5, names: STONES, size: 0.34, tilt: 14, loose: 0.02 },
   { how: 'fill', n: 14, names: STONES, size: 0.22, tilt: 20, loose: 0.1 },
-  { how: 'top', n: 6, names: STONES, size: 0.17, tilt: 20, loose: 0 },
-  { how: 'fill', n: 34, names: GRAVEL, size: 0.12, tilt: 24, loose: 0.25 },
-  { how: 'strew', n: 24, names: GRIT, size: 0.07, out: [0, 0.3], tilt: 24, loose: 0.45 },
+  { how: 'fill', n: 20, names: GRAVEL, size: 0.12, tilt: 24, loose: 0.25 },
+  { how: 'strew', n: 10, names: GRIT, size: 0.07, out: [0, 0.3], tilt: 24, loose: 0.45 },
 ];
 const RUBBLE: PileTier[] = [
   { how: 'fill', n: 6, names: GRAVEL, size: 0.7, tilt: 24, loose: 0.5 },
