@@ -1505,7 +1505,7 @@ button.ms-wave.add:hover { color: var(--accent-text, #f0b35a); border-color: var
 .mission-studio .ms-zoom { display: none !important; }
 
 /* The notebook of the Mission creator HUD (public/ui/hud): held at the bottom left, cropped by the screen edges, its tabs sliding out of the right edge */
-.mission-studio > .ms-book { position: absolute; z-index: 3; left: -9vh; bottom: -6vh; height: 58vh; width: calc(58vh * 1087 / 1500); transform: rotate(-1deg); transform-origin: 0 100%; pointer-events: none; filter: brightness(0.82); }
+.mission-studio > .ms-book { position: absolute; z-index: 3; left: -9vh; bottom: -1vh; height: 66vh; width: calc(66vh * 1087 / 1500); transform: rotate(-1deg); transform-origin: 0 100%; pointer-events: none; filter: brightness(0.82); }
 .ms-book > .ms-bk-page { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; user-select: none; }
 .ms-btabs { position: absolute; z-index: 3; left: 0; width: 100%; top: -14vh; height: calc(14vh + 2.2%); overflow: hidden; pointer-events: none; }
 .ms-btab { --r: 0deg; --y: 0vh; position: absolute; top: 7.4vh; width: 5.2vh; height: 26.8vh; padding: 0; border: 0; background: none; cursor: pointer; pointer-events: auto; transform-origin: 50% 7.9vh; transform: rotate(var(--r)) translate(calc(var(--y) * -0.066), var(--y)); transition: transform 0.18s ease-out; }
@@ -1519,9 +1519,7 @@ button.ms-wave.add:hover { color: var(--accent-text, #f0b35a); border-color: var
 .ms-bgrid { display: grid; gap: 0.4vh; }
 .ms-bgrid.tools { grid-template-columns: repeat(3, 1fr); }
 .ms-bgrid.fills { grid-template-columns: repeat(4, 1fr); margin-top: 2.2vh; }
-.ms-bico { display: flex; flex-direction: column; align-items: center; padding: 0; border: 0; background: none; cursor: pointer; pointer-events: auto; opacity: 0.82; transition: opacity 0.12s, transform 0.08s; }
-.ms-bico:hover, .ms-bico.on { opacity: 1; }
-.ms-bico:active { transform: scale(0.95); }
+.ms-bico { display: flex; flex-direction: column; align-items: center; padding: 0; border: 0; background: none; cursor: pointer; pointer-events: auto; }
 .ms-bico .box { position: relative; width: 100%; aspect-ratio: 1; }
 .ms-bgrid.tools .box { width: 78%; }
 .ms-bgrid.fills .box { width: 84%; }
@@ -1531,3 +1529,54 @@ button.ms-wave.add:hover { color: var(--accent-text, #f0b35a); border-color: var
 .ms-bgrid.fills canvas.lbl { width: 156%; margin-left: -28%; margin-right: -28%; }
 .ms-bgrid.tools canvas.lbl { width: 133%; margin-left: -16.5%; margin-right: -16.5%; }
 .ms-bico canvas.lbl { display: block; width: 100%; height: auto; margin-top: -0.3vh; pointer-events: none; mix-blend-mode: multiply; }
+
+.ms-bgrid.units { grid-template-columns: repeat(3, 1fr); }
+.ms-bgrid.units .box { width: 100%; aspect-ratio: 0.58; }
+.ms-bgrid.units .box img.ico { left: 0; top: 0; width: 100%; height: 100%; }
+.ms-bgrid.units .box img.mk { left: -14%; top: -4%; width: 128%; height: 108%; }
+.ms-bgrid.units canvas.lbl { width: 133%; margin-left: -16.5%; margin-right: -16.5%; }
+.ms-bpage > canvas.lbl { display: block; width: 66%; margin: 2vh auto 0; mix-blend-mode: multiply; }
+
+.ms-bgrid.squad { grid-template-columns: repeat(2, 1fr); }
+.ms-bgrid.squad .box { width: 82%; aspect-ratio: 0.9; }
+.ms-bgrid.squad .box img.ico { left: 0; top: 0; width: 100%; height: 100%; }
+.ms-bgrid.squad canvas.lbl { width: 100%; margin-left: 0; margin-right: 0; }
+.ms-bpage > canvas.lbl { display: block; width: 66%; margin: 1vh auto 0; mix-blend-mode: multiply; }
+
+/* The bar above a chosen place in the mission creator: pen words on the paper, no dark button chrome. */
+.mission-studio .ms-float { background: none; border: 0; box-shadow: none; padding: 0; gap: 2px; }
+.mission-studio .ms-float button { background: none; border: 0; box-shadow: none; padding: 0; cursor: pointer; }
+.mission-studio .ms-float button:hover canvas { filter: brightness(0.75); }
+
+/* Notebook pages that are words, not pictures: the options are written in pen and the chosen one is ringed in red. */
+.ms-bpage > canvas.lbl.head { width: 60%; margin: 0.6vh 0 -0.4vh -3%; }
+.ms-bpage > canvas.lbl.head:first-child { margin-top: 0; }
+.ms-bopts { display: grid; gap: 0; }
+.ms-bopt { position: relative; display: block; padding: 0; border: 0; background: none; cursor: pointer; pointer-events: auto; }
+.ms-bopt canvas.lbl { display: block; width: 100%; height: auto; pointer-events: none; mix-blend-mode: multiply; }
+.ms-bopt img.mk { position: absolute; left: -4%; top: 2%; width: 108%; height: 96%; object-fit: fill; pointer-events: none; }
+.ms-bname, .ms-bnote { display: block; width: 100%; box-sizing: border-box; font: 1.9vh/1.25 "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive; color: #101a3c; letter-spacing: -0.02em; pointer-events: auto; }
+.ms-bname { color: #a8261a; font-weight: 700; font-size: 2.3vh; letter-spacing: 0.04em; }
+.ms-bname { border: 0; background: none; padding: 0.2vh 0.4vh; outline: none; }
+.ms-bnote::placeholder { color: rgba(16, 26, 60, 0.4); }
+.ms-bname::placeholder { color: rgba(168, 38, 26, 0.45); }
+.ms-bnote { margin: 0.3vh 0; }
+.ms-bnote.dim { color: rgba(16, 26, 60, 0.6); font-size: 1.6vh; }
+.ms-bnote.field { resize: none; border: 0; background: none; outline: none; padding: 0.2vh 0.4vh; height: 8vh; }
+
+.ms-bnamewrap { margin: 0.8vh 0 0.2vh; }
+.ms-bnamewrap .ms-bline { display: block; width: 100%; height: 1.5vh; margin-top: -0.2vh; pointer-events: none; mix-blend-mode: multiply; }
+.ms-bgrid.starts { grid-template-columns: repeat(3, 1fr); }
+.ms-bgrid.starts .box { width: 78%; aspect-ratio: 1.2; }
+.ms-bgrid.starts .box img.ico { left: 0; top: 0; width: 100%; height: 100%; }
+.ms-bgrid.starts canvas.lbl { width: 124%; margin-left: -12%; margin-right: -12%; }
+
+/* Sliders on a notebook page: the name in pen and a line drawn by hand with a red ring on it. */
+.ms-bslider { display: grid; grid-template-columns: 44% 1fr; align-items: center; gap: 0; pointer-events: none; }
+.ms-bslider canvas.lbl { display: block; width: 124%; margin: -0.6vh 0 -0.6vh -12%; height: auto; mix-blend-mode: multiply; }
+.ms-bslider canvas.ms-bsl { display: block; width: 100%; height: auto; cursor: pointer; pointer-events: auto; touch-action: none; mix-blend-mode: multiply; }
+/* A long page scrolls, so that nothing falls off the bottom of the screen. */
+.ms-bpage { max-height: 58vh; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+
+/* Rows of three or four options keep the size of writing of two: the words run a little past their cell. */
+.ms-bopts.c3 .ms-bopt canvas.lbl, .ms-bopts.c4 .ms-bopt canvas.lbl { width: 138%; margin: -0.5vh -19% -0.5vh; }

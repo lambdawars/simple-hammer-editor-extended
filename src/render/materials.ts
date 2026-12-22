@@ -1,7 +1,7 @@
 import { Color, DataTexture, DoubleSide, MeshLambertMaterial, NoColorSpace, Vector2, Vector4, type Texture } from 'three';
 import { forgetVmt, loadVmt, normalizeMaterialPath, type Vmt } from '../assets/vmt.ts';
 import { loadTexture } from '../assets/textures.ts';
-import { blendFromParams, blendSlots, type BlendDef } from '../edit/multiblend.ts';
+import { BLEND_FOLDER, DEFAULT_SPEC, blendFromParams, blendSlots, type BlendDef } from '../edit/multiblend.ts';
 
 /** `handle`: editor-only boxes (POI and building handles), drawn faint and never compiled. */
 export type MaterialKind = 'opaque' | 'tool' | 'sky' | 'translucent' | 'blend' | 'handle';
@@ -61,6 +61,17 @@ function toolTint(name: string, kind: MaterialKind): Color {
 }
 
 /** Makes a Lambert material blend `map` and `map2` by the per-vertex `alpha` attribute (displacement blends). */
+/** `$detail` in its usual mode (0): a tiling grain over the base texture, mid grey leaving it as it is. */
+function makeDetail(mat: MeshLambertMaterial, detail: Texture, scale: number, factor: number): void {
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { detailMap: { value: detail }, detailScale: { value: scale }, detailFactor: { value: factor } });
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_pars_fragment>', '#include <map_pars_fragment>\nuniform sampler2D detailMap;\nuniform float detailScale;\nuniform float detailFactor;')
+      .replace('#include <map_fragment>', '#include <map_fragment>\n#ifdef USE_MAP\ndiffuseColor.rgb *= mix(vec3(1.0), 2.0 * texture2D(detailMap, vMapUv * detailScale).rgb, detailFactor);\n#endif');
+  };
+  mat.customProgramCacheKey = () => 'detail';
+}
+
 function makeBlend(mat: MeshLambertMaterial, map2: Texture, scale: Vector2): void {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.map2 = { value: map2 };
@@ -113,7 +124,7 @@ float mbFactor( float bstart, float bend, float amount, inout float remaining ) 
 	if ( remaining > 0.0 && amount > 0.0 ) {
 		float minb = max( 0.0, bend - bstart ), maxb = min( 1.0, bend + bstart );
 		if ( minb != maxb ) res = smoothstep( minb, maxb, amount );
-		else if ( amount >= minb ) res = 1.0;
+		else if ( amount >= minb - 0.002 ) res = 1.0;
 	}
 	res = clamp( res, 0.0, remaining );
 	remaining -= res;
@@ -267,7 +278,9 @@ export class MaterialLibrary {
         for (let i = 0; i < 4; i++) {
           const t = slot(i, '$basetexture');
           maps.push((t && (await loadTexture(t))?.texture) || base.texture);
-          const s = slot(i, '$spectexture');
+          // The game's own blends (not made in the editor) show soft edges without a $spectexture, so give them the soft map.
+          const own = info.name.toLowerCase().startsWith(`${BLEND_FOLDER}/`);
+          const s = slot(i, '$spectexture') ?? (own ? null : DEFAULT_SPEC);
           specs.push(s ? (await loadTexture(s))?.texture ?? null : null);
         }
         makeMultiBlend(mat, maps, specs, [0, 1, 2, 3].map((i) => parseFloat(slot(i, '$rotation') ?? '0') || 0), [0, 1, 2, 3].map((i) => parseFloat(slot(i, '$scale') ?? '1') || 1));
@@ -289,6 +302,17 @@ export class MaterialLibrary {
           n.needsUpdate = true;
           mat.normalMap = n;
           mat.normalScale.set(1, -1);
+        }
+      }
+      const detailName = p.get('$detail');
+      if (isModel && detailName && (p.get('$detailblendmode') ?? '0') === '0') {
+        const detail = await loadTexture(detailName);
+        if (detail) {
+          // (read as plain numbers, not as a colour: mid grey must stay one half)
+          const d = detail.texture.clone();
+          d.colorSpace = NoColorSpace;
+          d.needsUpdate = true;
+          makeDetail(mat, d, parseFloat(p.get('$detailscale') ?? '4') || 4, parseFloat(p.get('$detailblendfactor') ?? '1'));
         }
       }
       if (p.get('$alphatest') === '1') mat.alphaTest = 0.5;

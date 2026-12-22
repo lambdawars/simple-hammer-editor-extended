@@ -95,7 +95,23 @@ export const LAYOUT_MODES: { id: LayoutMode; label: string; title: string; prefi
   { id: 'mission', label: 'Single player', title: 'A mission: objectives, enemies and a story (opens the mission studio)', prefix: 'sp_' },
 ];
 
+/** A place brought in from outside (see osm.ts): its buildings and roads stand as they were, in world units. */
+export interface Imported {
+  /** Where it came from, and how it was fitted, for the sheet's notes. */
+  note: string;
+  buildings: { x: number; y: number; w: number; d: number; angle: number; look?: 'house' | 'shed' | 'compound' }[];
+  roads: Road[];
+  trees?: [number, number][];
+  /** The edge of the play area, a smooth closed line (counter-clockwise) a little inside it: a street runs round it, and the ground inside is the street generator's. */
+  outline?: [number, number][];
+  /** Half the width and height of what was exported (from the middle), where roads leave it. */
+  box?: [number, number];
+  walls: { a: [number, number]; b: [number, number]; kind: 'fence' | 'wall' }[];
+}
+
 export interface Layout {
+  /** What was imported (see osm.ts): it stays as it is when areas are filled round it. */
+  imported?: Imported;
   /** The kind of map (Annihilation where not set). */
   mode?: LayoutMode;
   /** The settings the out of bounds border was last made with. */
@@ -370,6 +386,15 @@ export function resize(l: Layout, size: number): Layout {
   for (const a of next.areas) { a.x *= k; a.y *= k; }
   for (const p of next.points) { p.x *= k; p.y *= k; }
   next.roads = {};
+  if (next.imported) {
+    const im = next.imported;
+    for (const b of im.buildings) { b.x *= k; b.y *= k; b.w *= k; b.d *= k; }
+    for (const r of im.roads) { r.width *= k; r.pts = r.pts.map(([x, y]) => [x * k, y * k]); }
+    for (const w of im.walls) { w.a = [w.a[0] * k, w.a[1] * k]; w.b = [w.b[0] * k, w.b[1] * k]; }
+    if (im.trees) im.trees = im.trees.map(([x, y]) => [x * k, y * k]);
+    if (im.box) im.box = [im.box[0] * k, im.box[1] * k];
+    if (im.outline) im.outline = im.outline.map(([x, y]) => [x * k, y * k]);
+  }
   return next;
 }
 
@@ -623,6 +648,7 @@ function flow(l: Layout, path: XY[]): XY[] {
 
 /** The roads: a network that joins every base and capture point, and a second way out of the dead ends. */
 export function roadsOf(l: Layout): Road[] {
+  if (l.imported) return l.show.roads ? l.imported.roads : [];
   const pts = l.points;
   if (pts.length < 2 || !l.show.roads) return [];
   const far = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);

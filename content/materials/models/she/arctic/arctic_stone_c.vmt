@@ -1,0 +1,10 @@
+"VertexLitGeneric"
+{
+	"$basetexture" "models/she/arctic/arctic_stone_c"
+	"$bumpmap" "models/she/arctic/arctic_stone_c_normal"
+	"$surfaceprop" "rock"
+	"$detail" "models/she/arctic/arctic_detail"
+	"$detailscale" "2"
+	"$detailblendfactor" "0.8"
+	"$detailblendmode" "0"
+}

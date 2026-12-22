@@ -10,28 +10,22 @@ import { buildMap, buildable } from '../layout/build.ts';
 import { WORKSHOP_KEY } from '../workshop/build.ts';
 import { BACKDROPS, type Backdrop } from '../gen/skybox3d.ts';
 import {
-  BEYONDS, CELL, ENCLOSED, LAYOUT_MODES, FILLS, ROAD_WIDTH, areaAt, areaById, cloneLayout, drawArea, emptyLayout, lineDistance, moveArea, newArea, paint, placePoints, refill,
+  BEYONDS, CELL, ENCLOSED, LAYOUT_MODES, FILLS, ROAD_WIDTH, areaAt, areaById, cloneLayout, drawArea, emptyLayout, lineDistance, moveArea, paint, placePoints, refill,
   removeArea, reroll, rerollWalls, resize, rule, setRoad, stepSetup, strokeArea, surprise, tidy,
-  type Area, type Arrange, type Beyond, type BorderSpec, type Edge, type Fill, type Layout, type LayoutMode, type Point, type Road, type RoadKind, type XY,
+  type Area, type Arrange, type BorderSpec, type Edge, type Fill, type Layout, type LayoutMode, type Point, type Road, type RoadKind, type XY,
 } from '../layout/model.ts';
 import { grow, nothing, type Grown } from '../layout/fill.ts';
 import { SHAPES, clearBorder, defaultBorder, makeBorder, randomBorder } from '../layout/border.ts';
 import { HEIGHT_MODES, flatten, heightAtCell, paintHeight, rollingHills, type HeightMode } from '../layout/relief.ts';
-import { TableView } from '../layout/tableView.ts';
 import { BriefingView } from '../layout/briefingView.ts';
+import { layoutFromOsm, parseOsm, type OsmData, type OsmOptions } from '../layout/osm.ts';
+import { fetchPlace, parsePlace } from '../layout/overpass.ts';
 import { INSIDES } from '../layout/interiors.ts';
-import { LOOKS, drawLayout, layoutShapes, type Look } from '../layout/view.ts';
-import { HologramView } from '../minimap/hologram.ts';
+import { LOOKS, drawLayout, type Look } from '../layout/view.ts';
+import { createNotebook, inkIcon, optGrid, penField, penHead, penNote, penOpt, penSlider, type Notebook } from './notebook.ts';
 
 type Kind = Exclude<Fill, 'none'>;
 type Tool = 'draw' | 'brush' | 'erase' | 'height' | 'move';
-const TOOLS: [Tool, string, string][] = [
-  ['draw', '✏ Draw', 'Draw round a piece of ground; click to choose an area (D)'],
-  ['brush', '🖌 Grow', 'Brush an area bigger (B)'],
-  ['erase', '⌫ Erase', 'Rub ground back to bare paper (E)'],
-  ['height', '⛰ Height', 'Raise and lower the ground: the contours and the 3D table follow (H)'],
-  ['move', '✋ Move', 'Drag an area, a base, a capture point or a road (V)'],
-];
 const KEYS: Record<string, Tool> = { d: 'draw', b: 'brush', e: 'erase', h: 'height', v: 'move' };
 
 const STORE = 'she_layout6';
@@ -49,28 +43,9 @@ const seed = () => Math.floor(Math.random() * 1e5);
 const LOOK = 'she_layout_look';
 const savedLook = (): Look => { const v = localStorage.getItem(LOOK); return LOOKS.find(([id]) => id === v)?.[0] ?? 'poster'; };
 
-/** A small picture of a filling, drawn as the sheet draws it. */
-function sample(kind: Kind, look: Look): HTMLCanvasElement {
-  const l = emptyLayout(2304);
-  l.show = { roads: false, points: false };
-  const a = newArea(l, kind, 0, 0, 7);
-  a.edge = 'none';
-  l.cells.fill(a.id);
-  const c = h('canvas', { width: 192, height: 192 }) as HTMLCanvasElement;
-  const g = grow(l);
-  // (Edge to edge: the outline lies beyond the picture.)
-  const far = 2000;
-  for (const p of g.patches) p.rings = [[[-far, -far], [far, -far], [far, far], [-far, far]]];
-  // (Lines twice as heavy as to scale, so that they can be made out this small.)
-  const big = h('canvas', { width: 512, height: 512 }) as HTMLCanvasElement;
-  drawLayout(big.getContext('2d')!, l, g, { small: true, look });
-  c.getContext('2d')!.drawImage(big, 0, 0, 192, 192);
-  return c;
-}
-
 export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = { mission: () => {} }): { open(mode?: LayoutMode): void; close(): void } {
   const backdrop = h('div.modal-backdrop', { hidden: true });
-  const dialog = h('div.modal.wide.layout');
+  const dialog = h('div.modal.wide.layout.mission-studio.layout-nb');
   backdrop.append(dialog);
   document.body.append(backdrop);
 
@@ -82,30 +57,24 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
   let selected: number | null = null;
   /** The stretch of road chosen (its two points). */
   let road: string | null = null;
-  type Viewer = { canvas: HTMLCanvasElement; start(): void; resize(w: number, h: number): void; home(): void; dispose(): void };
-  let view: (Viewer & { kind: 'table' | 'holo' | 'room' }) | null = null;
-  /** The 3D view: the table (survey sheet over real hills, toy buildings) or the glowing hologram. */
-  let viewKind: 'table' | 'holo' | 'room' = ((v) => (v === 'holo' || v === 'room' ? v : 'table'))(localStorage.getItem('she_layout_view'));
+  /** The briefing room: the sheet lies on the wall map, the notebook at the bottom left holds every menu. */
+  let view: BriefingView | null = null;
   let heightMode: HeightMode = 'raise';
-  let in3d = true;
+  let nb: Notebook | null = null;
+  /** What the map is called: it names the file Create map makes and is written at the top of the sheet. */
+  let mapName = '';
+  /** The place last brought in, and how much of it is kept (the import panel changes these and brings it in again). */
+  let osmData: OsmData | null = null;
+  let osmOpts: OsmOptions = { fences: 'long', cap: 130, crop: 0 };
+  let placeText = '', placeRadius = 400, fetching = false;
   const past: Layout[] = [], future: Layout[] = [];
   let look = savedLook();
   /** What the out of bounds border is made with next (the layout's own once it has one). */
   let borderSpec: BorderSpec = defaultBorder();
-  const pictures = new Map<Look, [Kind, HTMLCanvasElement][]>();
-  /** The fillings' small pictures, in the manner the sheet is drawn in. */
-  const samples = () => {
-    let list = pictures.get(look);
-    if (!list) pictures.set(look, (list = FILLS.map((f) => [f.id as Kind, sample(f.id as Kind, look)])));
-    return list;
-  };
 
   const canvas = h('canvas.plan-canvas', { width: 1024, height: 1024 }) as HTMLCanvasElement;
-  const stage = h('div.layout-plan', {}, canvas);
-  const side = h('div.layout-side');
-  const holder = h('div.layout-holo');
-  const watch = new ResizeObserver(() => { if (view && holder.clientWidth && holder.clientHeight) view.resize(holder.clientWidth, holder.clientHeight); });
-  const bar = h('div.layout-bar');
+  const stage = h('div.layout-plan.ms-canvas-wrap', {}, canvas);
+  const watch = new ResizeObserver(() => { if (view && dialog.clientWidth && dialog.clientHeight) view.resize(dialog.clientWidth, dialog.clientHeight); });
 
   let cursor: XY | null = null;
   let drag:
@@ -119,9 +88,9 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
 
   const HINTS: Record<Tool, string> = {
     draw: 'Draw round a piece of ground to make an area, then pick what fills it. Click an area to change it.',
-    brush: 'Start on an area and brush outwards to make it bigger. The scroll wheel sizes the brush.',
-    erase: 'Rub ground back to bare paper. The scroll wheel sizes the rubber.',
-    height: 'Paint hills: drag to raise, lower, smooth or level the ground. The scroll wheel sizes the brush. Ground under buildings stays level.',
+    brush: 'Start on an area and brush outwards to make it bigger. Shift and the scroll wheel size the brush.',
+    erase: 'Rub ground back to bare paper. Shift and the scroll wheel size the rubber.',
+    height: 'Paint hills: drag to raise, lower, smooth or level the ground. Shift and the scroll wheel size the brush. Ground under buildings stays level.',
     move: 'Drag an area, a base, a capture point or a road. What you move stays put.',
   };
   const hint = h('p.layout-hint');
@@ -152,11 +121,14 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
       if (!drag) showView();
     });
   };
+  const updateCaption = () => {
+    const mode = LAYOUT_MODES.find((m) => m.id === (layout.mode ?? 'annihilation'));
+    view?.setCaption(mapName.trim().toUpperCase() || `${(mode?.label ?? 'Annihilation').toUpperCase()} SHEET`, layout.imported ? 'MAP DATA © OPENSTREETMAP CONTRIBUTORS  ·  1024 U = 20 M' : '1024 U = 20 M  ·  REV. 1');
+  };
   const showView = () => {
     if (!view) return;
-    if (view.kind === 'table') (view as unknown as TableView).show(layout, grown);
-    else if (view.kind === 'room') (view as unknown as BriefingView).show(layout, grown);
-    else (view as unknown as HologramView).show(layoutShapes(layout, grown), { palette: 'teal', height: 1.4, zones: true, spin: false, table: true });
+    view.show(layout, grown);
+    updateCaption();
   };
   const remember = () => { past.push(cloneLayout(layout)); if (past.length > 40) past.shift(); future.length = 0; };
   const changed = () => { save(layout); regrow(); renderBar(); renderSide(); };
@@ -174,6 +146,42 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
     dress(next, s, layout.border);
     replace(next);
   };
+  /** The place, made into a layout with what the import panel asks for (the layout it replaces is kept for undo). */
+  const applyOsm = (first = false) => {
+    if (!osmData) return;
+    replace(layoutFromOsm(osmData, layout, 'OpenStreetMap', osmOpts));
+    updateCaption();
+    if (first) view?.home();
+  };
+  const bringIn = (data: OsmData, name: string) => {
+    if (!data.buildings.length && !data.roads.length) { toast(editor.container, 'No buildings or roads there. Export an area from openstreetmap.org (Export, then Download), or fetch one.', 5000); return; }
+    if (!mapName) mapName = name;
+    osmData = data;
+    applyOsm(true);
+  };
+  /** A small area, fetched from the Overpass service (only the box's coordinates are sent). */
+  const fetchOsm = () => {
+    const at = parsePlace(placeText);
+    if (!at) { toast(editor.container, 'Type a latitude and longitude, like 34.0092, -118.4975, or paste an openstreetmap.org link.', 5000); return; }
+    if (fetching) return;
+    fetching = true; nb?.refresh();
+    fetchPlace(at[0], at[1], placeRadius)
+      .then((text) => bringIn(parseOsm(text), 'Fetched place'))
+      .catch((e: Error) => toast(editor.container, e.message || 'Could not reach the map service.', 5000))
+      .finally(() => { fetching = false; nb?.refresh(); });
+  };
+  /** A place from an .osm file (File > Export on openstreetmap.org): its buildings and roads as they stand. */
+  const importOsm = () => {
+    const input = h('input', { type: 'file', accept: '.osm,.xml,text/xml' }) as HTMLInputElement;
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      void file.text().then((text) => {
+        bringIn(parseOsm(text), file.name.replace(/\.(osm|xml)$/i, ''));
+      });
+    };
+    input.click();
+  };
   const blank = () => { replace({ ...emptyLayout(layout.size, layout.flags), show: { ...layout.show }, ...(layout.mode ? { mode: layout.mode } : {}) }); pickTool('draw'); };
   const remove = (id: number) => { remember(); removeArea(layout, id); if (selected === id) selected = null; placePoints(layout); changed(); };
 
@@ -183,7 +191,8 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
     const t0 = performance.now();
     const doc = buildMap(layout, grow(layout));
     // (A name of its own, so that saving does not write over another map.)
-    editor.loadDocument(doc, `${LAYOUT_MODES.find((m) => m.id === layout.mode)?.prefix ?? 'hlw_'}layout_${1000 + (seed() % 9000)}.vmf`, '');
+    const slug = mapName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    editor.loadDocument(doc, `${LAYOUT_MODES.find((m) => m.id === layout.mode)?.prefix ?? 'hlw_'}${slug || `layout_${1000 + (seed() % 9000)}`}.vmf`, '');
     editor.dirty = true;
     editor.emit('change');
     close();
@@ -200,7 +209,16 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
   const near = () => layout.size * 0.016;
   const pointAt = ([x, y]: XY) => (layout.show.points ? layout.points.find((p) => Math.hypot(p.x - x, p.y - y) < near() * 1.6) : undefined);
 
+  // The right and middle buttons pan at any time (a right-click that did not move still removes a point).
+  let panning: { lx: number; ly: number; moved: boolean; right: boolean } | null = null, rightPanned = false;
   canvas.addEventListener('pointerdown', (e) => {
+    if (e.button === 1 || e.button === 2) {
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      panning = { lx: e.clientX, ly: e.clientY, moved: false, right: e.button === 2 };
+      rightPanned = false;
+      return;
+    }
     if (e.button !== 0) return;
     const p = at(e);
     canvas.setPointerCapture(e.pointerId);
@@ -224,12 +242,21 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
       road = r?.key ?? null;
       drag = r ? { what: 'road', key: r.key, moved: false } : a?.id ? { what: 'area', id: a.id, from: p, was: cloneLayout(layout), moved: false } : null;
       if (!drag) past.pop();
+      if (selected !== null || road !== null) nb?.show(2);
     }
     renderSide();
     regrow();
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (panning) {
+      const dx = e.clientX - panning.lx, dy = e.clientY - panning.ly;
+      if (!panning.moved && Math.hypot(dx, dy) < 4) return;
+      panning.moved = true;
+      if (panning.right) rightPanned = true;
+      view?.pan(dx, dy); panning.lx = e.clientX; panning.ly = e.clientY;
+      return;
+    }
     const p = at(e);
     cursor = p;
     if (!drag) { paintNow(); return; }
@@ -259,6 +286,7 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
   });
 
   const release = () => {
+    panning = null;
     if (!drag) return;
     const done = drag;
     drag = null;
@@ -269,6 +297,7 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
         // No shape to speak of: a click, which chooses what is there.
         past.pop();
         selected = areaAt(layout, ...done.pts[0]).id || null;
+        if (selected !== null) nb?.show(2);
         regrow();
         renderSide();
         return;
@@ -296,6 +325,7 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
   });
   canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    if (rightPanned) { rightPanned = false; return; } // that was a pan, not a click
     const p = pointAt(at(e));
     if (!p || p.kind !== 'capture') return;
     remember();
@@ -307,208 +337,234 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
   });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    if (tool === 'brush' || tool === 'erase' || tool === 'height') brush = Math.max(300, Math.min(2400, brush * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
-    paintNow();
+    // Shift and the wheel size the brush (the system may turn shift+wheel into a sideways scroll: either way up is bigger).
+    const turn = e.deltaY || e.deltaX;
+    if (e.shiftKey && (tool === 'brush' || tool === 'erase' || tool === 'height')) {
+      if (turn) { brush = Math.max(300, Math.min(2400, brush * (turn < 0 ? 1.1 : 1 / 1.1))); paintNow(); }
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    view?.dolly(e.deltaY < 0 ? 1.2 : 1 / 1.2, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
   }, { passive: false });
 
-  // --- Window -----------------------------------------------------------------------------------------------
-  const button = (label: string, title: string, run: () => void, on = false) => {
-    const b = h('button', { title, onclick: run }, label);
-    b.classList.toggle('active', on);
-    return b;
-  };
-  const slider = (label: string, min: number, max: number, value: number, set: (v: number) => void) => {
-    const input = h('input', { type: 'range', min: String(min), max: String(max), step: '5', value: String(Math.round(value)) }) as HTMLInputElement;
+  // --- The notebook -----------------------------------------------------------------------------------------
+  const FILL_NAMES: Record<string, string> = { houses: 'Houses', blocks: 'Compound', sheds: 'Industry', ruins: 'Ruins', woods: 'Woods', fields: 'Fields', square: 'Square', water: 'Water', open: 'Open', outside: 'Boundary' };
+  const SIZES: [number, string][] = [[8192, 'Small'], [12288, 'Medium'], [16384, 'Large']];
+  /** A slider whose whole drag is one undo step. */
+  const slide = (label: string, min: number, max: number, value: number, apply: (v: number) => void, step = 5): HTMLElement => {
     let before = false;
-    input.oninput = () => { if (!before) { remember(); before = true; } set(Number(input.value)); regrow(); };
-    input.onchange = () => { before = false; save(layout); };
-    return h('label.layout-slider', {}, h('span', {}, label), input);
+    return penSlider(label, min, max, value, (v) => { if (!before) { remember(); before = true; } apply(v); regrow(); }, () => { before = false; save(layout); }, step);
   };
-  const section = (title: string, ...rows: (HTMLElement | null)[]) => h('div.layout-section', {}, h('b', {}, title), ...rows.filter((x): x is HTMLElement => !!x));
+  const roll = (how: () => void) => () => { remember(); how(); changed(); };
 
-  /** The fillings, each shown as it looks. Picking one fills the chosen area with it, and is what is drawn next. */
-  function fillSection(a: Area | undefined): HTMLElement {
-    return section(a ? 'Fill this area with' : 'Draw with', h('div.layout-fills', {}, ...samples().map(([id, picture]) => {
-      const b = h('button.layout-fill', {
-        title: FILLS.find((f) => f.id === id)!.label,
-        onclick: () => {
-          kind = id;
-          if (a && a.fill !== id) { remember(); refill(a, id); placePoints(layout); changed(); }
-          else { if (tool === 'move' || tool === 'erase') pickTool('draw'); renderSide(); }
-        },
-      }, picture, h('span', {}, FILLS.find((f) => f.id === id)!.label));
-      b.classList.toggle('active', a ? a.fill === id : kind === id);
-      return b;
-    })));
+  /** What is kept of the place that was brought in: its fences, how many buildings, how far from the middle. */
+  function importPanel(): HTMLElement[] {
+    const again = (next: Partial<OsmOptions>) => () => { osmOpts = { ...osmOpts, ...next }; applyOsm(); };
+    const FENCES: ['none' | 'long' | 'all', string, string][] = [['none', 'None', 'No fences or walls'], ['long', 'Long', 'Long runs, loops and those by buildings and roads'], ['all', 'All', 'Every fence and wall in the data']];
+    const DETAIL: [number, string][] = [[70, 'Low'], [130, 'Medium'], [180, 'High']];
+    return [
+      penHead('Imported place'),
+      penNote(layout.imported?.note ?? '', '.dim'),
+      penNote('Fences', '.dim'),
+      optGrid(3, ...FENCES.map(([id, label, title]) => penOpt(label, (osmOpts.fences ?? 'long') === id, title, again({ fences: id })))),
+      penNote('Buildings', '.dim'),
+      optGrid(3, ...DETAIL.map(([n, label]) => penOpt(label, (osmOpts.cap ?? 130) === n, `Up to ${n} buildings, the middle of the place first`, again({ cap: n })))),
+      penSlider(osmOpts.crop ? `Crop ${osmOpts.crop} m` : 'Crop: all', 0, 1500, osmOpts.crop ?? 0, (v) => { osmOpts = { ...osmOpts, crop: v < 100 ? 0 : v }; }, () => applyOsm(), 50),
+    ];
   }
 
-  /** Whether roads get through the walls, or the walls close them off. */
-  function gates(a: Area): HTMLElement {
-    const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
-    box.checked = a.gates !== false;
-    box.onchange = () => { remember(); a.gates = box.checked; changed(); };
-    return h('label.layout-slider', {}, h('span', {}, 'Gates for roads'), box);
+  /** Map: how the map begins: its kind, its name, where the sheet comes from, how it looks. */
+  function mapPage(): HTMLElement[] {
+    const mode = layout.mode ?? 'annihilation';
+    return [
+      penHead('Game mode'),
+      optGrid(2, ...LAYOUT_MODES.map((m) => penOpt(m.id === 'mission' ? 'Mission' : m.label, m.id === mode, m.title, () => {
+        if (m.id === 'mission') { close(); hooks.mission(); return; }
+        if (m.id === mode) return;
+        remember();
+        layout.mode = m.id;
+        // (The suggested points fall in again as the kind of map asks.)
+        placePoints(layout);
+        changed();
+      }))),
+      penField(mapName, 'Name this map', (v) => { mapName = v; updateCaption(); }),
+      h('div.ms-bgrid.starts', {},
+        inkIcon('start-surprise', 'A whole sheet filled in (kept areas stay)', 'Surprise me', false, surpriseMe),
+        inkIcon('start-blank', 'Start from nothing', 'Blank sheet', false, blank),
+        inkIcon('start-import', 'Bring in a real place: an .osm file exported from openstreetmap.org', 'Import', false, importOsm)),
+      penHead('Real place'),
+      penField(placeText, 'Latitude, longitude or a link', (v) => { placeText = v; }, 200),
+      optGrid(3, ...[250, 400, 600].map((r) => penOpt(`${r} m`, placeRadius === r, `Fetch the ${r} m round that place`, () => { placeRadius = r; nb?.refresh(); }))),
+      optGrid(1, penOpt(fetching ? 'Fetching…' : 'Fetch', false, 'Get that area from OpenStreetMap. Only the box’s coordinates are sent, to overpass-api.de.', fetchOsm)),
+      ...(osmData && layout.imported ? importPanel() : []),
+      penHead('Style'),
+      optGrid(3,
+        ...LOOKS.map(([id, label, title]) => penOpt(label, look === id, title, () => {
+          look = id;
+          try { localStorage.setItem(LOOK, id); } catch { /* private window */ }
+          nb?.refresh(); paintNow();
+        })),
+        penOpt('Reset view', false, 'The 3D view as it opens (or double click it)', () => view?.home())),
+      penHead('Size'),
+      optGrid(3, ...SIZES.map(([v, t]) => penOpt(t, layout.size === v, `${v} units across`, () => {
+        if (layout.size === v) return;
+        remember(); layout = resize(layout, v); placePoints(layout); changed();
+      }))),
+    ];
   }
 
-  /** How the chosen area is set up. */
-  function areaSection(a: Area): HTMLElement {
+  /** Draw: the tools and the fillings, drawn by hand. */
+  function drawPage(): HTMLElement[] {
+    const a = selected ? areaById(layout, selected) : undefined;
+    const active = a ? a.fill : kind;
+    const toolBtn = (id: Tool, icon: string, title: string, label: string) => inkIcon(icon, title, label, tool === id, () => pickTool(id));
+    return [
+      h('div.ms-bgrid.tools', {},
+        toolBtn('draw', 'tool2-draw-a', 'Draw round a piece of ground to make an area, then pick what fills it (D)', 'Draw'),
+        toolBtn('brush', 'tool2-brush-b', 'Brush an area bigger (B)', 'Brush'),
+        toolBtn('erase', 'tool2-erase-a', 'Rub ground back to bare paper (E)', 'Erase'),
+        toolBtn('move', 'tool2-move-b', 'Drag an area, a base, a capture point or a road (V)', 'Move'),
+        inkIcon('tool-undo', 'Undo (Ctrl+Z)', 'Undo', false, () => step(past, future)),
+        inkIcon('tool-redo', 'Redo (Ctrl+Y)', 'Redo', false, () => step(future, past))),
+      h('div.ms-bgrid.fills', {}, ...FILLS.map((f) => inkIcon(`fill-${f.id}`, f.label, FILL_NAMES[f.id] ?? f.label, active === f.id && (tool !== 'move' || !!a), () => {
+        kind = f.id;
+        if (a && a.fill !== f.id) { remember(); refill(a, f.id); placePoints(layout); changed(); return; }
+        if (tool === 'move' || tool === 'erase' || tool === 'height') pickTool('draw'); else nb?.refresh();
+      }, 'mark-ring2'))),
+    ];
+  }
+
+  /** Zone: how the chosen area, or stretch of road, is set up; with nothing chosen, the ground itself. */
+  function zonePage(): HTMLElement[] {
+    const r = road ? grown.roads.find((q) => q.key === road) : undefined;
+    if (r) return roadPage(r);
+    const a = selected ? areaById(layout, selected) : undefined;
+    if (a) return areaPage(a);
+    return groundPage();
+  }
+
+  function roadPage(r: Road): HTMLElement[] {
+    const change = (patch: Parameters<typeof setRoad>[2]) => () => { remember(); setRoad(layout, r.key, patch); changed(); };
+    return [
+      penHead('This road'),
+      optGrid(3, ...([['road', 'Road'], ['dirt', 'Dirt path'], ['none', 'None']] as [RoadKind, string][]).map(([id, label]) => penOpt(label, r.kind === id, '', change({ kind: id })))),
+      optGrid(3, ...([[224, 'Narrow'], [ROAD_WIDTH, 'Medium'], [544, 'Wide']] as [number, string][]).map(([w, label]) => penOpt(label, r.width === w, `${w} units`, change({ width: w })))),
+      penNote('Drag the road to lead it elsewhere.', '.dim'),
+    ];
+  }
+
+  function areaPage(a: Area): HTMLElement[] {
     if (a.fill === 'outside') {
-      return section('Out of bounds',
-        h('span.hint', {}, 'What lies there'),
-        h('div.layout-row', {}, ...BEYONDS.map(([id, label, title]) => button(label, title, () => { remember(); a.beyond = id; changed(); }, (a.beyond ?? 'woods') === id))),
-        h('p.hint', {}, 'Units cannot enter it, roads and bases keep out, and Create map raises the ground and plants it.'),
-        h('div.layout-row', {}, button('🗑 Remove', 'Remove it (Delete)', () => remove(a.id))));
+      return [
+        penHead('Out of bounds'),
+        optGrid(2, ...BEYONDS.map(([id, label, title]) => penOpt(label, (a.beyond ?? 'woods') === id, title, () => { remember(); a.beyond = id; changed(); }))),
+        penNote('Units cannot enter it, roads and bases keep out, and Create map raises the ground and plants it.', '.dim'),
+        optGrid(2, penOpt('Remove', false, 'Remove it (Delete)', () => remove(a.id))),
+      ];
     }
     const water = a.fill === 'water';
     const built = a.fill === 'houses' || a.fill === 'blocks' || a.fill === 'sheds' || a.fill === 'ruins';
     const set = (patch: Partial<Area>) => Object.assign(a, patch);
     const pick = (patch: Partial<Area>) => () => { remember(); set(patch); changed(); };
-    const roll = (how: () => void) => () => { remember(); how(); changed(); };
     const steps = (way: 'back' | 'ahead', label: string, title: string) => {
-      const b = button(label, title, roll(() => stepSetup(a, way)));
+      const b = penOpt(label, false, title, roll(() => stepSetup(a, way))) as HTMLButtonElement;
       b.disabled = !a[way]?.length;
+      b.style.opacity = a[way]?.length ? '1' : '0.35';
       return b;
     };
-    return section('This area',
-      water ? null : h('div.layout-row', {},
-        steps('back', '◀ Back', 'The setup before the last reroll'),
-        button('🎲 Reroll', 'Arrange this area another way', roll(() => reroll(a, Math.random))),
-        steps('ahead', '▶', 'Forward again')),
-      built ? h('div.layout-row', {}, ...([['loose', 'Loose'], ['rows', 'Rows'], ['ring', 'Ring']] as [Arrange, string][]).map(([id, label]) => button(label, 'How it is arranged', pick({ arrange: id }), a.arrange === id))) : null,
+    return [
+      penHead(FILL_NAMES[a.fill] ?? 'This area'),
+      water ? null : optGrid(3,
+        steps('back', '‹ Back', 'The setup before the last reroll'),
+        penOpt('Reroll', false, 'Arrange this area another way', roll(() => reroll(a, Math.random))),
+        steps('ahead', 'Ahead ›', 'Forward again')),
+      built ? optGrid(3, ...([['loose', 'Loose'], ['rows', 'Rows'], ['ring', 'Ring']] as [Arrange, string][]).map(([id, label]) => penOpt(label, a.arrange === id, 'How it is arranged', pick({ arrange: id })))) : null,
       // (Ruins have no rooms left to choose.)
-      built && a.fill !== 'ruins' ? h('span.hint', {}, 'Inside the buildings') : null,
-      built && a.fill !== 'ruins' ? h('div.layout-row', {}, ...INSIDES.map(([id, label, title]) => button(label, title, pick({ inside: id }), (a.inside ?? 'mixed') === id))) : null,
-      water ? null : h('span.hint', {}, 'Closed off by'),
-      water ? null : h('div.layout-row', {}, ...([['none', 'Buildings'], ['fence', 'Fence'], ['wall', 'Wall'], ['barricade', 'Barrier']] as [Edge, string][]).map(([id, label]) => button(label, 'What closes its edge', () => {
+      built && a.fill !== 'ruins' ? optGrid(3, ...INSIDES.map(([id, label, title]) => penOpt(label, (a.inside ?? 'mixed') === id, title, pick({ inside: id })))) : null,
+      water ? null : penHead('Closed off by'),
+      water ? null : optGrid(2, ...([['none', 'Buildings'], ['fence', 'Fence'], ['wall', 'Wall'], ['barricade', 'Barrier']] as [Edge, string][]).map(([id, label]) => penOpt(label, a.edge === id, 'What closes its edge', () => {
         remember();
         set({ edge: id, ...(a.enclose ? {} : { enclose: ENCLOSED }) });
         rule(layout, a);
         changed();
-      }, a.edge === id))),
+      }))),
       // (At nothing the area lies open; at the top it is shut all round but for the roads.)
-      water ? null : slider('Enclosure', 0, 100, (a.enclose ?? 0) * 100, (v) => { set({ enclose: v / 100 }); rule(layout, a); }),
-      water || a.edge === 'none' ? null : gates(a),
-      water || !a.enclose ? null : h('div.layout-row', {}, button('🎲 Edge only', 'Close other stretches of the edge', roll(() => { rerollWalls(a, Math.random); rule(layout, a); }))),
+      water ? null : slide('Enclosure', 0, 100, (a.enclose ?? 0) * 100, (v) => { set({ enclose: v / 100 }); rule(layout, a); }),
       // (At nothing the border is hard; higher, this area goes over into its neighbours from further in.)
-      water ? null : slider('Blend', 0, 100, (a.blend ?? 0) * 100, (v) => set({ blend: v / 100 })),
-      water ? null : slider('Amount', 0, 100, a.amount * 100, (v) => set({ amount: v / 100 })),
-      water || a.fill === 'woods' ? null : slider('Turn', -90, 90, (a.angle * 180) / Math.PI, (v) => set({ angle: (v * Math.PI) / 180 })),
-      h('div.layout-row', {},
-        button('📌 Keep', a.pinned ? 'Let Surprise me change it again' : 'Keep it through Surprise me', pick({ pinned: !a.pinned }), a.pinned),
-        button('🗑 Remove', 'Remove it (Delete)', () => remove(a.id))));
+      water ? null : slide('Blend', 0, 100, (a.blend ?? 0) * 100, (v) => set({ blend: v / 100 })),
+      water ? null : slide('Amount', 0, 100, a.amount * 100, (v) => set({ amount: v / 100 })),
+      water || a.fill === 'woods' ? null : slide('Turn', -90, 90, (a.angle * 180) / Math.PI, (v) => set({ angle: (v * Math.PI) / 180 })),
+      water || a.edge === 'none' ? null : optGrid(2,
+        penOpt('Gates', a.gates !== false, 'Whether roads get through the walls, or the walls close them off', () => { remember(); a.gates = a.gates === false; changed(); }),
+        a.enclose ? penOpt('Other edges', false, 'Close other stretches of the edge', roll(() => { rerollWalls(a, Math.random); rule(layout, a); })) : null),
+      optGrid(2,
+        penOpt('Keep', !!a.pinned, a.pinned ? 'Let Surprise me change it again' : 'Keep it through Surprise me', pick({ pinned: !a.pinned })),
+        penOpt('Remove', false, 'Remove it (Delete)', () => remove(a.id))),
+    ].filter((x): x is HTMLElement => !!x);
   }
 
-  function roadSection(r: Road): HTMLElement {
-    const change = (patch: Parameters<typeof setRoad>[2]) => { remember(); setRoad(layout, r.key, patch); changed(); };
-    return section('This stretch of road',
-      h('div.layout-row', {}, ...([['road', 'Road'], ['dirt', 'Dirt path'], ['none', 'None']] as [RoadKind, string][]).map(([id, label]) => button(label, '', () => change({ kind: id }), r.kind === id))),
-      h('div.layout-row', {}, ...([[224, 'Narrow'], [ROAD_WIDTH, 'Medium'], [544, 'Wide']] as [number, string][]).map(([w, label]) => button(label, `${w} units`, () => change({ width: w }), r.width === w))),
-      h('p.hint', {}, 'Drag the road to lead it elsewhere.'));
+  /** Nothing chosen: the ground itself, and a word on how to choose. */
+  function groundPage(): HTMLElement[] {
+    const hills = tool === 'height';
+    return [
+      penHead('Ground'),
+      penNote('Click a zone on the sheet to set it up.', '.dim'),
+      optGrid(2,
+        penOpt('Paint hills', hills, 'Raise and lower the ground: the contours and the 3D map follow (H)', () => pickTool(hills ? 'move' : 'height')),
+        penOpt('Rolling hills', false, 'Gentle hills over the whole sheet', roll(() => rollingHills(layout, seed() + 1))),
+        penOpt('Flatten', false, 'Take all the hills away', roll(() => flatten(layout)))),
+      hills ? optGrid(2, ...HEIGHT_MODES.map(([id, label, title]) => penOpt(label, heightMode === id, title, () => { heightMode = id; nb?.refresh(); }))) : null,
+      hills ? penSlider('Brush', 300, 2400, brush, (v) => { brush = v; paintNow(); }, () => {}, 50) : null,
+      hills ? penNote('Ground under buildings, walls and points is kept level, and Create map builds these hills.', '.dim') : null,
+    ].filter((x): x is HTMLElement => !!x);
   }
 
-  /** The out of bounds border: the shape of the playable area, made with noise so that its rim is land and not a frame. */
-  function borderSection(): HTMLElement {
+  /** Setup: the map as a whole, then build it. */
+  function setupPage(): HTMLElement[] {
     const has = !!layout.border;
-    const apply = (patch: Partial<BorderSpec>) => { remember(); borderSpec = { ...borderSpec, ...patch }; makeBorder(layout, borderSpec); selected = null; road = null; changed(); };
-    const range = (label: string, title: string, value: number, key: 'depth' | 'rough') => {
-      const input = h('input', { type: 'range', min: '0', max: '100', step: '5', value: String(Math.round(value * 100)), title }) as HTMLInputElement;
-      input.onchange = () => apply({ [key]: Number(input.value) / 100 });
-      return h('label.layout-slider', {}, h('span', {}, label), input);
-    };
-    return section('Out of bounds',
-      h('p.hint', {}, has ? 'The edge of the playable area. Brush, draw or erase Out of bounds to change it by hand.' : 'Give the map a ragged edge of ground nobody can enter: woods, hills or cliffs.'),
-      h('div.layout-row', {}, ...SHAPES.map(([id, label, title]) => button(label, title, () => apply({ shape: id }), has && borderSpec.shape === id))),
-      range('Reach', 'How far in it goes', borderSpec.depth, 'depth'),
-      range('Ragged', 'How uneven its rim is', borderSpec.rough, 'rough'),
-      h('div.layout-row', {}, ...BEYONDS.map(([id, label, title]) => button(label, title, () => apply({ beyond: id as Beyond }), has && borderSpec.beyond === id))),
-      h('div.layout-row', {},
-        button(has ? '🎲 Another' : '✨ Make border', 'A new border of the same kind', () => apply({ seed: seed() + 1 })),
-        has ? button('Remove', 'Back to bare paper', () => { remember(); clearBorder(layout); placePoints(layout); changed(); }) : null as unknown as HTMLElement));
+    const border = (patch: Partial<BorderSpec>) => () => { remember(); borderSpec = { ...borderSpec, ...patch }; makeBorder(layout, borderSpec); selected = null; road = null; changed(); };
+    const sky = BACKDROPS.findIndex(([v]) => v === (layout.sky ?? 'none'));
+    const toggle = (label: string, key: 'roads' | 'points', title: string) =>
+      penOpt(label, layout.show[key], title, () => { remember(); layout.show[key] = !layout.show[key]; road = null; placePoints(layout); changed(); });
+    return [
+      penHead('Map'),
+      optGrid(2,
+        toggle('Roads', 'roads', 'Lay roads between the places'),
+        toggle('Bases, flags', 'points', 'Suggest bases and capture points'),
+        penOpt(`Sky: ${BACKDROPS[Math.max(sky, 0)][1]}`, false, 'The 3D skybox to build with (click for the next)', () => { remember(); layout.sky = BACKDROPS[(Math.max(sky, 0) + 1) % BACKDROPS.length][0] as Backdrop; changed(); }),
+        penOpt('Points again', false, 'Put every base, capture point and road back where the sketch suggests', () => { remember(); layout.points = []; layout.roads = {}; road = null; placePoints(layout); changed(); })),
+      layout.show.points ? slide('Flags', 1, 12, layout.flags, (v) => {
+        layout.flags = Math.max(1, Math.min(12, v));
+        for (const p of layout.points) if (p.kind === 'capture') p.auto = true;
+        placePoints(layout);
+      }, 1) : null,
+      penHead('Out of bounds'),
+      optGrid(3, ...SHAPES.map(([id, label, title]) => penOpt(label, has && borderSpec.shape === id, title, border({ shape: id })))),
+      slide('Reach', 0, 100, borderSpec.depth * 100, () => {}, 5),
+      optGrid(2,
+        penOpt(has ? 'Another' : 'Make border', false, 'A new border of the same kind', border({ seed: seed() + 1 })),
+        has ? penOpt('Remove', false, 'Back to bare paper', roll(() => { clearBorder(layout); placePoints(layout); })) : null),
+      penHead('Build'),
+      ...(layout.imported ? [penNote(layout.imported.note, '.dim')] : []),
+      penNote(buildable(layout) ? 'Create map builds the sheet into a new map and opens it in the editor.' : 'Draw some ground first.', '.dim'),
+      optGrid(2, penOpt('Create map', false, 'Build this layout into a new map and open it in the editor', createMap)),
+    ].filter((x): x is HTMLElement => !!x);
   }
 
-  /** The height brush: what it does, how big, and whole-map hills. */
-  function heightSection(): HTMLElement {
-    return section('Ground height',
-      h('div.layout-row', {}, ...HEIGHT_MODES.map(([id, label, title]) => button(label, title, () => { heightMode = id; renderSide(); }, heightMode === id))),
-      (() => {
-        const input = h('input', { type: 'range', min: '300', max: '2400', step: '50', value: String(Math.round(brush)) }) as HTMLInputElement;
-        input.oninput = () => { brush = Number(input.value); paintNow(); };
-        return h('label.layout-slider', {}, h('span', {}, 'Brush'), input);
-      })(),
-      h('p.hint', {}, 'Contours on the sheet and the 3D table show it. Ground under buildings, walls and points is kept level, and Create map builds these hills.'),
-      h('div.layout-row', {},
-        button('🎲 Rolling hills', 'Gentle hills over the whole sheet', () => { remember(); rollingHills(layout, seed() + 1); changed(); }),
-        button('Flatten', 'Take all the hills away', () => { remember(); flatten(layout); changed(); })));
+  /** Create: only the way to see the sketch as a map in the normal editor (Annihilation maps). */
+  function createPage(): HTMLElement[] {
+    return [optGrid(1, penOpt('Create map', false, 'Build this layout into a new map and open it in the editor', createMap))];
   }
 
-  function mapSection(): HTMLElement {
-    const sky = h('select', {}, ...BACKDROPS.map(([v, t]) => h('option', { value: v }, t))) as HTMLSelectElement;
-    sky.value = layout.sky ?? 'none';
-    sky.onchange = () => { remember(); layout.sky = sky.value as Backdrop; changed(); };
-    const size = h('select', {}, ...[[8192, 'Small'], [12288, 'Medium'], [16384, 'Large']].map(([v, t]) => h('option', { value: String(v) }, `${t}`))) as HTMLSelectElement;
-    size.value = String(layout.size);
-    size.onchange = () => { remember(); layout = resize(layout, Number(size.value)); placePoints(layout); changed(); };
-    const count = h('input', { type: 'number', min: '1', max: '12', value: String(layout.flags) }) as HTMLInputElement;
-    count.onchange = () => { remember(); layout.flags = Math.max(1, Math.min(12, Number(count.value) || 5)); for (const p of layout.points) if (p.kind === 'capture') p.auto = true; placePoints(layout); changed(); };
-    const toggle = (label: string, key: 'roads' | 'points') => {
-      const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
-      box.checked = layout.show[key];
-      box.onchange = () => { remember(); layout.show[key] = box.checked; road = null; placePoints(layout); changed(); };
-      return h('label.layout-slider', {}, h('span', {}, label), box);
-    };
-    return section('Map',
-      h('label.layout-slider', {}, h('span', {}, 'Size'), size),
-      h('label.layout-slider', {}, h('span', {}, '3D skybox'), sky),
-      toggle('Roads', 'roads'),
-      toggle('Bases and flags', 'points'),
-      h('label.layout-slider', {}, h('span', {}, 'Capture points'), count),
-      button('Place points again', 'Put every base, capture point and road back where the sketch suggests', () => { remember(); layout.points = []; layout.roads = {}; road = null; placePoints(layout); changed(); }));
-  }
+  const PAGES = [mapPage, drawPage, zonePage, setupPage, createPage];
 
-  /** The column beside the sheet: the fillings, what is chosen, and the map itself. */
+  /** The notebook is the only menu: what changed is shown by drawing the open page again. */
   function renderSide(): void {
-    const a = selected ? areaById(layout, selected) : undefined, r = road ? grown.roads.find((q) => q.key === road) : undefined;
-    const scrolled = side.scrollTop;
-    side.replaceChildren(...[tool === 'height' ? heightSection() : null, r ? roadSection(r) : null, a && !r ? areaSection(a) : null, r ? null : fillSection(a), r ? null : borderSection(), mapSection()].filter((x): x is HTMLElement => !!x));
-    side.scrollTop = scrolled;
+    // (The Create tab is for Annihilation maps.)
+    nb?.hide(4, (layout.mode ?? 'annihilation') !== 'annihilation');
+    nb?.refresh();
   }
-
-  function renderBar(): void {
-    const create = button('⚙ Create map', 'Build this layout into a new map and open it in the editor', createMap);
-    create.classList.add('primary');
-    create.disabled = !buildable(layout);
-    // The kind of map, which is also where a single player mission is begun: that is made in the mission studio.
-    const mode = h('select', { title: 'What the map is for' }, ...LAYOUT_MODES.map((m) => h('option', { value: m.id, title: m.title }, m.label))) as HTMLSelectElement;
-    mode.value = layout.mode ?? 'annihilation';
-    mode.onchange = () => {
-      const next = mode.value as LayoutMode;
-      if (next === 'mission') { close(); hooks.mission(); return; }
-      remember();
-      layout.mode = next;
-      // (The suggested points fall in again as the kind of map asks.)
-      placePoints(layout);
-      changed();
-    };
-    bar.replaceChildren(
-      mode,
-      button('✨ Surprise me', 'A whole sheet filled in (kept areas stay)', surpriseMe),
-      button('🗋 Blank sheet', 'Start from nothing', blank),
-      h('div.layout-group', {}, ...TOOLS.map(([id, label, title]) => button(label, title, () => pickTool(id), tool === id))),
-      h('span', { style: { flex: '1' } }),
-      h('div.layout-group', {}, ...LOOKS.map(([id, label, title]) => button(label, title, () => {
-        look = id;
-        try { localStorage.setItem(LOOK, id); } catch { /* private window */ }
-        renderBar();
-        renderSide();
-        paintNow();
-      }, look === id))),
-      button('↶', 'Undo (Ctrl+Z)', () => step(past, future)),
-      button('↷', 'Redo (Ctrl+Y)', () => step(future, past)),
-      ...(in3d ? [h('div.layout-group', {}, button('Table', 'A model on a table: the survey sheet over the real hills, with toy buildings', () => { viewKind = 'table'; localStorage.setItem('she_layout_view', viewKind); renderAll(); }, viewKind === 'table'), button('Briefing room', 'The relief map on a bunker wall under a strip light, as in the Resistance briefing room', () => { viewKind = 'room'; localStorage.setItem('she_layout_view', viewKind); renderAll(); }, viewKind === 'room'), button('Hologram', 'The glowing hologram', () => { viewKind = 'holo'; localStorage.setItem('she_layout_view', viewKind); renderAll(); }, viewKind === 'holo'))] : []),
-      ...(in3d ? [button('⌖ Reset view', 'The 3D view as it opens (or double click it)', () => view?.home())] : []),
-      button('3D', in3d ? 'Hide the 3D view' : 'Show the 3D view', () => { in3d = !in3d; renderAll(); }, in3d),
-      create);
-  }
+  function renderBar(): void { /* (nothing to draw: the tools and the map's settings are on the pages of the notebook) */ }
 
   function pickTool(id: Tool): void {
     tool = id;
@@ -522,33 +578,65 @@ export function mountLayoutDialog(editor: Editor, hooks: { mission(): void } = {
   const close = () => { backdrop.hidden = true; watch.disconnect(); view?.dispose(); view = null; window.removeEventListener('keydown', onKey, true); };
   const onKey = (e: KeyboardEvent) => {
     e.stopPropagation();
-    const typing = e.target instanceof HTMLInputElement && e.target.type === 'number';
+    const typing = e.target instanceof HTMLInputElement && e.target.type === 'text';
+    if (typing) { if (e.key === 'Escape') (e.target as HTMLElement).blur(); return; }
     if (e.key === 'Escape') { if (selected !== null || road !== null) { selected = null; road = null; renderSide(); paintNow(); } else close(); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); step(e.shiftKey ? future : past, e.shiftKey ? past : future); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); step(future, past); }
-    else if (!typing && e.key === 'Delete') {
+    else if (e.key === 'Delete') {
       if (selected) remove(selected);
       else if (road) { remember(); setRoad(layout, road, { kind: 'none' }); changed(); }
-    } else if (!typing && !e.ctrlKey && !e.metaKey && KEYS[e.key.toLowerCase()]) pickTool(KEYS[e.key.toLowerCase()]);
+    } else if (!e.ctrlKey && !e.metaKey && KEYS[e.key.toLowerCase()]) pickTool(KEYS[e.key.toLowerCase()]);
   };
+
+  /** The room: its wall map carries the sheet, wherever the window puts it. */
+  function ensureRoom(): void {
+    if (view) return;
+    try {
+      view = new BriefingView();
+    } catch {
+      view = null;
+      return;
+    }
+    const room = view.canvas;
+    room.className = 'ms-room';
+    view.onSheet = (r) => { Object.assign(stage.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' }); };
+    // The wheel zooms about the pointer wherever it is on the wall, not only over the sheet.
+    room.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const r = canvas.getBoundingClientRect();
+      view?.dolly(e.deltaY < 0 ? 1.2 : 1 / 1.2, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+    }, { passive: false });
+    // Holding the right button over the wall pans the camera, wherever the pointer is.
+    room.addEventListener('contextmenu', (e) => e.preventDefault());
+    room.addEventListener('pointerdown', (e) => {
+      if (e.button !== 2) return;
+      e.preventDefault();
+      try { room.setPointerCapture(e.pointerId); } catch { /* the move listeners below still work */ }
+      let lx = e.clientX, ly = e.clientY;
+      const move = (m: PointerEvent) => { view?.pan(m.clientX - lx, m.clientY - ly); lx = m.clientX; ly = m.clientY; };
+      const stop = () => { room.removeEventListener('pointermove', move); room.removeEventListener('pointerup', stop); room.removeEventListener('pointercancel', stop); };
+      room.addEventListener('pointermove', move);
+      room.addEventListener('pointerup', stop);
+      room.addEventListener('pointercancel', stop);
+    });
+  }
 
   function renderAll(): void {
     watch.disconnect();
-    if (in3d) {
-      if (view && view.kind !== viewKind) { view.dispose(); view = null; }
-      if (!view) view = Object.assign(viewKind === 'table' ? new TableView() : viewKind === 'room' ? new BriefingView() : new HologramView(), { kind: viewKind }) as unknown as Viewer & { kind: 'table' | 'holo' | 'room' };
-      view.canvas.className = 'mm-holo';
-      view.start();
-    } else { view?.dispose(); view = null; }
-    renderBar();
+    ensureRoom();
+    if (!nb) nb = createNotebook(['Map', 'Draw', 'Zone', 'Setup', 'Create'], (i) => PAGES[i]());
     renderSide();
     dialog.replaceChildren(
+      ...(view ? [view.canvas] : []),
       h('div.modal-head', {}, h('b', {}, 'Layout creator'), h('span.hint', {}, 'Sketch the map’s shape, then build it with Create map.'), h('button', { onclick: close, 'aria-label': 'Close' }, '✕')),
-      bar,
-      hint,
-      h('div.layout-body', {}, side, stage, view ? holder : null as unknown as string));
-    if (view) { holder.replaceChildren(view.canvas); watch.observe(holder); }
-    dialog.classList.toggle('with-3d', in3d);
+      h('div.layout-body', {}, stage),
+      nb.el);
+    if (view) {
+      view.start();
+      watch.observe(dialog);
+      if (dialog.clientWidth && dialog.clientHeight) view.resize(dialog.clientWidth, dialog.clientHeight);
+    }
     regrow();
   }
 

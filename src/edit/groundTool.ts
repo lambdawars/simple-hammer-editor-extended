@@ -9,6 +9,7 @@ import {
 } from './terrain.ts';
 import { hillTerrain, levelTarget, levelTerrain, nearestVertex, paintSteep, steepest, type HillPlace, type HillShape, type LevelMode } from './landforms.ts';
 import { TerrainEdit } from './terrainEdit.ts';
+import { BuildingFollow } from './followGround.ts';
 import { GroundLock } from './footprints.ts';
 import { Mirror, mapMiddle, type MirrorMode } from './mirror.ts';
 import { terrainPatch } from '../gen/layout.ts';
@@ -100,6 +101,8 @@ export class GroundTool implements Tool {
   picking = false;
   /** The ground under roads and buildings stays where it is. */
   lock = true;
+  /** The buildings go up and down with the ground under them (instead of the ground being locked there). */
+  follow = false;
   /** What is done on one side of the map also happens on the other. */
   mirrorMode: MirrorMode = 'off';
   /** Where the map is mirrored; null: the middle of its boundary. */
@@ -276,7 +279,13 @@ export class GroundTool implements Tool {
   }
 
   private get groundLock(): GroundLock | null {
-    return this.lock ? (this.lockNow ??= new GroundLock(this.editor)) : null;
+    return this.lock ? (this.lockNow ??= (() => { const f = this.follow ? new BuildingFollow(this.editor) : null; return new GroundLock(this.editor, { entities: f?.entities ?? [], solids: f?.solids ?? [] }); })()) : null;
+  }
+
+  /** Switches buildings following the ground on or off. */
+  setFollow(on: boolean): void {
+    this.follow = on;
+    this.lockNow = null;
   }
 
   /** What locks the ground a brush is on, in a word. */
@@ -379,7 +388,7 @@ export class GroundTool implements Tool {
       this.editor.emit('ground');
       return;
     }
-    const edit = new TerrainEdit(this.editor, { paint: isPainting(this.mode), lock: this.groundLock });
+    const edit = new TerrainEdit(this.editor, { paint: isPainting(this.mode), lock: this.groundLock, follow: this.follow && !isPainting(this.mode) ? new BuildingFollow(this.editor) : null });
     if (edit.empty) {
       this.editor.status = 'No terrain here: turn a floor brush into terrain first (tool options).';
       return;

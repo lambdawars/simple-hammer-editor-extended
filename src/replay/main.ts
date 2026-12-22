@@ -22,6 +22,7 @@ interface Replay {
   name: string; map: string; types: string[]; players: Record<string, { name: string; faction: string; ai?: string }>; owners: number[];
   cost: Record<string, number>; bmodels: Record<string, string>; frames: [number, number[][], Record<string, [string, string[], number][]>?, (number[] | null)[]?][]; T: number; flags?: number[][]; watchRadii?: number[];
   unitOrders?: Record<string, [number, number, number, number, string][]>; unitIds?: number[][];
+  beliefs?: Record<string, Record<string, any>[]>;
   vo?: number[]; army?: Record<string, { pos: [number, string, number, number, number, number | null, number | null, string, number[] | null, number | null, number | null][]; orders: [number, string, number, number, number][]; duty?: unknown[][] } | string | Record<string, unknown>>;
   series: Record<string, number[][]>; builds: Record<string, [number, string, string, number, number, number, number][]>;
   battles: { name: string; t0: number; t1: number; x: number; y: number; n: number; lost: Record<string, number>; units: Record<string, Record<string, number>> }[];
@@ -433,6 +434,23 @@ async function main(): Promise<void> {
       v.el.textContent = `${rp.players[o]?.name ?? o}: ${p0[1]} · ${p0[2]} units${hasT ? ' → ' + (p0[7] ?? 'target') : ''}${p0[9] ? ` · RAID ${p0[9]}` : ''}${p0[10] ? ` · guarding ${p0[10]}` : ''}`;
     }
   }
+  // ---- what each AI believes: remembered enemy buildings as rings (colour = the believer; white = nothing of theirs stands there now)
+  const beliefAt = (o: number, tt: number): Record<string, any> | undefined => { let b: Record<string, any> | undefined; for (const e of rp.beliefs?.[String(o)] ?? []) { if (e.t <= tt) b = e; else break; } return b; };
+  const GHOSTS = 60; let showBel = false;
+  const ghosts = rp.owners.slice(0, 2).map((_, i) => Array.from({ length: GHOSTS }, () => {
+    const m = new Mesh(new RingGeometry(90, 130, 24), new MeshBasicMaterial({ color: PCOL[i % 4], side: 2, depthTest: false, transparent: true, opacity: 0.6 })); m.renderOrder = 8; m.visible = false; scene.add(m); return m;
+  }));
+  function ghostUpdate(tt: number): void {
+    rp.owners.slice(0, 2).forEach((o, i) => {
+      const b = showBel ? beliefAt(o, tt) : undefined; const list: [string, number, number][] = b?.bpos ?? [];
+      const foe = rp.owners[1 - i]; const rows = rp.frames[frameAt(tt)][1];
+      ghosts[i].forEach((m, k) => {
+        const g = list[k]; m.visible = !!g; if (!g) return;
+        const real = rows.some((r) => r[KIND] === 1 && r[OWN] === foe && Math.hypot(r[X] - g[1], r[Y] - g[2]) < 350);
+        m.position.set(g[1], g[2], groundZ(g[1], g[2]) + 30); (m.material as MeshBasicMaterial).color.set(real ? PCOL[i % 4] : '#ffffff');
+      });
+    });
+  }
   const vo = rp.vo ?? rp.owners;
 
   // ---- playback state
@@ -599,6 +617,119 @@ async function main(): Promise<void> {
     const lines = rp.owners.slice(0, 2).map((o, i) => `<polyline fill="none" stroke="${PCOL[i]}" stroke-width="1.6" points="${(rp.series[o] ?? []).map((s) => `${(s[0] / rp.T * W).toFixed(1)},${(H - 4 - sel(s) / mx * (H - 8)).toFixed(1)}`).join(' ')}"/>`).join('');
     return `<h3>${label}</h3><svg viewBox="0 0 ${W} ${H}" width="100%" style="background:#0a111c;border:1px solid #16233a"><g>${lines}</g><line x1="${t / rp.T * W}" x2="${t / rp.T * W}" y1="0" y2="${H}" stroke="#fff" stroke-width="1"/></svg>`;
   }
+  const TECHRE = /munitiondepot|specialops|techcenter|tech_center|triagecenter|vortigauntden|armory|synthfactory/;
+  const BASICRE = /^unit_(rebel|rebel_partisan|rebel_partisan_molotov|metropolice|metropolice_smg1|metropolice_riot|combine_citizen|rebel_citizen|citizen|rebel_scout|rebel_engineer)$/;
+  /** Share of each army standing in one group (from the AI's own log, every 30 s): low = spread out. */
+  function cohChart(): string {
+    if (!rp.beliefs) return '';
+    const W = 330, H = 70;
+    const lines = rp.owners.slice(0, 2).map((o, i) => `<polyline fill="none" stroke="${PCOL[i]}" stroke-width="1.6" points="${(rp.beliefs?.[String(o)] ?? []).filter((e) => e.coh != null).map((e) => `${(e.t / rp.T * W).toFixed(1)},${(H - 4 - e.coh * (H - 8)).toFixed(1)}`).join(' ')}"/>`).join('');
+    return `<h3>Army cohesion (share of the army in one group)</h3><svg viewBox="0 0 ${W} ${H}" width="100%" style="background:#0a111c;border:1px solid #16233a"><line x1="0" x2="${W}" y1="${H - 4 - 0.5 * (H - 8)}" y2="${H - 4 - 0.5 * (H - 8)}" stroke="#26334b" stroke-dasharray="3 3"/><g>${lines}</g><line x1="${t / rp.T * W}" x2="${t / rp.T * W}" y1="0" y2="${H}" stroke="#fff" stroke-width="1"/></svg>`;
+  }
+  // ---- beliefs tab: ahead or behind on army, economy and tech, as the AI reads it and as it really was
+  // colour says only how accurate the belief is: green = right, through yellow, to red = far off. `v` is the reading on a
+  // log2 scale of "ours to theirs" (tech: -2..2 levels), so two readings compare the same way whichever side is ahead.
+  type Stand = { s: 'ahead' | 'even' | 'behind' | 'unknown'; why: string; v: number | null };
+  const STANDWORD = { ahead: 'AHEAD', even: 'EVEN', behind: 'BEHIND', unknown: 'UNKNOWN' };
+  const NOREAD = '#5f6d84';
+  /** 0 = spot on ... 1 = wrong by 4 times or more. */
+  const offBy = (think: Stand, real: Stand): number | null => think.v == null || real.v == null ? null : Math.min(1, Math.abs(think.v - real.v) / 2);
+  const shade = (e: number | null) => (e == null ? NOREAD : `hsl(${Math.round(135 * (1 - e))}, 68%, 52%)`);
+  const openDet = new Set<number>();
+  const byRatio = (r: number | null | undefined): Stand => {
+    if (r == null || !isFinite(r)) return { s: 'unknown', why: '', v: null };
+    const why = r >= 5 ? 'over 5× theirs' : r <= 0.2 ? 'under a fifth of theirs' : `${r.toFixed(1)}× theirs`;
+    return { s: r >= 1.25 ? 'ahead' : r <= 0.8 ? 'behind' : 'even', why, v: Math.log2(Math.max(0.2, Math.min(5, r))) };
+  };
+  const seriesAt = (o: number, tt: number): number[] | undefined => { let x: number[] | undefined; for (const e of rp.series[o] ?? []) { if (e[0] <= tt) x = e; else break; } return x; };
+  const techMemo = new Map<string, number>();
+  /** 0 = no tech, 1 = a tech building, 2 = tech units on the field (from the replay itself). */
+  function techLevel(o: number, tt: number): number {
+    const fi = frameAt(tt), key = `${o}:${fi}`;
+    let v = techMemo.get(key);
+    if (v == null) {
+      v = 0;
+      for (const r of rp.frames[fi][1]) {
+        if (r[OWN] !== o) continue;
+        const n = rp.types[r[TYPE]];
+        if (r[KIND] === 1 && TECHRE.test(n)) v = Math.max(v, 1);
+        else if (r[KIND] === 0 && !BASICRE.test(n) && !/damage|dummy|stalker|scout|engineer/.test(n)) { v = 2; break; }
+      }
+      techMemo.set(key, v);
+    }
+    return v;
+  }
+  const TECHWORD = ['no tech', 'tech building', 'tech units'];
+  const byTech = (mine: number, theirs: number): Stand => ({ s: mine > theirs ? 'ahead' : mine < theirs ? 'behind' : 'even', why: `${TECHWORD[mine]} vs ${TECHWORD[theirs]}`, v: mine - theirs });
+  const FUND: { label: string; think: (b: Record<string, any>, o: number, tt: number) => Stand; real: (o: number, foe: number, tt: number) => Stand }[] = [
+    // the AI's army ratio is a strength index, about the square of the size ratio: its root compares with army value
+    { label: 'Army', think: (b) => byRatio(b.ratio == null ? null : Math.sqrt(+b.ratio)),
+      real: (o, f, tt) => { const a = seriesAt(o, tt)?.[9] ?? 0, c = seriesAt(f, tt)?.[9] ?? 0; return a || c ? byRatio(a / Math.max(1, c)) : { s: 'even', why: 'no armies', v: 0 }; } },
+    { label: 'Economy', think: (b) => byRatio(b.our_inc == null ? null : +b.our_inc),
+      real: (o, f, tt) => { const a = seriesAt(o, tt)?.[2] ?? 0, c = seriesAt(f, tt)?.[2] ?? 0; return byRatio(a / Math.max(1, c)); } },
+    { label: 'Tech', think: (b, o, tt) => byTech(techLevel(o, tt), b.enemy_tech === 'online' ? 2 : b.enemy_tech === 'investing' ? 1 : 0),
+      real: (o, f, tt) => byTech(techLevel(o, tt), techLevel(f, tt)) },
+  ];
+  // what the player believes matters most right now, and what it actually did about it in the last 90 s. The AI has no
+  // rule that picks a comeback plan, so the answer is read from its deeds, not from an intention
+  const WINDOW = 90;
+  function response(o: number, list: Record<string, any>[], b: Record<string, any>): string {
+    const tt = b.t as number;
+    const think = FUND.map((f) => f.think(b, o, tt));      // army, economy, tech
+    const order: [number, 'behind' | 'ahead'][] = [[1, 'behind'], [0, 'behind'], [1, 'ahead'], [0, 'ahead'], [2, 'behind']];
+    const sinceOf = (k: number, s: string): number => {
+      let since = tt;
+      for (let j = list.indexOf(b); j >= 0 && FUND[k].think(list[j], o, list[j].t).s === s; j--) since = list[j].t;
+      return since;
+    };
+    // a reading that only just appeared gives way to one that has lasted: the estimate flickers
+    // while a plan answers an economy gap, that gap is what the card is about
+    const top: [number, 'behind' | 'ahead'] | undefined = b.gap ? [1, 'behind']
+      : order.find(([k, s]) => think[k].s === s && tt - sinceOf(k, s) >= 30) ?? order.find(([k, s]) => think[k].s === s);
+    let title = think[0].v == null && think[1].v == null ? 'No reading of the enemy now' : 'Even game', note = '';
+    if (top) {
+      const [k, s] = top;
+      const since = sinceOf(k, s);
+      title = `${s === 'behind' ? 'Behind' : 'Ahead'} on ${FUND[k].label.toLowerCase()}`;
+      note = tt - since >= 30 ? `for ${fmt(tt - since)}` : 'just now';
+      let old: Record<string, any> | undefined; for (const e of list) { if (e.t <= tt - WINDOW) old = e; else break; }
+      const v0 = old ? FUND[k].think(old, o, old.t).v : null, v1 = think[k].v;
+      if (k < 2 && v0 != null && v1 != null) {
+        const d = (v1 - v0) * (s === 'ahead' ? 1 : -1);
+        note += d > 0.25 ? ' · gap growing' : d < -0.25 ? ' · gap closing' : ' · gap steady';
+      }
+    }
+    const s0 = seriesAt(o, Math.max(0, tt - WINDOW)), s1 = seriesAt(o, tt);
+    const made = (rp.builds[o] ?? []).filter((e) => e[0] > tt - WINDOW && e[0] <= tt);
+    const ups = made.filter((e) => e[1] === 'flag').length;
+    const tech = made.some((e) => TECHRE.test(String(e[2])));
+    const flags = (s1?.[5] ?? 0) - (s0?.[5] ?? 0);
+    const army = s0?.[9] ? (s1?.[9] ?? 0) / s0[9] - 1 : 0;
+    const attack = b.mode === 'push';
+    const eco = flags > 0 || ups > 0;
+    let what: string;
+    if (!top) what = attack ? 'Attacking' : eco ? 'Expanding' : 'Holding';
+    else if (top[1] === 'ahead') what = attack ? 'Attacking to use the lead' : eco ? 'Growing the lead, not attacking' : army > 0.15 ? 'Building a bigger army first' : 'Sitting on the lead';
+    else if (top[0] === 1) what = attack && eco ? 'Attacking and taking flags back' : attack ? 'Attacking, not taking flags back' : eco ? 'Taking flags back' : 'Nothing that closes the gap';
+    else if (top[0] === 0) what = attack ? 'Attacking anyway' : army > 0.15 ? 'Rebuilding its army' : 'Nothing that closes the gap';
+    else what = tech ? 'Teching up' : attack ? 'Attacking before their tech counts' : 'Not teching';
+    // behind on income the AI makes one choice and keeps it: that is the answer, whatever the last 90 s show
+    let plan = '';
+    if (b.gap) {
+      what = b.gap === 'all_in' ? 'Plan: all-in attack' : 'Plan: recover the economy';
+      plan = `<div class="rf">${b.gap === 'all_in' ? 'Attack now with the whole army, no upgrades or tech' : 'No attacks: take flags away from their army, upgrade, wait near home'} · chosen at ${fmt(+b.gap_at)}${b.gap_odds == null ? '' : ` on ${Math.round(b.gap_odds * 100)}% odds`}</div>`;
+    }
+    const facts = [
+      `flags ${s0?.[5] ?? 0} → ${s1?.[5] ?? 0}`,
+      ups ? `${ups} flag upgrade${ups > 1 ? 's' : ''}` : 'no flag upgrades',
+      `army ${army >= 0 ? '+' : ''}${Math.round(army * 100)}%`,
+      attack ? `attacking ${b.tkind === 'building' ? 'their base' : 'them'}` : b.mode === 'defend' ? 'defending' : 'not attacking',
+    ];
+    if (tech) facts.push('new tech building');
+    const odds = b.p_win == null ? '' : `<div class="rf">Battle model: ${Math.round(b.p_win * 100)}% to win a fight ${attack ? 'at its target' : 'there now'}</div>`;
+    return `<div class="resp"><div class="rt">${title} <small>${note}</small></div><div class="rw">${what}</div>${plan}
+      <div class="rf">Last 90 s: ${facts.join(' · ')}</div>${odds}</div>`;
+  }
   function side(): void {
     const body = $('#body');
     if (tab === 'sum') {
@@ -606,13 +737,39 @@ async function main(): Promise<void> {
       if (!s[0]) return;
       body.innerHTML = `<h3>At ${fmt(t)}</h3><div class="kv"><span class="h"></span>${rp.owners.slice(0, 2).map((o, i) => `<span class="h c${i}" style="text-align:right">${rp.players[o]?.name ?? o}</span>`).join('')}
         ${row('Requisition', s.map((x) => `${num(x?.[1])}${x?.[15] ? ' / ' + num(x?.[15]) : ''}`))}${row('Req income / min', s.map((x) => x?.[2]))}${row('Scrap', s.map((x) => `${num(x?.[11])}${x?.[16] ? ' / ' + num(x?.[16]) : ''} (+${num(x?.[13])})`))}${row('Power', s.map((x) => `${num(x?.[12])}${x?.[17] ? ' / ' + num(x?.[17]) : ''} (+${num(x?.[14])})`))}${row('Supply', s.map((x) => `${x?.[3]}/${x?.[4]}`))}${row('Flags held', s.map((x) => x?.[5]))}${row('Flag upgrade levels', s.map((x) => x?.[6]))}${row('Army units', s.map((x) => x?.[8]))}${row('Army value', s.map((x) => x?.[9]))}${row('Structures', s.map((x) => x?.[10]))}</div>`
-        + chart((x) => x[9], 'Army value over time') + chart((x) => x[2], 'Income per minute') + chart((x) => x[5], 'Flags held');
+        + cohChart() + chart((x) => x[9], 'Army value over time') + chart((x) => x[2], 'Income per minute') + chart((x) => x[5], 'Flags held');
     } else if (tab === 'bo') {
       body.innerHTML = rp.owners.slice(0, 2).map((o, i) => {
         const b = rp.builds[o] ?? [];
         return `<h3 class="c${i}">${rp.players[o]?.name ?? o}</h3><table><tr><th>time</th><th>action</th><th class="r">bank</th><th class="r">supply</th><th class="r">flags</th></tr>`
           + b.map((e) => `<tr class="go ${e[0] <= t ? '' : 'future'}" data-t="${e[0]}"><td>${fmt(e[0])}</td><td><span class="pill ${e[1]}">${e[1]}</span>${pretty(e[2])}</td><td class="r">${e[3]}</td><td class="r">${e[4]}/${e[5]}</td><td class="r">${e[6]}</td></tr>`).join('') + '</table>';
       }).join('');
+    } else if (tab === 'bel') {
+      const mix = (m: Record<string, number> | undefined) => Object.entries(m ?? {}).filter(([, k]) => k > 0).sort((a, b) => b[1] - a[1])
+        .map(([n, k]) => `<span class="chip"><b>${k}</b> ${pretty(n)}</span>`).join('') || '<span style="color:#7f8da3">none</span>';
+      body.innerHTML = rp.owners.slice(0, 2).map((o, i) => {
+        const list = rp.beliefs?.[String(o)] ?? [];
+        let b: Record<string, any> | undefined; for (const e of list) { if (e.t <= t) b = e; else break; }
+        const name = rp.players[o]?.name ?? o, foe = rp.players[rp.owners[1 - i]]?.name ?? '?';
+        if (!b) return `<h3 class="c${i}">${name}</h3><div style="color:#7f8da3">${list.length ? 'nothing yet at this time' : 'no belief log for this replay (make it with the current sim)'}</div>`;
+        const foeO = rp.owners[1 - i];
+        const rows3 = FUND.map((f) => {
+          const think = f.think(b!, o, b!.t ?? t), real = f.real(o, foeO, t);
+          const off = offBy(think, real);
+          const strip = `<div class="strip"><svg viewBox="0 0 100 6" preserveAspectRatio="none">${list.map((e, k) => { const x0 = e.t / rp.T * 100, x1 = (k + 1 < list.length ? list[k + 1].t : rp.T) / rp.T * 100; return `<rect x="${x0}" y="0" width="${Math.max(0, x1 - x0 + 0.05)}" height="6" fill="${shade(offBy(f.think(e, o, e.t), f.real(o, foeO, e.t)))}"/>`; }).join('')}<line x1="${t / rp.T * 100}" x2="${t / rp.T * 100}" y1="0" y2="6" stroke="#fff" stroke-width="0.6"/></svg></div>`;
+          const verdict = off == null ? 'no reading' : off < 0.15 ? 'right' : off < 0.4 ? 'close' : off < 0.75 ? 'off' : 'far off';
+          return `<div class="fund"><div class="fh"><span>${f.label}</span><b style="color:${shade(off)}">${STANDWORD[think.s]}</b><small>${think.why}</small></div>
+            <div class="fr">${verdict} · really ${STANDWORD[real.s].toLowerCase()}, ${real.why}</div>${strip}</div>`;
+        }).join('');
+        const ln = (lab: string, v: string) => `<div class="ln"><span>${lab}</span><div>${v}</div></div>`;
+        const chips = (x: unknown) => { const l = (Array.isArray(x) ? x : Object.keys((x as object) ?? {})).map((n) => `<span class="chip">${pretty(String(n))}</span>`).join(''); return l ? `<div class="chips2">${l}</div>` : '<span style="color:#7f8da3">none</span>'; };
+        return `<div class="bc" style="--pc:#26334b"><div class="bh" style="color:${PCOL[i]}">${name} <small>vs ${foe} · as of ${fmt(b.t)}</small></div>
+          ${response(o, list, b)}${rows3}
+          <details data-o="${o}" ${openDet.has(o) ? 'open' : ''}><summary>Details</summary>
+          ${ln('Plan', `<b>${b.plan ?? '?'}</b>${b.hold ? ' · holding' : ''} · posture ${b.posture ?? '-'}`)}${ln('Main group', b.coh == null ? '-' : `${Math.round(b.coh * 100)}% of the army`)}${ln('T1 units', `expected ${b.t1_exp ?? '?'}, seen at most ${b.seen_peak ?? '?'}`)}${ln('Unexplained $', `${num(b.spare)} of ${num(b.earned)}`)}
+          ${ln('Army expected', `<div class="chips2">${mix(b.exp)}</div>`)}${ln('Army seen', `<div class="chips2">${mix(b.seen)}</div>`)}${ln('Buildings seen', chips(b.seen_buildings))}${ln('Proven', chips(b.proven))}</details></div>`;
+      }).join('') + `<div class="flegend">Colour = how accurate the belief is<div class="scale" style="background:linear-gradient(90deg,${shade(0)},${shade(0.25)},${shade(0.5)},${shade(0.75)},${shade(1)})"></div><div class="ends"><span>right</span><span>wrong by 4× or more</span></div>Grey = no reading. Each strip runs over the whole game.<br>A card says Plan when the AI has chosen an answer to being behind on economy; otherwise it says what the AI did.</div>`;
+      body.querySelectorAll('details').forEach((d) => { d.ontoggle = () => { const o = +(d as HTMLElement).dataset.o!; if (d.open) openDet.add(o); else openDet.delete(o); }; });
     } else if (tab === 'bat') {
       body.innerHTML = '<h3>Battles (deaths clustered in time and place)</h3><table><tr><th>when</th><th>where / what</th><th class="r">lost value</th></tr>'
         + rp.battles.map((b, k) => `<tr class="go ${t >= b.t0 && t <= b.t1 ? 'now' : ''}" data-b="${k}"><td>${fmt(b.t0)}–${fmt(b.t1)}</td><td>${b.name}</td><td class="r">${rp.owners.slice(0, 2).map((o, i) => `<span class="c${i}">${b.lost[o] ?? 0}</span>`).join(' / ')}</td></tr>`).join('') + '</table>';
@@ -660,6 +817,7 @@ async function main(): Promise<void> {
   $('#key').onclick = () => { showKey = !showKey; toggles(); };
   if (!hasOrders) { $('#orders').title = 'This game was not recorded with order data'; $('#legend-none').textContent = 'No order data in this replay.'; }
   toggles();
+  $('#bel').onclick = () => { showBel = !showBel; $('#bel').classList.toggle('on', showBel); };
   $('#army').onclick = () => { showArmy = !showArmy; $('#army').classList.toggle('on', showArmy); };
   const fogLabel = () => { $('#fog').textContent = fogView === -2 ? 'Fog: both players' : fogView === -1 ? 'Fog: off' : `Fog: ${rp.players[rp.owners[fogView]]?.name ?? 'P' + (fogView + 1)} only`; $('#fog').classList.toggle('on', fogView !== -1); expT = -1; };
   $('#fog').onclick = () => { fogView = fogView === -2 ? 0 : fogView === 0 && rp.owners.length > 1 ? 1 : fogView === 1 || fogView === 0 ? -1 : -2; fogLabel(); };
@@ -842,7 +1000,7 @@ async function main(): Promise<void> {
     followUnit(); if (gameCam) applyGameCam();
     camera.updateMatrixWorld(); orderLines(frameAt(t), t); drawTags();
     if (now - uiT > 200) { uiT = now; cards(); side(); $('#time').textContent = `${fmt(t)} / ${fmt(rp.T)}`; }
-    armyUpdate(t); placeLabels();
+    armyUpdate(t); ghostUpdate(t); placeLabels();
     fogUpdate(t);
     if (now - patchT > 1000) { patchT = now; patchAll(); }
     renderer.render(scene, camera);

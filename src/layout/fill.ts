@@ -363,7 +363,7 @@ function fill(l: Layout, a: Area, g: Grown, patch: Patch, spot: XY | null, later
       break;
     case 'square':
       lattice(340, 340, 51, 0.15, (x, y) => { if (inside(x, y)) patch.marks.push({ kind: 'cobble', x, y }); });
-      if (spot) {
+      if (spot && a.amount > 0) {
         const x = spot[0] + (hash(a.seed, 91) - 0.5) * 1200, y = spot[1] + (hash(a.seed, 92) - 0.5) * 1200, at = mine(x, y) ? [x, y] : spot;
         if (!cleared(l, g.roads, at[0], at[1], 0)) g.rounds.push({ x: at[0], y: at[1], r: 260, monument: true });
       }
@@ -537,6 +537,10 @@ export function grow(l: Layout): Grown {
   const g = nothing();
   g.roads = roadsOf(l);
   g.blend = blending(l);
+  // What was brought in stands as it was; the areas fill in round it.
+  for (const b of l.imported?.buildings ?? []) g.buildings.push({ ...b, h: b.look === 'shed' ? 224 : 192, look: b.look ?? 'house', tone: hash(Math.round(b.x), Math.round(b.y), 5) });
+  for (const [x, y] of l.imported?.trees ?? []) g.trees.push({ x, y, r: 100 + hash(Math.round(x), Math.round(y), 6) * 50, pine: false });
+  for (const w of l.imported?.walls ?? []) g.walls.push({ ...w });
   const later: (() => void)[] = [];
   const spots = new Map<number, XY>();
   for (const s of labelSpots(l, 1).sort((a, b) => a.cells - b.cells)) spots.set(s.id, [s.x, s.y]);

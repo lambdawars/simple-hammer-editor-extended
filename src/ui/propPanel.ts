@@ -14,15 +14,17 @@ export type ScatterMode = 'scatter' | 'stamp' | 'line' | 'seat' | 'nudge';
 const state = { preset: 'alley', amount: 1, cover: 2, seed: 1, radius: 384, lock: false, preview: true, synced: '', mode: 'scatter' as ScatterMode, shape: 'any' as 'any' | 'linear' | 'round', comp: '', mirror: false,
   /** Brush: turn of the groups laid on open ground (degrees). */
   turn: 0,
+  /** Arctic rocks: the rocks' size and how far apart they lie. */
+  size: 1, spread: 1, rubble: 1,
   /** Settle: how much further than touching props are pushed into the ground. */
   sink: 0,
   nudge: { turn: 25, move: 8, tilt: 3, sink: 2, skin: false } as NudgeAmounts,
   /** What the last check of the whole map found (null: not checked). */
   faults: null as PropFault[] | null };
 export const scatterState = state;
-export const scatterSettings = (): PropSettings => ({ preset: state.preset, seed: state.seed, amount: state.amount, cover: state.cover });
+export const scatterSettings = (): PropSettings => ({ preset: state.preset, seed: state.seed, amount: state.amount, cover: state.cover, size: state.size, spread: state.spread, rubble: state.rubble });
 /** Which compositions the tool may lay (a line is always linear). */
-export const scatterFilter = (): CoverFilter => ({ shape: state.mode === 'line' ? 'linear' : state.shape, ...(state.comp ? { comp: state.comp } : {}) });
+export const scatterFilter = (): CoverFilter => ({ shape: state.preset === 'arcticrocks' ? 'any' : state.mode === 'line' ? 'linear' : state.shape, ...(state.comp ? { comp: state.comp } : {}) });
 export const scatterPreview = {
   get enabled(): boolean { return state.preview; },
   set enabled(v: boolean) { state.preview = v; },
@@ -122,7 +124,7 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
       ['seat', '⤓ Settle', 'Brush over props (yours or scattered) to seat them on the ground'],
       ['nudge', '✥ Nudge', 'Brush over props to turn and shift each a little'],
     ];
-    rows.push(h('div.seg.prop-modes', {}, ...MODES.map(([id, label, title]) => {
+    rows.push(h('div.seg.prop-modes', {}, ...MODES.filter(([id]) => !(id === 'line' && state.preset === 'arcticrocks')).map(([id, label, title]) => {
       const b = h('button', { title, onclick: () => { state.mode = id; if (id === 'line' && state.shape === 'round') state.shape = 'any'; state.comp = ''; editor.emit('scatterpreview'); changed(); } }, label);
       b.classList.toggle('active', state.mode === id);
       b.setAttribute('aria-pressed', String(state.mode === id));
@@ -133,7 +135,7 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
   const presets = h('div.prop-presets', {}, ...PROP_PRESETS.map((p) => {
     const b = h('button.prop-preset', {
       title: p.hint, 'aria-pressed': String(p.id === state.preset),
-      onclick: () => { state.preset = p.id; state.comp = ''; editor.emit('scatterpreview'); changed(); },
+      onclick: () => { state.preset = p.id; state.comp = ''; if (p.id === 'arcticrocks' && (state.mode === 'scatter' || state.mode === 'line')) state.mode = 'stamp'; editor.emit('scatterpreview'); changed(); },
     }, h('span.prop-icon', {}, p.icon), h('span.prop-name', {}, p.label));
     b.classList.toggle('active', p.id === state.preset);
     return b;
@@ -165,10 +167,13 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
   };
   amount.oninput = () => setAmount(Number(amount.value));
   amountNum.addEventListener('change', () => { setAmount(Number(amountNum.value) || 1); amountNum.blur(); changed(); });
+  const rocks = preset.id === 'arcticrocks';
+  if (!rocks || mode === 'scatter') {
   rows.push(h('div.row', { title: 'Sets of props against walls and on the ground (more amount, more sets)' }, h('span', {}, 'Dressing'), amount, amountNum, amountLabel));
   rows.push(h('div.prop-quick', {}, ...[0.5, 1, 2, 3, 4].map((v) => h('button', {
     title: `Amount ${v}×`, onclick: () => { setAmount(v); changed(); },
   }, `${v}×`))));
+  }
 
   // Cover: compositions of larger pieces on open ground (150–500 units across), a lane left between them.
   if (!opts.noCover && preset.cover) {
@@ -184,8 +189,30 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
       cover.onchange = changed;
       rows.push(h('div.row', { title: 'Cover: barricade lines, nests, container yards, wrecks and rubble piles, 150–500 units across, laid on open ground with a lane left between them' }, h('span', {}, 'Cover'), cover, coverLabel));
     }
+    // arctic rocks: how big the rocks are and how tightly the small ones lie round the large
+    if (preset.id === 'arcticrocks') {
+      const SIZES = [0.6, 1, 1.6, 2.4, 3.4];
+      const slider = (label: string, value: number, min: number, max: number, step: number, title: string, set: (v: number) => void, show: (v: number) => string) => {
+        const input = h('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), title }) as HTMLInputElement;
+        const shown = h('span.muted', {}, show(value));
+        input.oninput = () => { const v = Number(input.value); set(v); shown.textContent = show(v); editor.emit('scatterpreview'); if (live) run(); };
+        input.onchange = changed;
+        rows.push(h('div.row', { title }, h('span', {}, label), input, shown));
+      };
+      const idx = Math.max(0, SIZES.findIndex((v) => v >= state.size - 1e-6));
+      slider('Size', idx, 0, SIZES.length - 1, 1, 'How big the rocks are: the boulders, rocks and stones are each made at five sizes (the smallest stones and pebbles at fewer)', (v) => { state.size = SIZES[v]; }, (v) => `${SIZES[v]}×`);
+      slider('Rubble', state.rubble, 0, 2, 0.25, 'How much broken rock lies round the foot (0: the rock alone)', (v) => { state.rubble = v; }, (v) => (v ? `${v}×` : 'none'));
+      slider('Reach', state.spread, 0, 2, 0.1, 'How far out from the foot the small stones lie', (v) => { state.spread = Math.round(v * 10) / 10; }, (v) => (v <= 0.2 ? 'close' : v >= 1.6 ? 'wide' : `${(Math.round(v * 10) / 10).toFixed(1)}`));
+      // which rock stands in the middle
+      const picks = coverChoices(preset);
+      if (!picks.some(([c]) => c.id === state.comp)) state.comp = 'rockCraggy';
+      const rock = h('select', { title: 'Which rock stands in the middle' }, ...picks.map(([c]) => h('option', { value: c.id }, c.label))) as HTMLSelectElement;
+      rock.value = state.comp;
+      rock.onchange = () => { state.comp = rock.value; editor.emit('scatterpreview'); changed(); };
+      rows.push(h('div.row', {}, h('span', {}, 'Rock'), rock));
+    }
     // which kind of group: its shape, and one by name
-    if (mode !== 'line') {
+    if (mode !== 'line' && !rocks) {
       const shapes: ['any' | 'linear' | 'round', string, string][] = [['any', 'Any', 'Lines and heaps'], ['linear', '╱ Linear', 'Barricade lines, hedgerows, ruined walls, checkpoints, container rows'], ['round', '◌ Round', 'Nests, rubble piles, crate stacks, wrecks, machinery']];
       rows.push(h('div.row', {}, h('span', {}, 'Shape'), h('div.seg', {}, ...shapes.map(([id, label, title]) => {
         const b = h('button', { title, onclick: () => { state.shape = id; state.comp = ''; editor.emit('scatterpreview'); changed(); } }, label);
@@ -193,6 +220,7 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
         return b;
       }))));
     }
+    if (!rocks) {
     const choices = coverChoices(preset, { shape: mode === 'line' ? 'linear' : state.shape }, mode === 'line' ? 'linear' : undefined);
     if (state.comp && !choices.some(([c]) => c.id === state.comp)) state.comp = '';
     const pickComp = h('select', { title: 'Lay this kind of group only' }, h('option', { value: '' }, 'Any of the theme'), ...choices.map(([c]) => h('option', { value: c.id }, `${c.label} (${c.height})`))) as HTMLSelectElement;
@@ -200,12 +228,15 @@ export function scatterControls(editor: Editor, targets: DressTarget[], run: () 
     pickComp.onchange = () => { state.comp = pickComp.value; editor.emit('scatterpreview'); changed(); };
     rows.push(h('div.row', {}, h('span', {}, 'Group'), pickComp));
     if (!choices.length) rows.push(h('p.hint', {}, 'This theme has no cover of that kind.'));
+    }
     if (mode === 'scatter') rows.push(h('p.hint', {}, 'Cover groups are large: use a radius of 256 or more to see them.'));
   }
   if (mode !== 'scatter') {
+    if (!rocks) {
     const mirror = h('button', { title: 'Flip the group to the other side (M)', 'aria-pressed': String(state.mirror), onclick: () => { state.mirror = !state.mirror; editor.emit('scatterpreview'); changed(); } }, state.mirror ? '⇋ Mirrored' : '⇋ Mirror') as HTMLButtonElement;
     mirror.classList.toggle('active', state.mirror);
     rows.push(h('div.row', {}, h('span', {}, 'Side'), mirror));
+    }
     rows.push(h('p.hint', {}, mode === 'stamp'
       ? 'Click to place; drag from the spot to turn it (or , and . to turn 15°). The preview is what it lays.'
       : 'Drag a stroke, or click a start and then an end. Shift keeps it straight; Esc cancels. The pieces follow the stroke.'));

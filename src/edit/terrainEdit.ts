@@ -6,6 +6,8 @@ import { fitCliffs, isCliff } from './cliffs.ts';
 import { lowerSkyFloor } from './skyFloor.ts';
 import { moveOverlayBasis } from './decals.ts';
 import { GroundLock } from './footprints.ts';
+import { weldAround } from './weld.ts';
+import type { BuildingFollow } from './followGround.ts';
 import { fencePosts, groundHeight, groundPoint, onGround, standing, type FencePost, type GroundPoint, type Standing } from './standing.ts';
 import { applyFence } from '../gen/fenceAction.ts';
 import { fenceOf } from '../gen/fenceStore.ts';
@@ -33,6 +35,8 @@ export interface EditOptions {
   lock?: GroundLock | null;
   /** Fit ground: the fences the ground is fitted to, which keep their points. */
   fits?: (MapEntity | null)[];
+  /** Buildings that go up and down with the ground under them. */
+  follow?: BuildingFollow | null;
 }
 
 /**
@@ -101,7 +105,7 @@ export class TerrainEdit {
     let free: Float32Array | null = null;
     if (disp?.floor && !this.o.paint) {
       if (!this.things) {
-        this.things = standing(this.editor.doc.entities);
+        this.things = standing(this.editor.doc.entities).filter((t) => !this.o.follow?.has(t.entity));
         this.posts = fencePosts(this.editor.doc.entities);
       }
       for (const t of this.things) {
@@ -134,7 +138,10 @@ export class TerrainEdit {
   shape(disps: Disp[], work: () => Disp[], hard = false): Disp[] {
     const before = new Map<Disp, number[]>();
     for (const d of disps) if (this.read.get(d.solid)?.free) before.set(d, Array.from({ length: d.size * d.size }, (_, i) => vertexPos(d, i).z));
+    const heights = (d: Disp) => Array.from({ length: d.size * d.size }, (_, i) => vertexPos(d, i).z);
+    const was = this.o.follow ? new Map(disps.map((d) => [d, heights(d)])) : null;
     const changed = work();
+    if (this.o.follow && was) this.o.follow.fit(disps, was);
     for (const d of changed) {
       const was = before.get(d);
       if (!was) continue;
@@ -175,6 +182,7 @@ export class TerrainEdit {
 
   /** Puts every changed patch back as it was. */
   restore(): void {
+    this.o.follow?.restore();
     for (const d of this.changed) {
       this.read.get(d.solid)!.restore();
       d.solid.version++;
@@ -190,11 +198,14 @@ export class TerrainEdit {
   finish(label: string, opts: { fitSky?: boolean; rock?: { area: (p: Vector2) => boolean; material: string } } = {}): void {
     if (this.changed.size) {
       this.editor.history.group(label, () => {
+        // The patches round the changed ones are made to meet them (a crack opens where one side moved and the other did not).
+        if (!this.o.paint) weldAround(this.editor, this.changed);
         for (const d of this.changed) {
           d.solid.reload();
           this.read.get(d.solid)!.end();
         }
         if (opts.fitSky) lowerSkyFloor(this.editor);
+        this.o.follow?.finish((r) => this.within(r));
         if (this.o.paint) return;
         this.moveRoutes();
         this.moveFences();

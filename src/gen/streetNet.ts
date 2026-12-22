@@ -59,7 +59,7 @@ export function snapPoint(net: GroundNetwork, p: XY, tol: number, skipEdge = -1)
 }
 
 /** Splits street `edge` at a point on its segment `seg`: two streets meeting at a new node. Returns the new node. */
-function splitEdge(net: GroundNetwork, edge: number, seg: number, at: XY): number {
+export function splitEdge(net: GroundNetwork, edge: number, seg: number, at: XY): number {
   const e = net.edges[edge];
   const via = e.via ?? [];
   const node = net.nodes.length;

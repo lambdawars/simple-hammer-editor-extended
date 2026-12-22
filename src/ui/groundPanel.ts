@@ -8,6 +8,7 @@ import { BLEND_FOLDER } from '../edit/multiblend.ts';
 import { loadVmt } from '../assets/vmt.ts';
 import { materialThumbnail, textureThumbnail } from '../assets/thumbnails.ts';
 import { openBlender } from './blender.ts';
+import { weldMap } from '../edit/weld.ts';
 import { h, toast } from './dom.ts';
 import { getPref, setPref } from './prefs.ts';
 import './groundPanel.css';
@@ -161,6 +162,7 @@ function restore(tool: GroundTool): void {
   restored = true;
   if (getPref('groundTab') === 'paint') tool.mode = 'paint';
   tool.showWalk = getPref('groundWalk') ?? tool.showWalk;
+  tool.follow = getPref('groundFollow') ?? tool.follow;
   tool.showContours = getPref('groundContours') ?? tool.showContours;
   tool.dirt = getPref('groundDirt') ?? tool.dirt;
   const rock = getPref('groundRock');
@@ -207,10 +209,15 @@ function shapeRows(editor: Editor, tool: GroundTool, render: () => void): HTMLEl
   rows.push(h('div.gp-checks', {},
     ...(tool.mode === 'hill' || tool.mode === 'level' ? [check('Dirt on steep sides', tool.dirt, 'Paints them with the second texture of the ground\'s own blend', (v) => { tool.dirt = v; setPref('groundDirt', v); })] : []),
     check('Lock ground under buildings', tool.lock, 'The ground under roads, buildings, points of interest and other brushes stays as it is', (v) => { tool.lock = v; }),
+    check('Buildings follow the ground', tool.follow, 'Generated buildings go up and down with the ground under them, with a foundation down to the ground beside them', (v) => { tool.setFollow(v); setPref('groundFollow', v); }),
     check('Show where units can walk', tool.showWalk, 'Colours the slopes while you shape', (v) => { tool.showWalk = v; setPref('groundWalk', v); }),
     ...(tool.showWalk ? [h('div.gp-key', {},
       h('span.all', {}, `to ${WALK_ALL}° everyone`), h('span.small', {}, `to ${WALK_MAX}° small units`), h('span.none', {}, 'steeper: nobody'))] : []),
     check('Contour lines', tool.showContours, 'A line every 32 units of height, and shading', (v) => { tool.showContours = v; setPref('groundContours', v); })));
+  rows.push(h('button.gp-wide', {
+    title: 'Makes every patch meet its neighbours at the same heights, everywhere in the map (one undo step)',
+    onclick: () => { const n = weldMap(editor); toast(editor.container, n ? `Closed the cracks: ${n} patches changed · one undo step` : 'No cracks found'); },
+  }, 'Fix cracks in the whole map'));
   const under = h('div.gp-under', {});
   const show = () => {
     if (!under.isConnected) return;

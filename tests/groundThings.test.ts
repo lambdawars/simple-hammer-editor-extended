@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { Vector3, type Raycaster } from 'three';
-import { VmfDocument, type MapEntity } from '../src/vmf/map.ts';
+import { VmfDocument, type MapEntity, type MapSolid } from '../src/vmf/map.ts';
 import { terrainPatch } from '../src/gen/layout.ts';
-import { dab, readDisp, vertexPos, type Disp } from '../src/edit/terrain.ts';
+import { dab, readDisp, vertexPos, writeHeights, type Disp } from '../src/edit/terrain.ts';
 import { hillTerrain, levelTerrain, type Hill } from '../src/edit/landforms.ts';
 import { TerrainEdit } from '../src/edit/terrainEdit.ts';
 import { GroundLock, brushFootprints, footprintOf } from '../src/edit/footprints.ts';
 import { groundHeight, groundPoint } from '../src/edit/standing.ts';
 import { fitGround } from '../src/edit/fitGround.ts';
+import { weldMap } from '../src/edit/weld.ts';
 import { Mirror, mapMiddle } from '../src/edit/mirror.ts';
 import { entityNode } from '../src/edit/actions.ts';
 import { boxSolid } from '../src/edit/brushes.ts';
@@ -15,7 +16,10 @@ import { buildRoads, defaultRoad, roadEntityNode } from '../src/gen/roads.ts';
 import { buildBrushFaces } from '../src/geom/brush.ts';
 import { addStoredFence, fenceOf } from '../src/gen/fenceStore.ts';
 import { DEFAULT_FENCE } from '../src/gen/fences.ts';
-import { encodeBlock } from '../src/gen/buildingStore.ts';
+import { blockOf, encodeBlock, encodeIds } from '../src/gen/buildingStore.ts';
+import { BuildingFollow } from '../src/edit/followGround.ts';
+import { addBuilding } from '../src/workshop/build.ts';
+import { planBuilding } from '../src/workshop/design.ts';
 import { powerlineEntities, powerlineOf } from '../src/gen/powerlines.ts';
 import type { Editor } from '../src/editor.ts';
 import { stubEditor } from './stubEditor.ts';
@@ -309,5 +313,144 @@ describe('mirror', () => {
     const e = ed.doc.addEntity(entityNode(ed, 'func_map_boundary', null));
     ed.doc.addSolid(boxSolid(ed.doc, new Vector3(-100, 0, 0), new Vector3(300, 200, 64), 'TOOLS/TOOLSTRIGGER'), e);
     expect(mapMiddle(ed)).toEqual({ x: 100, y: 100 });
+  });
+});
+
+describe('buildings that follow the ground', () => {
+  /** A block of one wall brush that goes 32 under its floor, as the generator's ground floor does. */
+  const standing = (ed: Editor, z = 0) => {
+    const detail = building(ed, -128, -128, 128, 128, z);
+    const wall = ed.doc.addSolid(boxSolid(ed.doc, new Vector3(-128, -128, z - 32), new Vector3(128, 128, z + 100), 'WALL'));
+    detail.set('she_building_id', 'b1');
+    detail.set('she_building_world', encodeIds([Number(wall.node.get('id'))]));
+    const prop = put(ed, 'prop_static', 0, 0, z, { she_building_id: 'b1' });
+    return { detail, wall, prop };
+  };
+  const bottom = (s: MapSolid) => Math.min(...buildBrushFaces(s).flatMap((f) => f.verts.map((v) => v.z)));
+  const raiseFollowing = (ed: Editor, o: Partial<Hill>) => {
+    const edit = new TerrainEdit(ed, { follow: new BuildingFollow(ed) });
+    const ds = edit.near(new Vector3(), 700);
+    edit.shape(ds, () => hillTerrain(ds, new Vector3(), hill(o)));
+    return edit;
+  };
+
+  it('goes up to the highest ground under it, with what is in it, and comes back with undo', () => {
+    const ed = ground();
+    const { detail, wall, prop } = standing(ed);
+    raiseFollowing(ed, { shape: 'round', radius: 600 }).finish('Hill');
+    const z = blockOf(detail)!.z;
+    expect(z).toBeGreaterThan(40);
+    expect(bottom(wall)).toBeCloseTo(z - 32, 0);
+    expect(prop.origin!.z).toBeCloseTo(z, 0);
+    // (The ground is as it was shaped; the floor is at the highest of it, so the ground never covers the walls.)
+    expect(z).toBeCloseTo(at(ed, 0, 0), 0);
+    for (const [x, y] of [[0, 0], [100, -100], [-120, 60], [150, 150]]) expect(at(ed, x, y)).toBeLessThanOrEqual(z + 0.6);
+    expect(ed.history.position).toBe(1);
+    ed.history.undo();
+    expect(bottom(wall)).toBeCloseTo(-32);
+    expect(prop.origin!.z).toBe(0);
+    expect(blockOf(detail)!.z).toBe(0);
+    expect(at(ed, 0, 0)).toBe(0);
+  });
+
+  it('gets a foundation down to the ground beside it, so it does not float', () => {
+    const ed = ground();
+    const { detail, wall } = standing(ed);
+    raiseFollowing(ed, { shape: 'round', radius: 600 }).finish('Hill');
+    const found = detail.solids.filter((s) => s !== wall && bottom(s) < bottom(wall));
+    expect(found.length).toBeGreaterThan(0);
+    expect(Math.min(...found.map(bottom))).toBeLessThan(bottom(wall) - 8);
+    ed.history.undo();
+    expect(detail.solids.length).toBe(0);
+    ed.history.redo();
+    expect(detail.solids.length).toBe(found.length);
+  });
+
+  it('goes back when the shape is taken back, and down with a crater', () => {
+    const ed = ground();
+    const { detail, wall } = standing(ed);
+    const edit = raiseFollowing(ed, { shape: 'round', radius: 600 });
+    expect(bottom(wall)).toBeGreaterThan(40);
+    edit.restore();
+    expect(bottom(wall)).toBeCloseTo(-32);
+    const down = new TerrainEdit(ed, { follow: new BuildingFollow(ed) }), ds = down.near(new Vector3(), 700);
+    down.shape(ds, () => hillTerrain(ds, new Vector3(), hill({ shape: 'plateau', radius: 700, height: -96 })));
+    down.finish('Crater');
+    expect(blockOf(detail)!.z).toBeCloseTo(-96, 0);
+    expect(bottom(wall)).toBeCloseTo(-128, 0);
+  });
+
+  it('takes the buildings of the layout creator along, with their props, and no longer locks the ground under them', () => {
+    const ed = ground();
+    const d = { shape: 'rect', plan: 'open', purpose: 'home', finish: 'plaster', w: 512, d: 384, porch: false, seed: 1 } as const;
+    const added = addBuilding(ed.doc, planBuilding(d), d, { x: 0, y: 0 });
+    const detail = added[0], props = added.filter((e) => e.classname === 'prop_static');
+    const slab = detail.solids[0], low = () => Math.min(...buildBrushFaces(slab).flatMap((f) => f.verts.map((v) => v.z)));
+    const startCount = detail.solids.length, startLow = low(), startProps = props.map((e) => e.origin!.z);
+    const f = new BuildingFollow(ed);
+    expect(f.entities).toContain(detail);
+    const lock = new GroundLock(ed, { entities: f.entities, solids: f.solids });
+    expect(lock.free(0, 0)).toBe(1);
+    const edit = new TerrainEdit(ed, { follow: f, lock });
+    const ds = edit.near(new Vector3(), 700);
+    edit.shape(ds, () => hillTerrain(ds, new Vector3(), hill({ shape: 'round', radius: 600 })));
+    edit.finish('Hill');
+    const up = low() - startLow;
+    expect(up).toBeGreaterThan(40);
+    expect(up).toBeCloseTo(at(ed, 0, 0), 0);
+    if (props.length) expect(props[0].origin!.z - startProps[0]).toBeCloseTo(up, 0);
+    expect(detail.solids.length).toBeGreaterThan(startCount);
+    ed.history.undo();
+    expect(low()).toBeCloseTo(startLow);
+    expect(detail.solids.length).toBe(startCount);
+  });
+
+  it('leaves a building the brush does not reach', () => {
+    const ed = ground();
+    const { detail, wall } = standing(ed);
+    const edit = new TerrainEdit(ed, { follow: new BuildingFollow(ed) });
+    const p = new Vector3(900, 900, 0), ds = edit.near(p, 200);
+    edit.shape(ds, () => hillTerrain(ds, p, hill({ radius: 150 })));
+    edit.finish('Hill');
+    expect(bottom(wall)).toBeCloseTo(-32);
+    expect(blockOf(detail)!.z).toBe(0);
+  });
+});
+
+describe('cracks between patches', () => {
+  /** The highest difference between two patches' heights at the points they share. */
+  const crack = (ed: Editor) => seams(ed);
+
+  it('a stroke that moves only one side of a seam closes it, and undo opens it again', () => {
+    const ed = ground();
+    // A patch that is not shaped by the stroke (it is not selected), next to ones that are.
+    const left = ed.doc.allSolids().filter((s) => s.isDisplacement).find((s) => readDisp(s)!.bounds.max.x === 0 && readDisp(s)!.bounds.min.y === 0)!;
+    const edit = new TerrainEdit(ed);
+    ed.selection.set(ed.doc.allSolids().filter((s) => s.isDisplacement && s !== left));
+    const only = new TerrainEdit(ed), ds = only.near(new Vector3(), 600);
+    expect(ds.some((d) => d.solid === left)).toBe(false);
+    only.shape(ds, () => hillTerrain(ds, new Vector3(), hill({ shape: 'round', radius: 600 })));
+    only.finish('Hill');
+    void edit;
+    expect(crack(ed)).toBeLessThan(0.05);
+    expect(ed.history.position).toBe(1);
+    ed.history.undo();
+    expect(at(ed, 0, 0)).toBe(0);
+    expect(crack(ed)).toBe(0);
+  });
+
+  it('mends cracks that are already there, with a lean in the normals too, as one undo step', () => {
+    const ed = ground();
+    const ds = read(ed);
+    // Break a seam by hand: one patch's edge a few units high, and its normals leaning.
+    const d = ds.find((q) => q.bounds.min.x === 0 && q.bounds.min.y === 0)!;
+    for (let i = 0; i < d.size * d.size; i++) { if (vertexPos(d, i).x === 0) { d.dists[i] = 6; d.normals[i * 3] = 0.1; d.normals[i * 3 + 2] = 0.995; } }
+    writeHeights(d); d.solid.reload();
+    expect(crack(ed)).toBeGreaterThan(1);
+    expect(weldMap(ed)).toBeGreaterThan(0);
+    expect(crack(ed)).toBeLessThan(0.05);
+    expect(weldMap(ed)).toBe(0);
+    ed.history.undo();
+    expect(crack(ed)).toBeGreaterThan(1);
   });
 });

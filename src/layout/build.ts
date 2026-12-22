@@ -13,6 +13,7 @@ import { interiorHouse } from '../gen/interiorHouse.ts';
 import { designOf } from './interiors.ts';
 import { HEIGHT, planBuilding } from '../workshop/design.ts';
 import { addBuilding } from '../workshop/build.ts';
+import { addStreets, planStreets, type StreetPlan } from './streets.ts';
 import { turnEntity, turnSolidNode } from '../gen/turn.ts';
 import { DEFAULT_FENCE, fencePatch, type FenceSpec } from '../gen/fences.ts';
 import { FENCE_ID_KEY, addStoredFence } from '../gen/fenceStore.ts';
@@ -50,20 +51,37 @@ const RISE: Record<Beyond, number> = { woods: 220, hills: 1100, cliffs: 1300 };
 const PLANT: Record<Beyond, { step: number; odds: number; pine: number }> = { woods: { step: 170, odds: 0.9, pine: 0.55 }, hills: { step: 440, odds: 0.4, pine: 0.9 }, cliffs: { step: 560, odds: 0.25, pine: 0.7 } };
 
 /** The ground: its height (water lies in hollows) and how much dirt shows, at any place in the layout. */
-function ground(l: Layout, grown: Grown) {
+function ground(l: Layout, grown: Grown, sunk: Pick<StreetPlan, 'under' | 'deep'> | null = null) {
   const n = across(l), half = l.size / 2;
   const fill = new Map(l.areas.map((a) => [a.id, a.fill]));
   const fillOf = (i: number, j: number) => (i >= 0 && j >= 0 && i < n && j < n ? fill.get(l.cells[j * n + i]) : undefined);
-  /** The share of water round a place, smoothly between cells. */
+  /** The share of water round a place, smoothly between cells: the cells' mask is blurred first so that a shore is a curve, not steps. */
+  const soft = new Float32Array(n * n);
+  {
+    const raw = (a: number, b: number) => (fillOf(a, b) === 'water' ? 1 : 0);
+    const w1 = [1, 2, 1];
+    const tmp = new Float32Array(n * n);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      let s = 0, t = 0;
+      for (let d = -1; d <= 1; d++) { const k = w1[d + 1]; const a = Math.max(0, Math.min(n - 1, i + d)); s += raw(a, j) * k; t += k; }
+      tmp[j * n + i] = s / t;
+    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      let s = 0, t = 0;
+      for (let d = -1; d <= 1; d++) { const k = w1[d + 1]; const b = Math.max(0, Math.min(n - 1, j + d)); s += tmp[b * n + i] * k; t += k; }
+      soft[j * n + i] = s / t;
+    }
+  }
   const wet = (x: number, y: number) => {
     const u = (x + half) / CELL - 0.5, v = (y + half) / CELL - 0.5, i = Math.floor(u), j = Math.floor(v), fu = u - i, fv = v - j;
-    const at = (a: number, b: number) => (fillOf(a, b) === 'water' ? 1 : 0);
+    const at = (a: number, b: number) => soft[Math.max(0, Math.min(n - 1, b)) * n + Math.max(0, Math.min(n - 1, a))];
     return (at(i, j) * (1 - fu) + at(i + 1, j) * fu) * (1 - fv) + (at(i, j + 1) * (1 - fu) + at(i + 1, j + 1) * fu) * fv;
   };
 
   // The lie of the land: the mapper's hills, levelled under what is built, and the out of bounds ground.
   const relief = makeRelief(l, grown), { beyondAt, outShare } = relief;
-  const lift = relief.at;
+  // (The street generator's ground is flat, in bounds and out: the land's own hills are not made where it is used.)
+  const lift = sunk ? () => 0 : relief.at;
 
   const m = Math.round((l.size + 2 * APRON) / STEP) + 1, low = -half - APRON;
   const road = new Float32Array(m * m), paved = new Uint8Array(m * m);
@@ -83,19 +101,28 @@ function ground(l: Layout, grown: Grown) {
       }
     }
   }
+  /**
+   * How the street ground meets the terrain: the terrain is sunk out of sight under the street's patches (a little way under their
+   * edge, so that it does not show beside them, and well down inside where the road is lowered). Elsewhere it is the land's own,
+   * which is at the same height as the lots beside the street, so the two meet without a step.
+   */
+  const streetOffset = (x: number, y: number): number | null => (!sunk ? null : sunk.deep(x, y) ? -16 : sunk.under(x, y) ? -3 : null);
   /** Bases and capture points stand on dry ground. */
   const dry = (x: number, y: number) => l.points.some((p) => Math.hypot(p.x - x, p.y - y) < 384);
   const index = (x: number, y: number) => Math.max(0, Math.min(m - 1, Math.round((y - low) / STEP))) * m + Math.max(0, Math.min(m - 1, Math.round((x - low) / STEP)));
-  const height = (x: number, y: number) => {
+  const terrainHeight = (x: number, y: number) => {
     const f = wet(x, y), up = lift(x, y);
+    if (sunk) { const k = streetOffset(x, y); if (k !== null) return up + k; }
     if (f <= 0.5 || paved[index(x, y)] || dry(x, y)) return up;
     return -WATER.depth * Math.min(1, (f - 0.5) * 2) + up;
   };
+  /** The ground's height for what stands on it: the street generator's ground is at 0 (its roads a little lower, which nothing stands on). */
+  const height = (x: number, y: number) => (sunk && sunk.under(x, y) ? 0 : terrainHeight(x, y));
   const dirt = (x: number, y: number) => {
     const kind = beyondAt(x, y), worn = kind ? { woods: 70, hills: 140, cliffs: 255 }[kind] : WORN[fillOf(Math.floor((x + half) / CELL), Math.floor((y + half) / CELL)) ?? ''] ?? 0;
     return Math.round(Math.max(road[index(x, y)], worn * (0.75 + 0.5 * hash(Math.round(x / 192), Math.round(y / 192), 3))));
   };
-  return { height, dirt: (x: number, y: number) => Math.min(255, dirt(x, y)), fillOf, beyondAt, outShare, relief };
+  return { height, terrainHeight, dirt: (x: number, y: number) => Math.min(255, dirt(x, y)), fillOf, beyondAt, outShare, relief };
 }
 
 /** The water's cells as few rectangles as runs and their like below them give. */
@@ -289,13 +316,22 @@ function runs(walls: Wall[]): { kind: Wall['kind']; pts: XY[] }[] {
 }
 
 export function buildMap(l: Layout, grown: Grown): VmfDocument {
-  const half = l.size / 2, g = ground(l, grown);
+  const half = l.size / 2;
+  // An imported place's roads are streets, as the Streets tool makes them, when the generator can build them.
+  const streets = l.imported ? planStreets(l) : null;
+  const g = ground(l, grown, streets);
   // Ground, water, sun, sky and boundary are laid out from the corner, then moved so that the map is centred.
   const base = VmfDocument.empty();
   base.world.set('skyname', 'sky_day01_01');
   const solids: KVNode[] = [], ents: KVNode[] = [];
-  const heightAt = (x: number, y: number) => g.height(x - half, y - half), dirtAt = (x: number, y: number) => g.dirt(x - half, y - half);
-  for (let y = -APRON; y < l.size + APRON; y += PATCH) for (let x = -APRON; x < l.size + APRON; x += PATCH) solids.push(terrainPatch(base, x, y, PATCH, 'NATURE/BLENDGRASSDIRT01', heightAt, dirtAt));
+  const heightAt = (x: number, y: number) => g.terrainHeight(x - half, y - half), dirtAt = (x: number, y: number) => g.dirt(x - half, y - half);
+  // (Where the street generator's ground lies over the whole of a patch, no terrain is made: it would only be a grid under it.)
+  // (Along the very rim the ground stops at the outer street's edge, so a patch there is dropped when its middle is under the street.)
+  const covered = (x: number, y: number) => !!streets && (Array.from({ length: 25 }, (_, k) => [x + (k % 5) * (PATCH / 4) - half, y + Math.floor(k / 5) * (PATCH / 4) - half]).every(([px, py]) => streets.under(px, py))
+    || (Math.max(Math.abs(x + PATCH / 2 - half), Math.abs(y + PATCH / 2 - half)) > half + APRON - PATCH * 1.5 && streets.under(x + PATCH / 2 - half, y + PATCH / 2 - half))
+    // (And the four corners, which lie past the rounded corner of that street.)
+    || (Math.min(Math.abs(x + PATCH / 2 - half), Math.abs(y + PATCH / 2 - half)) > half + APRON - PATCH * 2.5));
+  for (let y = -APRON; y < l.size + APRON; y += PATCH) for (let x = -APRON; x < l.size + APRON; x += PATCH) if (!covered(x, y)) solids.push(terrainPatch(base, x, y, PATCH, 'NATURE/BLENDGRASSDIRT01', heightAt, dirtAt));
   for (const r of waterRects(l, g.fillOf)) {
     solids.push(solidNode(base, boxFaces(new Vector3(r.x0 + half, r.y0 + half, -WATER.depth - 16), new Vector3(r.x1 + half, r.y1 + half, WATER.level),
       { top: WATER.material, bottom: 'TOOLS/TOOLSNODRAW', sides: 'TOOLS/TOOLSNODRAW' })));
@@ -305,7 +341,7 @@ export function buildMap(l: Layout, grown: Grown): VmfDocument {
   addEnvironment(base, solids, ents, { width: l.size, height: l.size, apron: APRON, maxHeight: 768 + rise, sunYaw: 45, fogColor: '185 195 205', lowest: -WATER.depth - 32,
     // (Nothing walks onto out of bounds ground: it is walled off to the top of the shell, in the boundary itself.)
     cameraGround: [
-      ...reliefBoxes(l, g.relief, half),
+      ...(streets ? [] : reliefBoxes(l, g.relief, half)),
       ...outsideRects(l).map((r) => new Box3(new Vector3(r.x0 + half, r.y0 + half, -64), new Vector3(r.x1 + half, r.y1 + half, 768 + rise + 256))),
     ] });
   const doc = finishDoc(base, solids, ents, new Vector3(-half, -half, 0));
@@ -322,6 +358,7 @@ export function buildMap(l: Layout, grown: Grown): VmfDocument {
       addBuilding(doc, planBuilding(design), design, { x: b.x, y: b.y, angle: (b.angle * 180) / Math.PI });
     }
   });
+  if (streets) addStreets(doc, streets.net);
   for (const r of runs(grown.walls)) fence(doc, r.pts, r.kind, uid());
 
   // Tanks as a water tower and a cooling tank; a square's monument as a statue on a stone base.
@@ -424,4 +461,4 @@ export function buildMap(l: Layout, grown: Grown): VmfDocument {
 }
 
 /** Whether a filled area is there to build at all. */
-export const buildable = (l: Layout): boolean => l.cells.some((id) => id && !!areaById(l, id));
+export const buildable = (l: Layout): boolean => l.cells.some((id) => id && !!areaById(l, id)) || !!l.imported?.buildings.length;

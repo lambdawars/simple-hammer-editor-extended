@@ -1,3 +1,4 @@
+import { pile, rockStyle, sized, step, type PilePiece, type PileTier } from './rockLayout.ts';
 /**
  * Cover compositions: arrangements of larger props that read from an RTS camera and work as cover — a line of barriers
  * end to end, a firing position with its supplies, a container yard, a wrecked vehicle, a rubble pile. Pieces that make
@@ -22,6 +23,10 @@ export interface Member {
   yaw: number;
   pitch?: number;
   roll?: number;
+  /** How far its bottom is above the ground (sunk into it when negative): a rock heaped on other rocks. */
+  lift?: number;
+  /** Settles onto the ground under it however high or steep that is, rather than dropping out (a rock of a heap). */
+  follow?: boolean;
   /** Stands on the member at this index (x and y are then where its middle is, in the group's frame). */
   onTop?: number;
   /** Left out when there is no room, without the group failing. */
@@ -217,6 +222,60 @@ const containers: Composition = {
     const accent = c.pick('accent', 16);
     if (accent) out.push(mem(accent, da.len / 2 + 40, da.dep / 2 + 30, c.r(17) * 360, { optional: true }));
     return out;
+  },
+};
+
+const STONES = ['stone_a', 'stone_b', 'stone_c', 'rock_a', 'rock_b'];
+const GRAVEL = ['stone_a', 'stone_b', 'stone_c', 'pebble_a', 'pebble_b'];
+const GRIT = ['pebble_a', 'pebble_b', 'stone_c'];
+
+/** The rubble round a monolith, sizes as shares of its own: a few blocks against the foot, ever more and smaller stone. */
+const APRON: PileTier[] = [
+  { how: 'lean', n: 5, names: STONES, size: 0.34, tilt: 14, loose: 0.02 },
+  { how: 'fill', n: 14, names: STONES, size: 0.22, tilt: 20, loose: 0.1 },
+  { how: 'top', n: 6, names: STONES, size: 0.17, tilt: 20, loose: 0 },
+  { how: 'fill', n: 34, names: GRAVEL, size: 0.12, tilt: 24, loose: 0.25 },
+  { how: 'strew', n: 24, names: GRIT, size: 0.07, out: [0, 0.3], tilt: 24, loose: 0.45 },
+];
+const RUBBLE: PileTier[] = [
+  { how: 'fill', n: 6, names: GRAVEL, size: 0.7, tilt: 24, loose: 0.5 },
+  { how: 'strew', n: 14, names: GRAVEL, size: 0.45, out: [0, 2.5], tilt: 24, loose: 0.5 },
+  { how: 'strew', n: 25, names: GRIT, size: 0.2, out: [0, 3.5], tilt: 24, loose: 0.5 },
+];
+
+/** A heap's pieces as members: the middle rock holds the group, the rest drop out where there is no room. */
+const heaped = (pieces: PilePiece[]): Member[] => pieces.map((p, i) => ({ ...p, follow: true, ...(i ? { optional: true } : {}) }));
+
+/** How much rubble the Rubble slider asks for: each tier's count times it. */
+const rubbled = (tiers: PileTier[]): PileTier[] => tiers.map((t) => ({ ...t, n: Math.round(t.n * rockStyle.rubble) })).filter((t) => t.n > 0);
+
+/**
+ * One monolith, the model asked for at the size asked for, sunk so that it stands out of the ground rather than on it,
+ * with rubble banked close round its foot. Only the rubble differs from one layout to the next.
+ */
+const monolith = (id: string, label: string, name: string, height: CoverHeight): Composition => ({
+  id, label, height, shape: 'round', roles: ['boulder', 'rock', 'stone', 'pebble'],
+  build: (c) => {
+    const model = sized(`she/arctic/arctic_${name}`), b = MODEL_BOUNDS[model];
+    const core = [{ model, x: 0, y: 0, yaw: 0, lift: -(b ? b[5] - b[2] : 0) * 0.14 }];
+    return heaped(pile((n) => c.r(1000 + n), core, rubbled(APRON)));
+  },
+});
+const MONOLITHS: Composition[] = [
+  monolith('rockCraggy', 'Angular boulder', 'craggy', 'high'), monolith('rockSplit', 'Split boulder', 'split', 'high'), monolith('rockFlat', 'Flat-topped rock', 'flat', 'low'), monolith('rockOutcrop', 'Layered outcrop', 'outcrop', 'low'), monolith('rockCrag', 'Craggy mound', 'crag', 'high'), monolith('rockPair', 'Boulder pair', 'pair', 'high'),
+  monolith('rockPillar', 'Pillar', 'boulder_c', 'high'), monolith('rockRound', 'Round boulder', 'boulder_a', 'high'),
+  monolith('rockBroad', 'Broad boulder', 'boulder_b', 'high'), monolith('rockSlab', 'Slab', 'slab_a', 'low'),
+  monolith('rockSpires', 'Granite spires', 'spires', 'high'), monolith('rockRidge', 'Tilted ridge', 'ridge', 'high'),
+  monolith('rockColumns', 'Basalt columns', 'columns', 'high'), monolith('rockBlocks', 'Stacked blocks', 'blocks', 'high'),
+  monolith('rockTwin', 'Twin peaks', 'twin', 'high'), monolith('rockFang', 'Fang', 'fang', 'high'), monolith('rockArch', 'Arch', 'arch', 'high'),
+];
+
+/** A patch of loose rubble, no rock among it. */
+const stoneScatter: Composition = {
+  id: 'stoneScatter', label: 'Rubble patch', height: 'low', shape: 'round', roles: ['stone', 'pebble'],
+  build: (c) => {
+    const m = c.pick('stone', 1);
+    return m ? heaped(pile((n) => c.r(1000 + n), [{ model: step(m.split('arctic_')[1], 0), x: 0, y: 0, yaw: c.r(2) * 360 }], rubbled(RUBBLE))) : null;
   },
 };
 
@@ -463,7 +522,7 @@ export const COMPOSITIONS: Composition[] = [
   line('barricadeLine', 'Barricade line', 'barrier', 'low'),
   line('hedgerow', 'Hedgerow', 'hedge', 'low'),
   nest('nest', 'Firing position', 'low'),
-  containers, wreck, rubble, crates, machinery, ruin, checkpoint, combineWall, combineCheckpoint,
+  containers, wreck, rubble, crates, machinery, ruin, checkpoint, combineWall, combineCheckpoint, ...MONOLITHS, stoneScatter,
 ];
 
 export const composition = (id: string): Composition | undefined => COMPOSITIONS.find((x) => x.id === id);

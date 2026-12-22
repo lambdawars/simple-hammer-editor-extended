@@ -130,7 +130,7 @@ export function footprintOf(e: MapEntity): Footprint | null {
 }
 
 /** A convex outline, anticlockwise. */
-function hull(pts: Vector3[]): { x: number; y: number }[] {
+export function hull(pts: Vector3[]): { x: number; y: number }[] {
   const p = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
   const turn = (o: Vector3, a: Vector3, b: Vector3) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
   const half = (list: Vector3[]) => {

@@ -12,6 +12,7 @@ import { Box3, Matrix4, Vector3 } from 'three';
 import { MODEL_BOUNDS } from './poi/models.ts';
 import { faceKey, hash01 } from './dressing.ts';
 import { composition, dims, type Composition, type CoverHeight, type CoverShape, type Member } from './propCover.ts';
+import { rockVariants, setRockStyle } from './rockLayout.ts';
 import { SETS, type PropSet, type SetId, type SetPiece } from './propSets.ts';
 
 // --- Catalog --------------------------------------------------------------------------------------------------
@@ -48,6 +49,11 @@ export const MODEL_NOTES: Record<string, ModelNote> = {
 };
 
 export const PROP_PRESETS: PropPreset[] = [
+  {
+    id: 'arcticrocks', label: 'Arctic rocks', icon: '🪨', hint: 'One snow-dusted monolith standing out of the ground, rubble banked round its foot. Size sets the rock; rubble follows it.',
+    cover: { roles: {'boulder':[['she/arctic/arctic_boulder_a',1],['she/arctic/arctic_boulder_b',1],['she/arctic/arctic_boulder_c',1],['she/arctic/arctic_spires',1],['she/arctic/arctic_ridge',1],['she/arctic/arctic_columns',1],['she/arctic/arctic_blocks',1],['she/arctic/arctic_twin',1],['she/arctic/arctic_fang',1],['she/arctic/arctic_arch',1],['she/arctic/arctic_craggy',1],['she/arctic/arctic_split',1],['she/arctic/arctic_flat',1],['she/arctic/arctic_outcrop',1],['she/arctic/arctic_crag',1],['she/arctic/arctic_pair',1]], 'rock':[['she/arctic/arctic_rock_a',1],['she/arctic/arctic_rock_b',1],['she/arctic/arctic_slab_a',1]], 'stone':[['she/arctic/arctic_stone_a',2],['she/arctic/arctic_stone_b',2],['she/arctic/arctic_stone_c',3]], 'pebble':[['she/arctic/arctic_pebble_a',1],['she/arctic/arctic_pebble_b',1]]}, comps: [['rockCraggy',1],['rockSplit',0],['rockFlat',0],['rockOutcrop',0],['rockCrag',0],['rockPair',0],['rockPillar',0],['rockRound',0],['rockBroad',0],['rockSlab',0],['rockSpires',0],['rockRidge',0],['rockColumns',0],['rockBlocks',0],['rockTwin',0],['rockFang',0],['rockArch',0],['stoneScatter',0]] },
+    sets: [['arcticStones', 1]],
+  },
   {
     id: 'alley', label: 'Back alley', icon: '🗑', hint: 'Bins, crate stacks, boxes, leaned pallets and a dumped couch against the walls, a sign or light above.',
     cover: { roles: {'barrier':[['props_junk/trashdumpster02',2],['props_c17/concrete_barrier001a',1]], 'low':[['props_junk/trashdumpster01a_static',2],['props_junk/wood_crate002a_static',1]], 'crate':[['props_junk/wood_crate001a_static',3],['props_junk/wood_crate002a_static',2]], 'rubbleBig':[['pg_props/pg_buildings/pg_scrap_pile_small',2],['props_pipes/concrete_pipe001a',1]], 'chunk':[['props_junk/cinderblock01a_large',2],['props_junk/plasticcrate01a',1],['props_junk/cardboard_box001a_static',2]], 'accent':[['props_c17/oildrum001_static',2],['props_junk/trashbin01a',1]]}, comps: [['crates',4],['barricadeLine',2],['nest',2],['rubble',2]] },
@@ -112,6 +118,7 @@ export const presetModels = (): string[] => {
     for (const [m] of p.mounts?.models ?? []) out.add(m);
     for (const pool of Object.values(p.cover?.roles ?? {})) for (const [m] of pool) out.add(m);
   }
+  for (const m of rockVariants()) out.add(m);
   return [...out];
 };
 
@@ -137,7 +144,8 @@ export interface ScatterEnv {
    * Whether a box is taken by a brush or a prop other than `owner`'s. `pts` are the eight corners of the prop as it is
    * turned, for a closer look than the box round them (along a slanted wall that box reaches into the wall).
    */
-  blocked: (box: Box3, owner: number, pts?: Vector3[]) => boolean;
+  /** `settled`: the piece sits on the terrain itself (a rock of a heap), so terrain brushes are not in its way. */
+  blocked: (box: Box3, owner: number, pts?: Vector3[], settled?: boolean) => boolean;
 }
 
 export interface PropPlacement {
@@ -179,8 +187,14 @@ export interface ScatterOptions {
   region?: Region;
   /** Brush mode: floors are found by asking the world (displacements and any brush) instead of from faces. */
   probe?: GroundProbe;
+  /** A probe reaching far above and below, for the pieces that follow the ground. */
+  tall?: GroundProbe;
   /** Brush mode: every group out in the open is turned this many degrees from where the layout puts it. */
   turn?: number;
+  /** Arctic rocks: the Size and Spread sliders. */
+  size?: number;
+  spread?: number;
+  rubble?: number;
 }
 export interface ScatterResult { placements: PropPlacement[]; capped: number; groups: number }
 
@@ -570,13 +584,13 @@ const onGround = (probe: GroundProbe, hit: { normal: Vector3; owner: number; id:
 const broad = (probe: GroundProbe, x: number, y: number, z: number): boolean =>
   [[-24, 0], [24, 0], [0, -24], [0, 24]].every(([dx, dy]) => { const h = probe(x + dx, y + dy); return !!h && Math.abs(h.z - z) <= LEVEL; });
 
-/** Places inside a circle, from a world grid and the ground probe: the same cells give the same sets wherever the circle is. */
+/** Places inside a circle, from a grid anchored at its middle: moving the circle carries the same layout with it. */
 function terrainGroups(region: Region, probe: GroundProbe, seed: number): Group[] {
   const out: Group[] = [];
   const { center: c, radius: r } = region;
-  for (let i = Math.floor((c.x - r) / FLOOR_CELL); i <= Math.floor((c.x + r) / FLOOR_CELL); i++) {
-    for (let j = Math.floor((c.y - r) / FLOOR_CELL); j <= Math.floor((c.y + r) / FLOOR_CELL); j++) {
-      const x = (i + 0.3 + hash01(seed, i, j, 101) * 0.4) * FLOOR_CELL, y = (j + 0.3 + hash01(seed, i, j, 102) * 0.4) * FLOOR_CELL;
+  for (let i = Math.floor(-r / FLOOR_CELL); i <= Math.floor(r / FLOOR_CELL); i++) {
+    for (let j = Math.floor(-r / FLOOR_CELL); j <= Math.floor(r / FLOOR_CELL); j++) {
+      const x = c.x + (i + 0.3 + hash01(seed, i, j, 101) * 0.4) * FLOOR_CELL, y = c.y + (j + 0.3 + hash01(seed, i, j, 102) * 0.4) * FLOOR_CELL;
       if (Math.hypot(x - c.x, y - c.y) > r) continue;
       const hit = probe(x, y);
       if (!hit || hit.normal.z < 0.9 || !broad(probe, x, y, hit.z)) continue;
@@ -727,6 +741,8 @@ const COVER_FINE = 64;
 const LANE = 96;
 /** The ground under a group may differ this much in height from the ground at its anchor. */
 const COVER_FLAT = 40;
+/** A piece that follows the ground: how far above or below the group's middle it may stand, and how steep the ground may be. */
+const FOLLOW_REACH = 480, FOLLOW_UP = 0.45;
 /** Walls this near turn a group to run along them. */
 const WALL_NEAR = 450;
 
@@ -750,11 +766,11 @@ function wallYaw(at: Vector3, walls: WallView[]): number | null {
   return best ? (Math.atan2(best.t.y, best.t.x) * 180) / Math.PI : null;
 }
 
-/** Cover anchors on open ground: a world grid, so the same seed gives the same places however a brush is moved. */
+/** Cover anchors on open ground. A brush's grid is anchored at the middle of its circle, so the same seed gives the same layout wherever it is moved. */
 function coverGroups(faces: SurfaceFace[], region: Region | undefined, probe: GroundProbe | undefined, seed: number, cell: number): CoverGroup[] {
   const out: CoverGroup[] = [];
-  const add = (i: number, j: number, m: number, ground: GroundAt, face: (x: number, y: number) => SurfaceFace | null, keep: (x: number, y: number) => boolean) => {
-    const x = (i + hash01(seed, i, j, m, 301)) * cell, y = (j + hash01(seed, i, j, m, 302)) * cell;
+  const add = (i: number, j: number, m: number, ground: GroundAt, face: (x: number, y: number) => SurfaceFace | null, keep: (x: number, y: number) => boolean, from?: Vector3) => {
+    const x = (from?.x ?? 0) + (i + hash01(seed, i, j, m, 301)) * cell, y = (from?.y ?? 0) + (j + hash01(seed, i, j, m, 302)) * cell;
     if (!keep(x, y)) return;
     const g = ground(x, y);
     const f = g && face(x, y);
@@ -764,9 +780,9 @@ function coverGroups(faces: SurfaceFace[], region: Region | undefined, probe: Gr
   if (probe && region) {
     const { center: c, radius: r } = region;
     const ground: GroundAt = (x, y) => { const h = probe(x, y); return h && h.normal.z >= 0.9 ? h : null; };
-    for (let i = Math.floor((c.x - r) / cell); i <= Math.floor((c.x + r) / cell); i++) {
-      for (let j = Math.floor((c.y - r) / cell); j <= Math.floor((c.y + r) / cell); j++) {
-        add(i, j, 0, ground, (x, y) => { const h = probe(x, y); return h ? { id: h.id, verts: [], normal: h.normal, thick: 16, owner: h.owner } : null; }, (x, y) => Math.hypot(x - c.x, y - c.y) <= r);
+    for (let i = Math.floor(-r / cell); i <= Math.floor(r / cell); i++) {
+      for (let j = Math.floor(-r / cell); j <= Math.floor(r / cell); j++) {
+        add(i, j, 0, ground, (x, y) => { const h = probe(x, y); return h ? { id: h.id, verts: [], normal: h.normal, thick: 16, owner: h.owner } : null; }, (x, y) => Math.hypot(x - c.x, y - c.y) <= r, c);
       }
     }
     return out;
@@ -842,26 +858,49 @@ type Frame = (m: Member) => { x: number; y: number; yaw: number };
  * One try at laying a composition: every required member must fit, the rest may drop out. `frame` says where each member
  * stands; `flat` limits how far the ground may differ from the anchor's (not for a line, which follows the ground).
  */
-function tryCover(anchorZ: number | null, members: Member[], frame: Frame, ground: GroundAt, n: number, id: string, env: ScatterEnv, taken: PropPlacement[], lenient = false): PropPlacement[] | null {
+function tryCover(anchorZ: number | null, members: Member[], frame: Frame, ground: GroundAt, n: number, id: string, env: ScatterEnv, taken: PropPlacement[], lenient = false, tall?: GroundAt): PropPlacement[] | null {
   const mine: (PropPlacement | null)[] = [];
   const owners: number[] = [];
+  // the rubble laid so far, as domes another rock of the heap can rest on (the middle rock is not one)
+  const domes: { x: number; y: number; r: number; base: number; h: number }[] = [];
   for (const m of members) {
     const base = m.onTop !== undefined ? mine[m.onTop] : undefined;
     const skip = () => (m.optional || lenient ? (mine.push(null), owners.push(0), true) : false);
     if (m.onTop !== undefined && !base) { if (skip()) continue; return null; }
     const f = frame(m);
-    const g = base ? null : ground(f.x, f.y);
-    if (!base && (!g || (anchorZ !== null && Math.abs(g.z - anchorZ) > COVER_FLAT))) { if (skip()) continue; return null; }
+    const follow = !!m.follow && !base;
+    const g = base ? null : (follow && tall ? tall : ground)(f.x, f.y);
+    if (!base && (!g || (anchorZ !== null && Math.abs(g.z - anchorZ) > (follow ? FOLLOW_REACH : COVER_FLAT)))) { if (skip()) continue; return null; }
     const cs = corners(m.model, rotation(m.pitch ?? 0, f.yaw, m.roll ?? 0));
     if (!cs) { if (skip()) continue; return null; }
     const xs = cs.map((c) => c.x), ys = cs.map((c) => c.y), zs = cs.map((c) => c.z);
     const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-    const floorZ = base ? base.box.max.z : g!.z;
-    const origin = new Vector3(f.x - cx, f.y - cy, floorZ - Math.min(...zs));
+    let floorZ = base ? base.box.max.z : g!.z;
+    if (follow) {
+      // on a slope it settles to the low side, but never buries more than a third of itself on the high one
+      let low = floorZ;
+      for (const c of cs) { const h = (tall ?? ground)(f.x + (c.x - cx) * 0.8, f.y + (c.y - cy) * 0.8); if (h) low = Math.min(low, h.z); }
+      // (but not down a cliff)
+      floorZ = Math.max(low, floorZ - (Math.max(...zs) - Math.min(...zs)) * 0.7);
+    }
+    const origin = new Vector3(f.x - cx, f.y - cy, floorZ - Math.min(...zs) + (m.lift ?? 0));
+    let raised = (m.lift ?? 0) > 2;
+    if (follow) {
+      // Seated by its flat base (the model's origin), deep enough that no edge of the base is off the ground however it
+      // is tilted; raised only as far as there is rock under its middle to carry it.
+      const b = bounds(m.model)!, high = b.max.z - b.min.z, across = Math.max(b.max.x - b.min.x, b.max.y - b.min.y) / 2;
+      const tip = Math.hypot(Math.sin(rad(m.pitch ?? 0)), Math.sin(rad(m.roll ?? 0)));
+      let under = floorZ;
+      for (const d of domes) { const k = Math.hypot(f.x - d.x, f.y - d.y) / d.r; if (k < 1) under = Math.max(under, d.base + d.h * Math.sqrt(1 - k * k)); }
+      const up = Math.min(Math.max(0, m.lift ?? 0), under - floorZ), sunk = Math.min(0, m.lift ?? 0);
+      raised = up > 2;
+      origin.set(f.x, f.y, floorZ + up + sunk - high * (raised ? 0.25 : 0.12) - across * tip);
+      if (mine.length) domes.push({ x: f.x, y: f.y, r: across * 0.85, base: origin.z, h: high * 0.85 });
+    }
     const p = place(g?.id ?? base!.face, m.model, cs, origin, [m.pitch ?? 0, f.yaw, m.roll ?? 0], 'floor');
     p.cover = { id, n };
-    if (base) p.onTop = true;
-    if (!base && p.pts.some((q) => { const h = ground(f.x + (q.x - f.x) * 0.85, f.y + (q.y - f.y) * 0.85); return !h || Math.abs(h.z - floorZ) > DROP + 8; })) { if (skip()) continue; return null; }
+    if (base || raised) p.onTop = true;
+    if (!base && !follow && p.pts.some((q) => { const h = ground(f.x + (q.x - f.x) * 0.85, f.y + (q.y - f.y) * 0.85); return !h || Math.abs(h.z - floorZ) > Math.max(DROP + 8, Math.max(p.box.max.x - p.box.min.x, p.box.max.y - p.box.min.y) * 0.1); })) { if (skip()) continue; return null; }
     // room: clear of brushes by a little over a third of a lane, of props by a little, never inside a neighbour in the group
     const test = p.box.clone();
     test.min.z += 1.5;
@@ -870,7 +909,7 @@ function tryCover(anchorZ: number | null, members: Member[], frame: Frame, groun
     wide.min.x -= LANE / 3; wide.min.y -= LANE / 3; wide.max.x += LANE / 3; wide.max.y += LANE / 3;
     const owner = g?.owner ?? owners[m.onTop!] ?? 0;
     // (the pieces of one group are laid out to touch, so they are not tested against each other)
-    const hit = env.blocked(wide, owner) || taken.some((q) => q.box.intersectsBox(test));
+    const hit = env.blocked(wide, owner, undefined, follow) || taken.some((q) => q.box.intersectsBox(test));
     if (hit) { if (skip()) continue; return null; }
     mine.push(p);
     owners.push(owner);
@@ -967,7 +1006,7 @@ function layCover(groups: CoverGroup[], preset: PropPreset, o: ScatterOptions, w
     let made: PropPlacement[] | null = null;
     for (let v = 0; v < turns.length * (b.oriented ? 1 : 2) && !made; v++) {
       const mirror = (v & 1) === 1;
-      made = tryCover(g.at.z, b.members, anchoredFrame(g.at, turns[v >> 1], mirror), g.ground, seq.n, b.id, env, placed);
+      made = tryCover(g.at.z, b.members, anchoredFrame(g.at, turns[v >> 1], mirror), g.ground, seq.n, b.id, env, placed, false, o.tall && probeGround(o.tall, FOLLOW_UP));
     }
     if (!made) continue;
     seq.n++;
@@ -979,9 +1018,12 @@ function layCover(groups: CoverGroup[], preset: PropPreset, o: ScatterOptions, w
 }
 
 /** Ground from a probe, flat enough to stand on. */
-const probeGround = (probe: GroundProbe): GroundAt => (x, y) => { const h = probe(x, y); return h && h.normal.z >= 0.9 ? h : null; };
+const probeGround = (probe: GroundProbe, up = 0.9): GroundAt => (x, y) => { const h = probe(x, y); return h && h.normal.z >= up ? h : null; };
 
 export interface StampOptions {
+  size?: number;
+  spread?: number;
+  rubble?: number;
   seed: number;
   /** The dressing amount: how much debris gathers. */
   amount: number;
@@ -990,6 +1032,8 @@ export interface StampOptions {
   yaw: number;
   mirror: boolean;
   only?: CoverFilter;
+  /** A probe reaching far above and below, for the pieces that follow the ground. */
+  tall?: GroundProbe;
 }
 
 export interface StampResult { placements: PropPlacement[]; id?: string; reason?: string }
@@ -999,22 +1043,28 @@ export interface StampResult { placements: PropPlacement[]; id?: string; reason?
  * place), so turning it or moving it shows the same group; a new seed is a new group.
  */
 export function layStamp(preset: PropPreset, o: StampOptions, probe: GroundProbe, env: ScatterEnv): StampResult {
+  setRockStyle(o.size, o.spread, o.rubble);
   if (!preset.cover) return { placements: [], reason: 'This theme has no cover.' };
   const b = buildCover(Math.floor(hash01(o.seed, 7777) * 1e9), preset, o.only ?? {});
   if (!b) return { placements: [], reason: 'This theme has no cover of that kind.' };
-  const g = probeGround(probe)(o.at.x, o.at.y);
+  const tall = o.tall && probeGround(o.tall, FOLLOW_UP);
+  const g = (tall && b.members[0].follow ? tall : probeGround(probe))(o.at.x, o.at.y);
   if (!g) return { placements: [], reason: 'No flat ground here.' };
-  const made = tryCover(g.z, b.members, anchoredFrame(new Vector3(o.at.x, o.at.y, g.z), o.yaw, o.mirror), probeGround(probe), 0, b.id, env, []);
+  const made = tryCover(g.z, b.members, anchoredFrame(new Vector3(o.at.x, o.at.y, g.z), o.yaw, o.mirror), probeGround(probe), 0, b.id, env, [], false, tall);
   return made ? { placements: made, id: b.id } : { placements: [], id: b.id, reason: 'No room for it here: try turning it, mirroring it, or another place.' };
 }
 
 export interface LineOptions {
+  size?: number;
+  spread?: number;
+  rubble?: number;
   seed: number;
   amount: number;
   /** Where the line runs (the ground is found under each point). */
   path: Vector3[];
   mirror: boolean;
   only?: CoverFilter;
+  tall?: GroundProbe;
 }
 
 /** The longest line one stroke lays. */
@@ -1022,6 +1072,7 @@ export const MAX_LINE = 4000;
 
 /** A linear composition laid along a path: as many pieces as its length takes, lanes through it, following bends. */
 export function layLine(preset: PropPreset, o: LineOptions, probe: GroundProbe, env: ScatterEnv): StampResult {
+  setRockStyle(o.size, o.spread, o.rubble);
   if (!preset.cover) return { placements: [], reason: 'This theme has no cover.' };
   const { frame, length } = pathFrame(o.path, o.mirror);
   if (length < 48) return { placements: [], reason: 'Drag a little further.' };
@@ -1029,7 +1080,7 @@ export function layLine(preset: PropPreset, o: LineOptions, probe: GroundProbe, 
   const b = buildCover(Math.floor(hash01(o.seed, 8888) * 1e9), preset, o.only ?? {}, len);
   if (!b) return { placements: [], reason: 'This theme has no line cover.' };
   // a blocked stretch leaves a gap in the line rather than stopping it
-  const made = tryCover(null, b.members, frame, probeGround(probe), 0, b.id, env, [], true);
+  const made = tryCover(null, b.members, frame, probeGround(probe), 0, b.id, env, [], true, o.tall && probeGround(o.tall, FOLLOW_UP));
   return made ? { placements: made, id: b.id } : { placements: [], id: b.id, reason: 'No room along that line.' };
 }
 
@@ -1045,6 +1096,7 @@ export function alignYaw(at: Vector3, faces: SurfaceFace[]): number | null {
  * inside the circle are used, out of a layout that is the same wherever the circle is.
  */
 export function scatterProps(faces: SurfaceFace[], preset: PropPreset, o: ScatterOptions, env: ScatterEnv): ScatterResult {
+  setRockStyle(o.size, o.spread, o.rubble);
   if (o.region?.wall) return scatterWall(faces, preset, o, env);
   const share = Math.min(1, Math.max(0, o.amount * (o.region ? BRUSH_SHARE : SHARE)));
   const laid = nothing();
@@ -1054,12 +1106,12 @@ export function scatterProps(faces: SurfaceFace[], preset: PropPreset, o: Scatte
   const coverShare = Math.min(1, Math.max(0, (o.cover ?? 0) / MAX_AMOUNT));
   if (coverShare > 0 && preset.cover) {
     const walls = wallsOf(faces);
-    const grid = coverGroups(faces, o.region, o.probe, o.seed, COVER_CELL).filter((g) => g.p < coverShare).sort((a, b) => a.p - b.p);
+    const grid = coverGroups(faces, o.region, (preset.id === 'arcticrocks' && o.tall) || o.probe, o.seed, COVER_CELL).filter((g) => g.p < coverShare).sort((a, b) => a.p - b.p);
     const count = layCover(grid, preset, o, walls, env, placed, seq, o.region ? 40 : Infinity);
     // a brush with no cover under it still lays one: the nearest of a finer grid
     if (!count && o.region && o.probe) {
       const { center } = o.region;
-      const fine = coverGroups(faces, o.region, o.probe, o.seed, COVER_FINE).map((g) => ({ ...g, p: g.at.distanceTo(center) })).sort((a, b) => a.p - b.p).slice(0, 90);
+      const fine = coverGroups(faces, o.region, (preset.id === 'arcticrocks' && o.tall) || o.probe, o.seed, COVER_FINE).map((g) => ({ ...g, p: g.at.distanceTo(center) })).sort((a, b) => a.p - b.p).slice(0, 90);
       layCover(fine, preset, o, walls, env, placed, seq, 1);
     }
     // the sets keep off the cover

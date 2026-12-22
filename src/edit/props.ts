@@ -21,6 +21,10 @@ export interface PropSettings {
   cover?: number;
   /** Brush only: turn of the groups on open ground, in degrees. */
   turn?: number;
+  /** Arctic rocks: how big the rocks are (1: as modelled) and how far apart they lie (1: usual; less is tighter). */
+  size?: number;
+  spread?: number;
+  rubble?: number;
 }
 
 export interface PropResult { placed: number; removed: number; capped: number; made: MapEntity[] }
@@ -65,7 +69,7 @@ export function propSurfaces(targets: DressTarget[], ctx: DressContext, editor: 
 const RESERVED = /^(info_player|info_start|control_point|info_target_wars|scrap_marker)/;
 
 /** A brush as the obstacle test sees it: its box, and its planes for a closer look. */
-interface Hull { box: Box3; owner: number; planes: { n: Vector3; d: number }[]; verts: Vector3[] }
+interface Hull { box: Box3; owner: number; planes: { n: Vector3; d: number }[]; verts: Vector3[]; /** A displacement: the ground. */ ground: boolean }
 
 /** The hulls of the map's solid brushes, kept until the map changes (so moving a brush cursor does not rebuild them). */
 const hullCache = new WeakMap<Editor, { hulls: Hull[] | null; listening: boolean }>();
@@ -89,7 +93,7 @@ function hullsOf(editor: Editor): Hull[] {
     const faces = buildBrushFaces(solid);
     const verts = faces.flatMap((f) => f.verts);
     if (!verts.length) continue;
-    out.push({ box: new Box3().setFromPoints(verts), owner: solid.id, planes: faces.map((f) => ({ n: f.plane.normal.clone(), d: f.plane.normal.dot(f.verts[0]) })), verts });
+    out.push({ box: new Box3().setFromPoints(verts), owner: solid.id, ground: solid.sides.some((side) => side.dispinfo), planes: faces.map((f) => ({ n: f.plane.normal.clone(), d: f.plane.normal.dot(f.verts[0]) })), verts });
   }
   c.hulls = out;
   return out;
@@ -114,10 +118,19 @@ function touches(h: Hull, box: Box3, pts?: Vector3[]): boolean {
   return h.planes.every(({ n, d }) => n.dot(c) - (Math.abs(n.x) * e.x + Math.abs(n.y) * e.y + Math.abs(n.z) * e.z) < d);
 }
 
+/** A neighbouring ground tile that lies no higher than this above the foot of a prop is the ground it stands on, not something in its way (a big prop spans several tiles). */
+const GROUND_UNDER = 128;
+/** How far above its middle, and how far down from there, a probe looks for the pieces that follow the ground. */
+const TALL = [512, 1100] as const;
+
 /** What is in the way: solid brushes (not tool brushes) and props, as boxes; the props in `ignore` do not count. */
-function obstacles(editor: Editor, around: Box3, ignore: Set<MapEntity>): ScatterEnv {
+function obstacles(editor: Editor, around: Box3, ignore: Set<MapEntity>, preset = ''): ScatterEnv {
+  // Rocks are landscape: they run into one another, into other props and into the ground. Only buildings and the places
+  // kept for units stop them.
+  const rocks = preset === 'arcticrocks';
   const zone = around.clone().expandByScalar(320);
-  const brushes = hullsOf(editor).filter((h) => h.box.intersectsBox(zone));
+  const brushes = hullsOf(editor).filter((h) => h.box.intersectsBox(zone) && !(rocks && h.ground));
+  // (rocks also pass over what stays under the ground: the slab a map's terrain often stands on)
   const props: Box3[] = [];
   for (const e of editor.doc.entities) {
     if (e.origin && RESERVED.test(e.classname)) {
@@ -127,7 +140,7 @@ function obstacles(editor: Editor, around: Box3, ignore: Set<MapEntity>): Scatte
       if (keep.intersectsBox(zone)) props.push(keep);
       continue;
     }
-    if (ignore.has(e) || !/^prop_(static|dynamic|physics)/.test(e.classname) || !e.origin) continue;
+    if (rocks || ignore.has(e) || !/^prop_(static|dynamic|physics)/.test(e.classname) || !e.origin) continue;
     const name = (e.get('model') ?? '').replace(/^models\//, '').replace(/\.mdl$/, '');
     const b = MODEL_BOUNDS[name];
     const o = e.origin;
@@ -146,7 +159,7 @@ function obstacles(editor: Editor, around: Box3, ignore: Set<MapEntity>): Scatte
     p.max.z = o.z + (b ? b[5] : 16);
     if (p.intersectsBox(zone)) props.push(p);
   }
-  return { blocked: (box, owner, pts) => brushes.some((h) => h.owner !== owner && touches(h, box, pts)) || props.some((p) => p.intersectsBox(box)) };
+  return { blocked: (box, owner, pts, settled) => brushes.some((h) => h.owner !== owner && !((h.ground || rocks) && ((h.ground && settled) || h.box.max.z <= box.min.z + (rocks ? Math.max(GROUND_UNDER, (box.max.z - box.min.z) * 0.35) : GROUND_UNDER))) && touches(h, box, pts)) || props.some((p) => p.intersectsBox(box)) };
 }
 
 /** Props this scatter made on these faces. */
@@ -171,10 +184,10 @@ export interface ScatterPlan {
 }
 
 /** The ground under a point, asked of the world: any brush or displacement, found within a short drop of `zRef`. */
-export function groundProbe(editor: Editor, zRef: number): GroundProbe {
+export function groundProbe(editor: Editor, zRef: number, above = 48, range = 240): GroundProbe {
   const down = new Vector3(0, 0, -1);
   return (x, y) => {
-    const hit = editor.world.raycast(new Raycaster(new Vector3(x, y, zRef + 48), down, 0, 240));
+    const hit = editor.world.raycast(new Raycaster(new Vector3(x, y, zRef + above), down, 0, range));
     return hit ? { z: hit.point.z, normal: hit.normal, owner: hit.solid.id, id: hit.side.id } : null;
   };
 }
@@ -196,7 +209,7 @@ export function planBrush(editor: Editor, center: Vector3, radius: number, s: Pr
   const replaced = region.wall ? editor.doc.entities.filter((e) => e.get(PROPS_KEY) && e.origin && onBrushedWall(e.origin, region)) : propsNear(editor, center, radius);
   const gone = replaced.filter((e) => !keep.has(e));
   const box = new Box3().setFromCenterAndSize(center, new Vector3(radius * 2, radius * 2, radius * 2));
-  const r = scatterProps(faces, propPreset(s.preset), { seed: s.seed, amount: s.amount, cover: s.cover, only, region, probe: groundProbe(editor, center.z), turn: s.turn }, obstacles(editor, box, new Set(gone)));
+  const r = scatterProps(faces, propPreset(s.preset), { seed: s.seed, amount: s.amount, cover: s.cover, only, region, probe: groundProbe(editor, center.z), tall: groundProbe(editor, center.z, ...TALL), turn: s.turn, size: s.size, spread: s.spread, rubble: s.rubble }, obstacles(editor, box, new Set(gone), s.preset));
   // (On open ground a wall ends the brush's reach: nothing is laid on its far side.)
   const walled = (from: Vector3, to: Vector3): boolean => {
     const way = to.clone().sub(from), far = way.length();
@@ -251,14 +264,14 @@ export function wallAlign(editor: Editor, at: Vector3): number | null {
 /** One composition where the user puts it (added to what is there, not replacing). */
 export function planStamp(editor: Editor, at: Vector3, yaw: number, mirror: boolean, s: PropSettings, only: CoverFilter): ScatterPlan {
   const box = new Box3().setFromCenterAndSize(at, new Vector3(1200, 1200, 1200));
-  const r = layStamp(propPreset(s.preset), { seed: s.seed, amount: s.amount, at, yaw, mirror, only }, groundProbe(editor, at.z), obstacles(editor, box, new Set()));
+  const r = layStamp(propPreset(s.preset), { seed: s.seed, amount: s.amount, at, yaw, mirror, only, size: s.size, spread: s.spread, rubble: s.rubble, tall: groundProbe(editor, at.z, ...TALL) }, groundProbe(editor, at.z), obstacles(editor, box, new Set(), s.preset));
   return { placements: r.placements, gone: [], capped: 0, settings: s, reason: r.reason };
 }
 
 /** A linear composition along a path (added to what is there, not replacing). */
 export function planLine(editor: Editor, path: Vector3[], mirror: boolean, s: PropSettings, only: CoverFilter): ScatterPlan {
   const box = new Box3().setFromPoints(path).expandByScalar(300);
-  const r = layLine(propPreset(s.preset), { seed: s.seed, amount: s.amount, path, mirror, only }, groundProbeNear(editor, path), obstacles(editor, box, new Set()));
+  const r = layLine(propPreset(s.preset), { seed: s.seed, amount: s.amount, path, mirror, only, size: s.size, spread: s.spread, rubble: s.rubble }, groundProbeNear(editor, path), obstacles(editor, box, new Set(), s.preset));
   return { placements: r.placements, gone: [], capped: 0, settings: s, reason: r.reason };
 }
 
@@ -297,7 +310,7 @@ export function scatterNow(editor: Editor, targets: DressTarget[], s: PropSettin
   const gone = propsOn(editor, targets);
   const box = new Box3();
   for (const t of targets) box.union(new Box3().setFromPoints(t.verts));
-  const r = scatterProps(faces, propPreset(s.preset), { seed: s.seed, amount: s.amount, cover: s.cover }, obstacles(editor, box, new Set(gone)));
+  const r = scatterProps(faces, propPreset(s.preset), { seed: s.seed, amount: s.amount, cover: s.cover, size: s.size, spread: s.spread, rubble: s.rubble }, obstacles(editor, box, new Set(gone), s.preset));
   return commitPlan(editor, { placements: r.placements, gone, capped: r.capped, settings: s });
 }
 

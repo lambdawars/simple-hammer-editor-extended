@@ -14,7 +14,8 @@ import { UNITS } from '../lw/units.ts';
 type Pt = [number, number];
 
 export type StudioTool = 'select' | 'start' | 'place' | 'grow' | 'world' | 'enemy' | 'exit' | 'erase';
-export type PlaceKind = 'start' | 'goal' | 'enemy' | 'exit';
+/** `ally` is a group of the player's own units standing at a spot on the map. */
+export type PlaceKind = 'start' | 'goal' | 'enemy' | 'exit' | 'ally';
 export type PlaceStamp = 'outpost' | 'village' | 'compound' | 'checkpoint' | 'flag' | 'relay' | 'forest';
 export type GoalKind = 'capture' | 'clear' | 'hold' | 'reach' | 'destroy' | 'protect';
 export type Difficulty = 'easy' | 'normal' | 'hard';
@@ -506,6 +507,7 @@ export function playerLoopText(s: StudioState, p: StudioPlace): string {
   if (p.kind === 'start') return 'Spawn with the starting squad and get oriented.';
   if (p.kind === 'exit') return 'Reach the extraction point and leave the area.';
   if (p.kind === 'enemy') return `Fight the extra enemy group guarding the route (${effectiveGuards(s, p)}).`;
+  if (p.kind === 'ally') return 'Your own units wait here from the start.';
   const b = beatInfoFor(p);
   const guards = effectiveGuards(s, p);
   if (b.id === 'scout') {
@@ -550,7 +552,7 @@ export const emptyStudio = (): StudioState => ({
   title: '', premise: '', tone: 'grim', locks: {},
 });
 
-export const studioRoute = (s: StudioState): StudioPlace[] => s.places.filter((p) => p.kind !== 'enemy');
+export const studioRoute = (s: StudioState): StudioPlace[] => s.places.filter((p) => p.kind !== 'enemy' && p.kind !== 'ally');
 
 /** The compulsory route: start, non-optional goals and exit. Side objectives are not in it. */
 export const mainRoute = (s: StudioState): StudioPlace[] => studioRoute(s).filter((p) => !p.optional);
@@ -603,14 +605,14 @@ export function addPlace(s: StudioState, kind: PlaceKind, at: Pt, goal: GoalKind
   const place: StudioPlace = {
     id: 'p' + s.nextId++,
     kind, stamp, x: Math.round(at[0]), y: Math.round(at[1]), beat: isGoal ? beat : undefined,
-    radius: kind === 'enemy' ? 320 : isGoal ? (b?.radius ?? GOAL_RADIUS[actualGoal]) : 480,
-    name: kind === 'start' ? 'Start' : kind === 'exit' ? 'Extraction' : kind === 'enemy' ? placeName(s, 'Guards') : placeName(s, b?.defaultName ?? info.defaultName),
-    goal: kind === 'start' || kind === 'exit' || kind === 'enemy' ? 'reach' : actualGoal,
+    radius: kind === 'enemy' || kind === 'ally' ? 320 : isGoal ? (b?.radius ?? GOAL_RADIUS[actualGoal]) : 480,
+    name: kind === 'start' ? 'Start' : kind === 'exit' ? 'Extraction' : kind === 'enemy' ? placeName(s, 'Guards') : kind === 'ally' ? placeName(s, 'Squad') : placeName(s, b?.defaultName ?? info.defaultName),
+    goal: kind === 'start' || kind === 'exit' || kind === 'enemy' || kind === 'ally' ? 'reach' : actualGoal,
     guards: kind === 'enemy' ? 4 : isGoal ? (b?.guards ?? GOAL_GUARDS[actualGoal]) : 0,
     hold: LENGTH_INFO[s.length].hold,
     ...(isGoal ? { speaker: 'Commander' } : {}),
   };
-  if (kind === 'enemy') s.places.push(place);
+  if (kind === 'enemy' || kind === 'ally') s.places.push(place);
   else {
     const exitAt = s.places.findIndex((p) => p.kind === 'exit');
     if (exitAt >= 0) s.places.splice(exitAt, 0, place);
@@ -629,7 +631,7 @@ export function removePlace(s: StudioState, id: string): void {
 /** Moves a route place in the strip; the start stays first and the exit last. */
 export function moveRoutePlace(s: StudioState, id: string, delta: number): void {
   const p = s.places.find((x) => x.id === id);
-  if (!p || p.optional || p.kind === 'enemy' || p.kind === 'start' || p.kind === 'exit') return;
+  if (!p || p.optional || p.kind === 'enemy' || p.kind === 'ally' || p.kind === 'start' || p.kind === 'exit') return;
   const route = studioRoute(s);
   const at = route.findIndex((x) => x.id === id);
   const goals = route.filter((x) => x.kind === 'goal' && !x.optional);
@@ -860,6 +862,10 @@ export function studioMarkers(s: StudioState, sketch: Sketch): SketchMarker[] {
       add('capture_point', at, { name: p.id + '_flag', radius: p.radius, owner: '0', time: 15 });
       continue;
     }
+    if (p.kind === 'ally') {
+      (p.enemyUnits ?? []).forEach((u, i) => add('rebels', at, { name: `${p.id}_squad_${i}`, count: u.count, owner: '2', unit: u.unit }));
+      continue;
+    }
     if (p.kind === 'enemy') {
       if (p.enemyUnits?.length) rosterMarkers(p, p.enemyUnits, 'guards', at);
       else add(unit.owner === '3' ? 'combine' : 'zombies', at, { name: p.id + '_guards', count: effectiveGuards(s, p), owner: unit.owner, unit: unit.unit });
@@ -953,7 +959,7 @@ export function paintStudioFeatures(s: StudioState, sketch: Sketch): void {
   const rng = new Rng(s.seed * 9176 + 3);
   for (const p of s.places) {
     if (p.kind === 'start' || p.kind === 'exit') continue;
-    if (p.kind === 'enemy') continue;
+    if (p.kind === 'enemy' || p.kind === 'ally') continue;
     switch (p.stamp) {
       case 'outpost':
       case 'compound': {
@@ -1504,6 +1510,7 @@ const ENEMY_PRESET_LIST: EnemyPreset[] = [
   { id: 'strider', label: 'Strider', hint: 'A strider with an escort', units: [{ unit: 'unit_strider', count: 1 }, { unit: 'combine', count: 6 }] },
   { id: 'horde', label: 'Zombie horde', hint: 'A big crowd of zombies with fast ones in front', units: [{ unit: 'zombie', count: 24 }, { unit: 'fastzombie', count: 8 }] },
   { id: 'poison', label: 'Poison pack', hint: 'Poison zombies with headcrabs', units: [{ unit: 'poisonzombie', count: 3 }, { unit: 'zombie', count: 12 }, { unit: 'headcrab', count: 10 }] },
+  { id: 'headcrabs', label: 'Headcrabs', hint: 'A scuttling pack of headcrabs', units: [{ unit: 'headcrab', count: 12 }] },
   { id: 'antlions', label: 'Antlion swarm', hint: 'A swarm of antlions with workers', units: [{ unit: 'unit_antlion', count: 20 }, { unit: 'unit_antlionworker', count: 6 }] },
   { id: 'guards', label: 'Antlion guards', hint: 'Two guards with antlions around them', units: [{ unit: 'unit_antlionguard', count: 2 }, { unit: 'unit_antlion', count: 10 }] },
 ];

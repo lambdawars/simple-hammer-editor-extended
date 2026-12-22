@@ -1,3 +1,4 @@
+import { MODEL_BOUNDS } from './poi/models.ts';
 /**
  * Prop sets: small arrangements put together by hand, the way the Lambda Wars maps dress their walls and yards (a row
  * of crates with one stacked on it, two drums and a third lying, beds side by side, a table with its chairs). The
@@ -8,6 +9,7 @@
  * +x, faces away from the wall). A piece `on` another stands on it, and `back` / `along` are then measured from that
  * one's middle.
  */
+import { reach, rockStyle, step } from './rockLayout.ts';
 
 export interface SetPiece {
   model: string;
@@ -109,6 +111,22 @@ const nudge = (r: Rand, by = 5): number => (r() - 0.5) * 2 * by;
 const set = (id: string, place: PropSet['place'], build: PropSet['build'], lean = false): PropSet => ({ id, place, build, ...(lean ? { lean } : {}) });
 
 export const SETS = {
+  // arctic rocks: boulders with the rocks and stones round their feet, each piece its own model, laid in the open
+  arcticStones: set('arcticStones', 'any', (r) => {
+    const placed: { x: number; y: number; r: number }[] = [], out: SetPiece[] = [];
+    const n = 8 + Math.floor(r() * 8), base = r() * Math.PI * 2;
+    for (let i = 0; i < n; i++) {
+      const name = one(r, ['stone_a', 'stone_b', 'stone_c', 'pebble_a', 'pebble_b', 'pebble_a']), m = step(name, Math.floor(r() * 3) - 1), y = r() * 360;
+      const size = reach(m, y), rad = Math.min(size.hx, size.hy), a = base + i * 2.4 + r();
+      let d = 0;
+      while (placed.some((q) => Math.hypot(q.x - Math.cos(a) * d, q.y - Math.sin(a) * d) < (q.r + rad) * (0.6 + 0.6 * rockStyle.spread))) d += 4;
+      const at = { x: Math.cos(a) * d, y: Math.sin(a) * d, r: rad };
+      placed.push(at);
+      out.push({ model: m, back: at.x - size.hx, along: at.y, yaw: y, dz: -(MODEL_BOUNDS[m]?.[5] ?? 20) * (0.2 + r() * 0.15), opt: i > 0 });
+    }
+    const min = Math.min(...out.map((o) => o.back));
+    return out.map((o) => ({ ...o, back: o.back - min }));
+  }),
   crateStack: set('crateStack', 'any', (r) => {
     const m = r() < 0.8 ? CRATE : PG_CRATE;
     const three = r() < 0.6;

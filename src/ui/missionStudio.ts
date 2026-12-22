@@ -44,7 +44,7 @@ import { defaultCondition, newId } from '../lw/mission.ts';
 import { textureThumbnail } from '../assets/thumbnails.ts';
 
 type Tool = 'draw' | 'brush' | 'erase' | 'move';
-type PointMode = 'start' | 'exit' | 'enemy' | null;
+type PointMode = 'start' | 'exit' | 'enemy' | 'ally' | null;
 const TOOLS: [Tool, string, string][] = [
   ['draw', '✏ Draw', 'Draw round a piece of ground to shape the terrain (D)'],
   ['brush', '🖌 Grow', 'Brush an area of terrain bigger (B)'],
@@ -133,6 +133,24 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   /** The page of the notebook that shows the chosen tab's tools (set up with the notebook below). */
   let bookPageEl: HTMLElement | null = null;
   let bookTab = 0;
+  /** The squad unit about to be placed on the map. */
+  let allyUnit: string | null = null;
+  /** The notebook's drawing of a squad unit, to mark where a group of them stands on the sheet (loaded once, then the sheet repaints). */
+  const allyDoodles = new Map<string, HTMLImageElement>();
+  const ALLY_NAME: Record<string, string> = { unit_rebel_medic: 'Medic', unit_jeep: 'Buggy' };
+  const ALLY_FILE: Record<string, string> = { unit_rebel_medic: 'unit-medic', unit_jeep: 'unit-buggy' };
+  function allyDoodle(unit?: string): HTMLImageElement | null {
+    const file = unit ? ALLY_FILE[unit] : undefined;
+    if (!file) return null;
+    let img = allyDoodles.get(file);
+    if (!img) {
+      img = new Image();
+      img.onload = () => paintNow();
+      img.src = `${import.meta.env.BASE_URL}ui/hud/icons/${file}.png`;
+      allyDoodles.set(file, img);
+    }
+    return img.complete && img.naturalWidth ? img : null;
+  }
   /** A pan with the right button is under way / just ended (so that its release is not taken as a right click). */
   let panRight = false, rightPanned = false;
   let brush = 800;
@@ -433,6 +451,18 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
         }
         continue;
       }
+      if (p.kind === 'ally') {
+        wobblyRing(ctx, x, y, 48, seedFrom(p.id), 'rgba(40,80,140,0.8)', 3.2, [10, 8]);
+        if (selectedPlace === p.id) wobblyRing(ctx, x, y, 56, seedFrom(p.id) + 2, 'rgba(40,80,140,0.95)', 4.6, [16, 10]);
+        const doodle = allyDoodle(p.enemyUnits?.[0]?.unit);
+        if (doodle) {
+          const k = Math.min(76 / doodle.naturalWidth, 76 / doodle.naturalHeight);
+          // Thin pen lines shrink to almost nothing at this size, so the drawing goes down twice.
+          for (let pass = 0; pass < 2; pass++) ctx.drawImage(doodle, x - doodle.naturalWidth * k / 2, y - doodle.naturalHeight * k / 2 - 2, doodle.naturalWidth * k, doodle.naturalHeight * k);
+        } else markerText(ctx, '+', x, y - 3, 36, 'rgba(40,80,140,0.95)');
+        markerText(ctx, (p.name || 'Squad').toUpperCase(), x, y + 70, 22, 'rgba(40,80,140,0.95)');
+        continue;
+      }
       if (p.kind === 'enemy') {
         wobblyRing(ctx, x, y, 34, seedFrom(p.id), 'rgba(163,36,28,0.78)', 3.2, [10, 8]);
         if (selectedPlace === p.id) wobblyRing(ctx, x, y, 41, seedFrom(p.id) + 2, 'rgba(168,38,26,0.95)', 4.6, [16, 10]);
@@ -510,7 +540,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     }
     // (An empty map is explained by the banner above the sheet, not by text and extra rings on it.)
     // What is about to be placed, following the pointer.
-    if (cursor && (placeBeat || placePoint === 'exit' || placePoint === 'enemy' || placePoint === 'start') && !drag) {
+    if (cursor && (placeBeat || placePoint === 'exit' || placePoint === 'enemy' || placePoint === 'ally' || placePoint === 'start') && !drag) {
       const [gx, gy] = to(...layoutToWorld(cursor[0], cursor[1]));
       const r = placeBeat ? PLACED_RADIUS[placeBeat] * kz : 60;
       wobblyRing(ctx, gx, gy, Math.max(30, r), 5, placeBeat ? BEAT_INFO[placeBeat].color : inks.red, 3, [12, 9]);
@@ -586,6 +616,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       msg = spotPlacing.what === 'spawn' ? 'Click the map to say where the waves come from. Esc cancels.' : 'Click the map to add a point to defend (up to 6). Esc when done.';
     } else if (placePoint === 'start') msg = 'Click the map to place the player Start. Esc cancels.';
     else if (placePoint === 'exit') msg = 'Click the map to place the Extraction point. Esc cancels.';
+    else if (placePoint === 'ally') msg = `Click the map to place ${allyUnit ? 'a ' + (ALLY_NAME[allyUnit] ?? unitLabel(allyUnit)).toLowerCase() : 'your units'}. Esc cancels.`;
     else if (placePoint === 'enemy') msg = `Click the map to add ${enemyPreset ? 'a ' + enemyPreset.label.toLowerCase() : 'a hostile group'}. Esc cancels.`;
     else if (placeBeat) msg = `Click the map to place the ${BEAT_INFO[placeBeat].label} objective. Esc cancels.`;
     else if (terrainMode) msg = HINTS[tool];
@@ -632,6 +663,14 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   }
   /** The small bar above the chosen objective: remove it, or draw a branch from it. */
   let floatKey = '';
+  /** A word in red pen for the bar above the chosen place, in the same hand as the sheet's own writing. */
+  function penWord(text: string): HTMLCanvasElement {
+    const cv = h('canvas', { width: 210, height: 64 }) as HTMLCanvasElement;
+    cv.style.cssText = 'display:block;width:84px;height:26px;pointer-events:none';
+    const g = cv.getContext('2d')!;
+    onHandReady(() => handWrite(g, text, 105, 28, 42, sheetInks().red, '', 'center', -0.02));
+    return cv;
+  }
   function updateFloat(): void {
     const place = selectedPlace && !drag && !placeBeat && !placePoint && !scoutPlacingId && !spotPlacing && !terrainMode
       ? state.places.find((q) => q.id === selectedPlace) : undefined;
@@ -648,11 +687,11 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
         ...(place.kind === 'goal' ? [h('button', { title: 'Draw a branch: an alternative way out of this objective', onclick: () => {
           linkingFrom = linkingFrom === place.id ? null : place.id;
           floatKey = ''; hintKey = ''; paintNow();
-        } }, linkingFrom === place.id ? 'Cancel' : '⤳ Branch')] : []),
+        } }, penWord(linkingFrom === place.id ? 'Cancel' : 'Branch'))] : []),
         h('button', { title: 'Remove this from the mission', onclick: () => {
           removePlace(state, place.id); selectedPlace = null; rightTab = '3d';
           renderBar(); renderSide(); updateChrome(); paintNow();
-        } }, '🗑'));
+        } }, penWord('Remove')));
     }
     floatBar.hidden = false;
   }
@@ -776,7 +815,11 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
       place.guards = place.enemyUnits.reduce((n, u) => n + u.count, 0);
       place.name = enemyPreset.label;
     }
-    enemyPreset = null;
+    if (kind === 'ally' && allyUnit) {
+      place.enemyUnits = [{ unit: allyUnit, count: 1 }];
+      place.name = ALLY_NAME[allyUnit] ?? unitLabel(allyUnit);
+    }
+    enemyPreset = null; allyUnit = null;
     selectedPlace = place.id;
     selected = null;
     placePoint = null;
@@ -1270,7 +1313,8 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     const exit = state.places.find((p) => p.kind === 'exit');
     const goals = state.places.filter((p) => p.kind === 'goal' && p.optional);
     const others = state.places.filter((p) => p.kind === 'enemy');
-    state.places = [start, ...main, ...goals, exit, ...others].filter((p): p is StudioPlace => !!p);
+    const mine = state.places.filter((p) => p.kind === 'ally');
+    state.places = [start, ...main, ...goals, exit, ...others, ...mine].filter((p): p is StudioPlace => !!p);
     return true;
   }
 
@@ -1718,6 +1762,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     const b = place.kind === 'goal' ? beatInfoFor(place) : null;
     const heading = place.kind === 'exit' ? 'Extraction'
       : place.kind === 'enemy' ? 'Enemy group'
+      : place.kind === 'ally' ? 'Your units'
       : `${place.optional ? 'Optional objective' : 'Objective'} · ${b?.label ?? ''}`;
     const name = h('input', { value: place.name, placeholder: 'Objective name' }) as HTMLInputElement;
     name.addEventListener('input', () => {
@@ -1818,6 +1863,10 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
         h('div.ms-card-head', {}, h('b', {}, '◇ Side objective'), h('button.ms-x', { title: 'Make it part of the main route', onclick: () => { opt.checked = false; opt.dispatchEvent(new Event('change')); } }, '✕')),
         h('div.hint', {}, 'A bonus the player may skip. It does not block the route.'),
         h('div.layout-row', {}, parentSel)) : null;
+    } else if (place.kind === 'ally') {
+      const mineUnits = place.enemyUnits ?? (place.enemyUnits = []);
+      const mineRoster = rosterEditor(mineUnits, () => paintNow(), 'No units here.', ['rebel', 'unit_rebel_medic', 'unit_jeep']);
+      reqRows.push(h('div.ms-field', {}, h('label', {}, 'Your units'), mineRoster.list, mineRoster.addRow));
     } else if (place.kind === 'enemy') {
       const enemyUnits = ensureEnemyRoster(state, place);
       const enemyRoster = rosterEditor(enemyUnits, () => syncPlaceSummary(place), 'No units in this group.', enemyPreferredUnits());
@@ -2374,6 +2423,10 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
         const at = new Vector3(Math.round(p.x), Math.round(p.y), z);
         if (p.kind === 'start') { kit('sp_start', at, { faction: 'rebels', squad: loadoutSquad(state), yaw: 0 }); continue; }
         if (p.kind === 'exit') { kit('capture_point', at.clone().setZ(z + 4), { name: p.id + '_flag', radius: p.radius, owner: '0', time: 15 }); continue; }
+        if (p.kind === 'ally') {
+          for (const [i, u] of (p.enemyUnits ?? []).entries()) kit('unit_group', at.clone().setZ(z + 4), { unit: u.unit, count: u.count, owner: '2', spacing: 64, name: `${p.id}_squad_${i}` });
+          continue;
+        }
         if (p.kind === 'enemy') {
           if (p.enemyUnits?.length) {
             for (const [i, u] of scaledUnits(state, p.enemyUnits).entries()) {
@@ -2499,7 +2552,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     applyToMap();
     // The built map and its mission are one starting point for the editor, as in the Layout Creator.
     editor.history.clear();
-    const places = state.places.filter((p) => p.kind !== 'enemy').length;
+    const places = state.places.filter((p) => p.kind !== 'enemy' && p.kind !== 'ally').length;
     const ms = Math.round(performance.now() - t0);
     close();
     if (play) hooks.play(true);
@@ -2530,7 +2583,7 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   }
 
   // The notebook of the HUD, held at the bottom left: its pages are the menus and the tabs along its top edge switch between them.
-  const BOOK_TABS = ['Map', 'Mission', 'Forces', 'Notes', 'Setup'];
+  const BOOK_TABS = ['Map', 'Draw', 'Forces', 'Mission', 'Setup'];
   const bookImg = (name: string, cls: string) => h(cls ? `img.${cls}` : 'img', { src: `${import.meta.env.BASE_URL}ui/hud/${name}`, draggable: false, alt: '' });
   /** The ink of the notebook: the thin blue ballpoint of the pen sheets. */
   const PEN = PEN_INK;
@@ -2560,16 +2613,16 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
   bookTabs[0].classList.add('out');
   // The Map page: the terrain tools, drawn by hand. A red pen ring marks the chosen one.
   /** A name under an icon in the marker hand of the handwriting sheets, a little crooked and a different size each time. */
-  const penLine = (text: string): HTMLCanvasElement => {
-    const cv = h('canvas.lbl', { width: 240, height: 56 }) as HTMLCanvasElement;
+  const penLine = (text: string, ink: string = PEN, limit = 174): HTMLCanvasElement => {
+    const cv = h('canvas.lbl', { width: 240, height: 72 }) as HTMLCanvasElement;
     const g = cv.getContext('2d')!;
     let seed = 0;
     for (const ch of text) seed = (seed * 31 + ch.charCodeAt(0)) % 9973;
     const tilt = ((seed % 13) - 6) * 0.011, lift = ((seed % 7) - 3) * 1.4;
     onHandReady(() => {
       let size = 44;
-      while ((handWidth(text, size, PEN) ?? 0) > 174 && size > 18) size -= 2;
-      handWrite(g, text, 120 + ((seed % 5) - 2) * 2, 30 + lift, size, PEN, '', 'center', tilt);
+      while ((handWidth(text, size, ink) ?? 0) > limit && size > 18) size -= 2;
+      handWrite(g, text, 120 + ((seed % 5) - 2) * 2, 30 + lift, size, ink, '', 'center', tilt);
     });
     return cv;
   };
@@ -2578,16 +2631,147 @@ export function mountMissionStudio(editor: Editor, hooks: { play(skipGenerate: b
     for (const ch of name) seed = (seed * 31 + ch.charCodeAt(0)) % 9973;
     const b = h('button.ms-bico', { title, onclick: run },
       h('div.box', { style: { transform: `translate(${((seed % 9) - 4) * 0.12}vh, ${((seed % 5) - 2) * 0.16}vh) rotate(${((seed % 11) - 5) * 0.55}deg) scale(${0.96 + (seed % 6) * 0.015})` } },
-        h('img.ico', { src: `${import.meta.env.BASE_URL}ui/hud/icons/${name}.png`, draggable: false, alt: title }),
+        h('img.ico', { src: `${import.meta.env.BASE_URL}ui/hud/icons/${name}.png`, draggable: false, alt: '', onerror: (e: Event) => { (e.target as HTMLElement).style.visibility = 'hidden'; } }),
         on ? h('img.mk', { src: `${import.meta.env.BASE_URL}ui/hud/icons/${mark}.png`, draggable: false, alt: '' }) : null),
       penLine(label));
     b.classList.toggle('on', on);
     return b;
   };
   const FILL_NAMES: Record<string, string> = { houses: 'Houses', blocks: 'Compound', sheds: 'Industry', ruins: 'Ruins', woods: 'Woods', fields: 'Fields', square: 'Square', water: 'Water', open: 'Open', outside: 'Boundary' };
+  /** A word on the page that can be picked: written in pen, with a red pen ring round it while it is the chosen one. */
+  const penOpt = (text: string, on: boolean, title: string, run: () => void): HTMLElement => {
+    const b = h('button.ms-bopt', { title, onclick: run }, penLine(text),
+      on ? h('img.mk', { src: `${import.meta.env.BASE_URL}ui/hud/icons/mark-ring1.png`, draggable: false, alt: '' }) : null);
+    b.classList.toggle('on', on);
+    return b;
+  };
+  /** A heading: red marker, so that it is what the eye finds first on a page. */
+  const penHead = (text: string): HTMLCanvasElement => { const c = penLine(text, '#a8261a', 232); c.classList.add('head'); return c; };
+  const optGrid = (cols: number, ...o: HTMLElement[]) => h('div.ms-bopts', { style: { gridTemplateColumns: `repeat(${cols}, 1fr)` } }, ...o);
+  const penNote = (text: string, cls = '') => h(`div.ms-bnote${cls}`, {}, text);
+
+  let showTemplates = false;
+  /** A line under the name, drawn by hand: a long stroke that wanders, then a second shorter pass over part of it. */
+  const penUnderline = (): HTMLCanvasElement => {
+    const cv = h('canvas.ms-bline', { width: 480, height: 24 }) as HTMLCanvasElement;
+    const g = cv.getContext('2d')!;
+    g.strokeStyle = PEN; g.lineCap = 'round'; g.lineJoin = 'round';
+    const stroke = (x0: number, x1: number, y: number, amp: number, w: number, phase: number) => {
+      g.lineWidth = w; g.globalAlpha = 0.85; g.beginPath();
+      for (let x = x0; x <= x1; x += 8) {
+        const t = (x - x0) / (x1 - x0);
+        const yy = y + Math.sin(x * 0.021 + phase) * amp + Math.sin(x * 0.07 + phase * 2) * amp * 0.35 + (t - 0.5) * 3;
+        if (x === x0) g.moveTo(x, yy); else g.lineTo(x, yy);
+      }
+      g.stroke();
+    };
+    stroke(8, 470, 11, 1.8, 2.2, 0.6);
+    stroke(30, 330, 13, 1.4, 1.6, 2.4);
+    return cv;
+  };
+  /** Map: how the mission begins: the kind of map, its name, where the draft comes from, how the sheet looks. */
+  function mapPage(): HTMLElement[] {
+    const name = h('input.ms-bname', { type: 'text', value: state.title ?? '', placeholder: 'Name this mission', maxLength: 40, spellcheck: false }) as HTMLInputElement;
+    name.addEventListener('input', () => { state.title = name.value; updateChrome(); });
+    return [
+      penHead('Game mode'),
+      optGrid(2, ...LAYOUT_MODES.map((m) => penOpt(m.label === 'Single player' ? 'Mission' : m.label, m.id === 'mission', m.title, () => {
+        if (m.id === 'mission') return;
+        close(); hooks.layout?.(m.id);
+      }))),
+      h('div.ms-bnamewrap', {}, name, penUnderline()),
+      h('div.ms-bgrid.starts', {},
+        inkIcon('start-surprise', 'A whole new mission draft on the sheet', 'Surprise me', false, surpriseMe),
+        inkIcon('start-blank', 'Start from nothing', 'Blank sheet', false, blank)),
+      optGrid(2,
+        penOpt(showTemplates ? 'Hide templates' : 'Templates…', showTemplates, 'Ready-made missions to begin from', () => { showTemplates = !showTemplates; renderBookPage(); }),
+        ...(showTemplates ? MISSION_TEMPLATES.map((t) => penOpt(t.label, false, t.hint, () => loadTemplate(t.id))) : [])),
+      penHead('Style'),
+      optGrid(2, ...SHEET_LOOKS.map(([id, label, title]) => penOpt(label, look === id, title, () => {
+        look = id;
+        try { localStorage.setItem(SHEET_LOOK_KEY, id); } catch { /* private window */ }
+        renderSide(); paintNow();
+      })),
+        penOpt('Reset view', false, 'Back to the whole sheet', () => { view?.home(); cam = 1; updateZoomUi(); paintNow(); })),
+    ];
+  }
+
+  /** Mission: the objectives to place, the route's ends, the briefing. */
+  function missionPage(): HTMLElement[] {
+    const start = state.places.find((q) => q.kind === 'start');
+    const exit = state.places.find((q) => q.kind === 'exit');
+    const COMMON: BeatKind[] = ['capture', 'clear', 'holdout', 'escort'];
+    const more = moreObjectives || (!!placeBeat && !COMMON.includes(placeBeat));
+    const ids = more ? BEAT_ORDER : COMMON;
+    const brief = h('textarea.ms-bnote.field', { rows: 3, placeholder: 'Write the briefing…', spellcheck: false }) as HTMLTextAreaElement;
+    brief.value = state.intro ?? '';
+    brief.addEventListener('input', () => { state.intro = brief.value; });
+    return [
+      penHead('Objectives'),
+      optGrid(2,
+        ...ids.map((id) => { const b = BEAT_INFO[id]; return penOpt(b.label, placeBeat === id, `${b.label}: ${b.hint}. Pick it, then click the map.`, () => beatChoiceButtons(undefined, paletteOptional, [id])[0].click()); }),
+        penOpt(more ? 'Fewer' : 'More…', false, 'Show more kinds of objective', () => { moreObjectives = !more; renderBookPage(); }),
+        penOpt('Optional', paletteOptional, 'A bonus: it does not block the main route', () => { paletteOptional = !paletteOptional; if (placeBeat) placeOptional = paletteOptional; renderBookPage(); })),
+      penHead('Route'),
+      optGrid(2,
+        penOpt(start ? 'Start ✓' : 'Start', placePoint === 'start', 'Where the player begins', () => setPlaceMode('start')),
+        penOpt(exit ? 'Move exit' : 'Extraction', placePoint === 'exit', 'Where the player finishes (not needed if a branch ends the mission)', () => setPlaceMode('exit')),
+        penOpt('Flowchart', false, 'The mission as a flowchart: every stage, condition and branch', openFlow)),
+      penHead('Briefing'),
+      brief,
+    ];
+  }
+
+  /** Setup: what is still missing, then build the map. */
+  function setupPage(): HTMLElement[] {
+    const todo: string[] = [];
+    if (!state.places.some((p) => p.kind === 'start')) todo.push('Place a Start');
+    if (!state.places.some((p) => p.kind === 'goal')) todo.push('Add an objective');
+    if (!state.places.some((p) => p.kind === 'exit')) todo.push('Add an extraction, unless a branch ends it');
+    return [
+      penHead('Checklist'),
+      todo.length ? h('div', {}, ...todo.map((t) => penNote(`– ${t}`))) : penNote('Everything is in place.'),
+      penNote(studioSummary(state), '.dim'),
+      penHead('Drafts'),
+      optGrid(3, ...(['A', 'B', 'C'] as const).map((letter, i) => penOpt(`Draft ${letter}`, activeVariant === i, `Draft ${letter}: three drafts can be kept side by side`, () => switchVariant(i)))),
+      penHead('Build'),
+      optGrid(2,
+        penOpt('Create map', false, 'Build this layout as a new map with the mission places and entities', () => apply(false)),
+        penOpt('Play', false, 'Build the mission map, compile and launch Lambda Wars', () => apply(true))),
+    ];
+  }
+
   function renderBookPage(): void {
     if (!bookPageEl) return;
-    if (bookTab !== 0) { bookPageEl.replaceChildren(); return; }
+    if (bookTab === 0) { bookPageEl.replaceChildren(...mapPage()); return; }
+    if (bookTab === 3) { bookPageEl.replaceChildren(...missionPage()); return; }
+    if (bookTab === 4) { bookPageEl.replaceChildren(...setupPage()); return; }
+    if (bookTab === 2) {
+      // Forces tab: the enemy groups to drop on the map. Pick one, then click the map.
+      const groups: [string, string][] = [['squad', 'unit-soldier'], ['strider', 'unit-strider'], ['headcrabs', 'unit-headcrab']];
+      const picks = groups.flatMap(([id, icon]) => {
+        const pr = ENEMY_PRESETS.find((p) => p.id === id);
+        if (!pr) return [];
+        const on = placePoint === 'enemy' && enemyPreset?.id === id;
+        const name = id === 'squad' ? 'Soldiers' : pr.label;
+        return [inkIcon(icon, `${pr.hint}: ${pr.units.map((u) => `${u.count}× ${unitLabel(u.unit)}`).join(', ')}. Pick it, then click the map.`, name, on, () => {
+          const same = placePoint === 'enemy' && enemyPreset?.id === id;
+          allyUnit = null;
+          enemyPreset = same ? null : pr;
+          if (same || placePoint !== 'enemy') setPlaceMode('enemy'); else { renderSide(); renderHint(); paintNow(); }
+        })];
+      });
+      // Your squad: pick one, then click the map to put it there.
+      const squad = [['unit_rebel_medic', 'unit-medic', 'Medic'], ['unit_jeep', 'unit-buggy', 'Buggy']].map(([id, icon, name]) =>
+        inkIcon(icon, `${name}: pick it, then click the map to place it.`, name, placePoint === 'ally' && allyUnit === id, () => {
+          const same = placePoint === 'ally' && allyUnit === id;
+          enemyPreset = null;
+          allyUnit = same ? null : id;
+          if (same || placePoint !== 'ally') setPlaceMode('ally'); else { renderSide(); renderHint(); paintNow(); }
+        }));
+      bookPageEl.replaceChildren(h('div.ms-bgrid.units', {}, ...picks), penLine('Your squad'), h('div.ms-bgrid.squad', {}, ...squad));
+      return;
+    }
     const a = selected ? areaById(layout, selected) : undefined;
     const activeFill = a ? a.fill : kind;
     const toolBtn = (id: Tool, icon: string, title: string, label: string) => inkIcon(icon, title, label, terrainMode && tool === id, () => pickTool(id));

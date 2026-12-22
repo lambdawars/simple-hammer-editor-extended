@@ -21,6 +21,8 @@ export interface Prefs {
   groundTab?: 'shape' | 'paint';
   groundWalk?: boolean;
   groundContours?: boolean;
+  /** Ground tool: buildings go up and down with the ground (unset: no). */
+  groundFollow?: boolean;
   /** Whether the hills and levels it makes get dirt on their steep sides (unset: yes). */
   groundDirt?: boolean;
   /** Ground tool: the rock on the cliffs of levels ('' for none). */

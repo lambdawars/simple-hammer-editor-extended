@@ -1,6 +1,6 @@
 import { KVNode, KVPair } from '../vmf/keyvalues.ts';
 import { VmfDocument, type MapEntity, type MapSolid } from '../vmf/map.ts';
-import { buildGroundBudget, type GroundNetwork, type GroundResult } from './groundMesh.ts';
+import { buildGroundBudget, type GroundNetwork, type GroundPatch, type GroundResult } from './groundMesh.ts';
 import { groundSolids, surfaceMaterials, type GroundMaterials } from './groundBuild.ts';
 import { storeNode } from './streetData.ts';
 import { heightSums } from './streetSculpt.ts';
@@ -30,12 +30,24 @@ export interface GroundAdded {
 }
 
 /** Adds a street network's ground to a document: displacement brushes, overlays, a note per street and the props along them. */
-export function addGround(doc: VmfDocument, net: GroundNetwork, options: { materials?: GroundMaterials; power?: number; markings?: boolean; paint?: boolean; budget?: number; dress?: boolean | DressOptions } = {}): GroundAdded {
+export function addGround(doc: VmfDocument, net: GroundNetwork, options: { materials?: GroundMaterials; power?: number; markings?: boolean; paint?: boolean; budget?: number; dress?: boolean | DressOptions; keep?: (p: GroundPatch) => boolean; lower?: number } = {}): GroundAdded {
   const result = buildGroundBudget(net, options.budget);
+  // (`lower` sets the whole ground down by that much: a map whose own ground is at 0 wants the pavement at 0, not at the kerb's height.)
+  if (options.lower) {
+    const d = options.lower;
+    for (const p of result.patches) {
+      p.z = p.z.map((v) => v - d);
+      const h = p.heightAt;
+      if (h) p.heightAt = (x, y) => h(x, y) - d;
+    }
+    for (const w of result.sidewalks) w.z -= d;
+  }
   const nodes = groundSolids(doc, result.patches, options.materials ?? surfaceMaterials(net.surface, net), options.power ?? 3);
   const solids: MapSolid[] = [];
   const faces: number[] = result.patches.map(() => 0), ids: number[] = result.patches.map(() => 0);
   for (const s of nodes) {
+    // (`keep` leaves out the patches it does not want: a map with ground of its own wants the streets only.)
+    if (options.keep && !options.keep(result.patches[s.patch])) continue;
     solids.push(doc.addSolid(s.node));
     faces[s.patch] = s.side;
     ids[s.patch] = Number(s.node.get('id'));

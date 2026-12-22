@@ -69,6 +69,18 @@ tr.go{cursor:pointer}tr.go:hover td{background:#111c2e}tr.now td{background:#132
 .pnext{color:#7f8da3;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#c1 .pr{direction:ltr;text-align:left}
 .rs{display:block!important}.rs .rl{display:block}.rs b{display:inline;text-align:left!important}.rs .ri{display:inline!important;margin:0 0 0 6px!important;grid-column:auto!important}
 .rs .bar{margin-top:1px}.rg{gap:2px 10px!important}
+.bc{border:1px solid #1d2c47;border-left:4px solid var(--pc,#4a5568);border-radius:4px;background:#0c1626;margin:0 0 12px;padding:8px 10px}
+.bc .resp{background:#16253d;border-radius:4px;padding:7px 9px;margin-bottom:8px}.bc .resp .rt{font-size:12px;color:#aebbd0}.bc .resp .rt small{color:#7f8da3;margin-left:4px}.bc .resp .rw{font-size:15px;font-weight:600;margin:3px 0}.bc .resp .rf{font-size:11px;color:#7f8da3;line-height:1.45}
+.bc .bh{font-size:13px;font-weight:600;margin-bottom:6px}.bc .bh small{color:#7f8da3;font-weight:400;margin-left:6px}
+.bc .verdict{border-radius:4px;padding:6px 8px;margin-bottom:8px;font-size:12.5px;line-height:1.35;background:#111d31;border-left:3px solid #4a5568}
+.bc .verdict.warn{border-color:#ffb454;background:#2a2112}.bc .verdict.bad{border-color:#ff5b5b;background:#2a1417}.bc .verdict.ok{border-color:#3ecf8e}
+.bc .verdict b{display:block;font-size:14px;margin-bottom:2px}
+.bc .sec{color:#7f8da3;font-size:10.5px;text-transform:uppercase;letter-spacing:.09em;margin:9px 0 4px;border-bottom:1px solid #16233a;padding-bottom:2px}
+.bc .tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.bc .tile{background:#111d31;border-radius:3px;padding:4px 6px}.bc .tile i{display:block;font-style:normal;color:#7f8da3;font-size:10px}.bc .tile b{font-family:Consolas,monospace;font-size:14px;font-weight:600}
+.bc .tile.hi b{color:#ffb454}
+.bc .ln{display:flex;gap:8px;font-size:12px;margin:2px 0;align-items:baseline}.bc .ln span{color:#7f8da3;min-width:78px;flex:none}.bc .ln div{flex:1;word-break:break-word}
+.bc .chips2{display:flex;flex-wrap:wrap;gap:3px}
 .uc{display:grid;grid-template-columns:1fr 1fr;gap:2px 5px;margin-top:5px}.uc .chip{padding:0 5px;font-size:10.5px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:#13203a}.uc .chip b{color:#fff;margin-right:2px}
 .fb .qt{display:block;color:#ffb454;font-weight:700}
 .rpc .ago{font:11px Segoe UI;color:var(--mut);margin-left:10px}.rdb{color:#ffb454}.rfil{display:flex;gap:8px;align-items:center;margin-bottom:14px}.rfil button.on{background:var(--acc);color:#04101c}
@@ -78,15 +90,23 @@ tr.go{cursor:pointer}tr.go:hover td{background:#111c2e}tr.now td{background:#132
 #legend{position:absolute;left:280px;bottom:88px;z-index:2;background:#0a111cee;border:1px solid var(--line);border-radius:4px;padding:8px 12px;font-size:12px;line-height:1.7;pointer-events:none}
 #legend i{display:inline-block;width:26px;height:0;border-top:3px solid;vertical-align:middle;margin-right:8px}#legend b{display:inline-block;width:26px;margin-right:8px;text-align:center}#legend .none{display:none}
 #tip{display:none;position:absolute;z-index:3;pointer-events:none;background:#0a111cee;border:1.5px solid;border-radius:4px;padding:4px 8px;font:11px Consolas,monospace;white-space:nowrap}#tip small{color:#7f8da3}
+.bc .doing{font-size:12px;color:#aab4c5;margin-bottom:8px}.bc .doing b{color:#e6edf7;font-size:14px}.bc .doing .low{color:#ffb454}
+.bc .fund{background:#111d31;border-radius:4px;padding:6px 8px;margin-bottom:6px}
+.bc .fh{display:flex;align-items:baseline;gap:8px}.bc .fh span{width:62px;color:#aab4c5;font-size:12px}.bc .fh b{font-size:17px}.bc .fh small{color:#7f8da3;font-size:11px}
+.bc .fr{font-size:11px;color:#8b96a8;margin:1px 0 4px 70px}
+.bc .strip{display:flex;height:9px}.bc .strip svg{flex:1;height:9px;background:#0a111c}
+.flegend .scale{height:8px;margin:4px 0 2px;border-radius:2px}.flegend .ends{display:flex;justify-content:space-between;margin-bottom:4px}
+.bc details{margin-top:6px}.bc summary{cursor:pointer;color:#7f8da3;font-size:12px}
+.flegend{font-size:11px;color:#7f8da3;margin-top:6px}
 </style></head><body>
 <div id="top"><span class="brand">LAMBDA<b>WARS</b> / <b>REPLAY</b></span><span class="map" id="mapname"></span><span id="vs"></span><a class="back" href="replay.html">&#9664; all replays</a></div>
 <div id="view"></div><div id="labels"></div>
 <div class="card" id="c0"></div><div class="card" id="c1"></div>
-<div id="side"><div id="tabs"><button data-t="sum" class="on">Summary</button><button data-t="bo">Build order</button><button data-t="bat">Battles</button><button data-t="flag">Flags</button></div><div id="body"></div></div>
+<div id="side"><div id="tabs"><button data-t="sum" class="on">Summary</button><button data-t="bo">Build order</button><button data-t="bat">Battles</button><button data-t="flag">Flags</button><button data-t="bel">AI beliefs</button></div><div id="body"></div></div>
 <div id="bottom">
  <div class="ctl"><button id="play">&#9654;</button><button data-s="1">1x</button><button data-s="2">2x</button><button data-s="4">4x</button><button data-s="8" class="on">8x</button>
   <span id="time">0:00 / 0:00</span><div id="tl"><input id="scrub" type="range" min="0" max="100" step="0.1" value="0"></div>
-  <button id="combat" title="Lines: a unit to the enemy it is shooting. Red pulse: took damage since the last sample. Cross: destroyed.">Combat</button><button id="orders" title="A line from each fighter to where it was told to go">Order lines</button><button id="key" title="What the lines and marks mean">Key</button><button id="army">Army overlay</button><button id="fog">Fog: both players</button><button id="tags" title="Name each fighter's weapon">Weapon tags</button><button id="cam" title="The in-game camera angle, or a free camera">Camera: game</button><button id="follow" title="Follow the biggest fight">Follow action</button><button id="fit">Fit</button><span id="hint" style="color:#7f8da3;font-size:11px;margin-left:8px">WASD fly · Q/E down/up · Shift fast · right-drag look · middle-drag pan</span></div>
+  <button id="combat" title="Lines: a unit to the enemy it is shooting. Red pulse: took damage since the last sample. Cross: destroyed.">Combat</button><button id="orders" title="A line from each fighter to where it was told to go">Order lines</button><button id="key" title="What the lines and marks mean">Key</button><button id="army">Army overlay</button><button id="bel" title="Rings: enemy buildings each AI remembers (white = nothing of theirs stands there now)">AI beliefs on map</button><button id="fog">Fog: both players</button><button id="tags" title="Name each fighter's weapon">Weapon tags</button><button id="cam" title="The in-game camera angle, or a free camera">Camera: game</button><button id="follow" title="Follow the biggest fight">Follow action</button><button id="fit">Fit</button><span id="hint" style="color:#7f8da3;font-size:11px;margin-left:8px">WASD fly · Q/E down/up · Shift fast · right-drag look · middle-drag pan</span></div>
 </div>
 <div id="tip"></div>
 <div id="legend">
